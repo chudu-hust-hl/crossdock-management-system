@@ -3,18 +3,18 @@
   <p class="muted">Loading…</p>
 } @else if (current.status === 'error') {
   <p class="error">{{ current.message }}</p>
-} @else if (!current.data.row) {
+} @else if (!row()) {
   <h1>{{ current.data.routeNumber }} {{ direction() }}</h1>
   <p class="error">This route is not {{ direction() }} at this dock.</p>
 } @else {
-  @let row = current.data.row;
+  @let dock = row()!;
   <h1>
     {{ current.data.routeNumber }}
     {{ direction() }}
-    {{ placeLabel(row.otherEnd) }}
-    <span class="status" [attr.data-status]="row.stopStatus">{{ row.stopStatus }}</span>
+    {{ placeLabel(dock.otherEnd) }}
+    <span class="status" [attr.data-status]="dock.stopStatus">{{ dock.stopStatus }}</span>
   </h1>
-  <p class="muted">{{ row.pendingTaskCount }} pending</p>
+  <p class="muted">{{ dock.pendingTaskCount }} pending</p>
 }
 
 <p>
@@ -31,40 +31,89 @@
     <p class="muted">Loading…</p>
   } @else if (taskState.status === 'error') {
     <p class="error">{{ taskState.message }}</p>
-  } @else if (taskState.data.length === 0) {
-    <p class="muted">No tasks found.</p>
   } @else {
-    <table>
-      <thead>
-        <tr>
-          <th>Item</th>
-          <th>Barcode</th>
-          <th>Task</th>
-        </tr>
-      </thead>
-      <tbody>
-        @for (task of taskState.data; track task.id) {
+    <!-- Only the count and the task type: a barcode or item code would tell what to type. -->
+    @if (pendingCount() === 0) {
+      <p class="muted">No tasks found.</p>
+    } @else {
+      <table>
+        <thead>
           <tr>
-            <td data-label="Item">{{ task.itemCode ?? '–' }}</td>
-            <td data-label="Barcode">{{ task.barcode ?? '–' }}</td>
-            <td data-label="Task">{{ task.type }}</td>
+            <th>Task</th>
+            <th>Pending</th>
           </tr>
-        }
-      </tbody>
-    </table>
-  }
+        </thead>
+        <tbody>
+          @for (group of pendingByType(); track group.type) {
+            <tr>
+              <td data-label="Task">{{ group.type }}</td>
+              <td data-label="Pending">{{ group.count }}</td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    }
 
-  <form class="filters scan">
-    <label>
-      Barcode
-      <input name="barcode" />
-    </label>
-    <label>
-      Photo
-      <input type="file" name="photo" />
-    </label>
-    <button type="submit" disabled title="Scanning is not available on this screen yet">
-      Scan
-    </button>
-  </form>
+    @if (canScan()) {
+      <section class="scanner">
+        <video
+          #camera
+          [hidden]="step() !== 'camera' && step() !== 'photo'"
+          autoplay
+          muted
+          playsinline
+        ></video>
+        @switch (step()) {
+          @case ('camera') {
+            @if (pendingCount() === 0) {
+              <p class="muted">Nothing left to scan here.</p>
+            } @else if (error()) {
+              <button type="button" class="primary" (click)="scanAgain()">Scan again</button>
+            } @else if (busy()) {
+              <p class="muted">Scanning…</p>
+            } @else {
+              <p class="muted">Point the camera at a barcode.</p>
+            }
+            <button type="button" (click)="cantScan()" [disabled]="busy()">Can't scan</button>
+          }
+          @case ('typing') {
+            <form class="filters scan" (submit)="$event.preventDefault(); submitCode(code.value)">
+              <label>
+                Barcode
+                <input #code name="barcode" autocomplete="off" [disabled]="busy()" />
+              </label>
+              <button type="submit" class="primary" [disabled]="busy()">Scan</button>
+              <button type="button" (click)="useCamera()" [disabled]="busy()">Use the camera</button>
+            </form>
+          }
+          @case ('scanned') {
+            <p>Scanned {{ scannedItemCode() ?? 'the item' }}.</p>
+            <button type="button" class="primary" (click)="takePhoto()">Take photo</button>
+            <button type="button" (click)="skip()">Skip</button>
+          }
+          @case ('photo') {
+            <button type="button" class="primary" (click)="shutter()">Shutter</button>
+            <button type="button" (click)="skip()">Skip</button>
+          }
+          @case ('preview') {
+            @if (previewUrl(); as url) {
+              <img [src]="url" alt="Photo of the scanned item" />
+            }
+            <button type="button" (click)="retake()" [disabled]="busy()">Retake</button>
+            <button type="button" class="primary" (click)="savePhoto()" [disabled]="busy()">
+              Save
+            </button>
+          }
+        }
+        @if (miss()) {
+          <p class="error">Not on this route</p>
+        }
+        @if (error(); as message) {
+          <p class="error">{{ message }}</p>
+        }
+      </section>
+    } @else {
+      <p class="muted">Scanning is done by a SYS_ADMIN or a DOCK_OPERATOR.</p>
+    }
+  }
 }

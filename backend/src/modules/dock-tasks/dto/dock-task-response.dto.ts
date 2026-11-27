@@ -61,7 +61,8 @@ export class DockTaskResponse {
     type: 'object',
     additionalProperties: true,
     description:
-      '`reason` (MANUAL_PICKUP, MANUAL_DELIVERY, MISSING) and `podPath` of a scan photo.',
+      '`reason` (MANUAL_PICKUP, MANUAL_DELIVERY, MISSING); on a PHOTO task, `podPath` of ' +
+      'the file and `scanTaskId` of the scan it illustrates.',
   })
   metadata?: Record<string, unknown>;
 

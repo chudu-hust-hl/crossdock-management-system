@@ -4,7 +4,7 @@ import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import { environment } from '../../environments/environment';
-import { RouteView } from '../api/api.models';
+import { LocationType, RouteView } from '../api/api.models';
 import { SESSION_STORAGE_KEY } from '../auth/session';
 import { RouteDetail } from './route-detail';
 
@@ -14,7 +14,12 @@ const TO = '01TO000000000000000000000000';
 const CHILD = '01CHILD000000000000000000000';
 const CANDIDATE = '01CANDIDATE00000000000000000';
 
-function view(status: RouteView['route']['status'] = 'PLANNED'): RouteView {
+function view(
+  status: RouteView['route']['status'] = 'PLANNED',
+  ends: { from?: LocationType; to?: LocationType } = {},
+): RouteView {
+  const fromType = ends.from ?? 'CROSS_DOCK';
+  const toType = ends.to ?? 'CROSS_DOCK';
   return {
     route: {
       id: ROUTE_ID,
@@ -37,14 +42,14 @@ function view(status: RouteView['route']['status'] = 'PLANNED'): RouteView {
     locations: [
       {
         id: FROM,
-        name: 'Hanoi Dock',
-        type: 'CROSS_DOCK',
+        name: fromType === 'STORE' ? 'Hanoi Store' : 'Hanoi Dock',
+        type: fromType,
         address: { addressLine1: '1 Dai Co Viet', postalCode: '10000', province: 'Hanoi' },
       },
       {
         id: TO,
-        name: 'Da Nang Dock',
-        type: 'CROSS_DOCK',
+        name: toType === 'STORE' ? 'Da Nang Store' : 'Da Nang Dock',
+        type: toType,
         address: { addressLine1: '2 Bach Dang', postalCode: '50000', province: 'Da Nang' },
       },
     ],
@@ -97,6 +102,8 @@ describe('RouteDetail', () => {
 
   beforeEach(() => {
     localStorage.removeItem(SESSION_STORAGE_KEY);
+    // Only the reload interval is faked, so the harness keeps its real timeouts.
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     TestBed.configureTestingModule({
       providers: [
         provideRouter([{ path: 'routes/:id', component: RouteDetail }]),
@@ -109,13 +116,17 @@ describe('RouteDetail', () => {
 
   afterEach(() => {
     localStorage.removeItem(SESSION_STORAGE_KEY);
+    vi.useRealTimers();
     http.verify();
   });
 
-  async function open(status: RouteView['route']['status'] = 'PLANNED'): Promise<RouterTestingHarness> {
+  async function open(
+    status: RouteView['route']['status'] = 'PLANNED',
+    ends: { from?: LocationType; to?: LocationType } = {},
+  ): Promise<RouterTestingHarness> {
     const harness = await RouterTestingHarness.create();
     await harness.navigateByUrl(`/routes/${ROUTE_ID}`);
-    http.expectOne(`${environment.apiBaseUrl}/routes/${ROUTE_ID}`).flush(view(status));
+    http.expectOne(`${environment.apiBaseUrl}/routes/${ROUTE_ID}`).flush(view(status, ends));
     await harness.fixture.whenStable();
     harness.detectChanges();
     return harness;
@@ -260,4 +271,129 @@ describe('RouteDetail', () => {
       'There is no CREATED shipment with these two ends.',
     );
   });
+
+  it('shows neither store action on a dock–dock route, and still shows Add', async () => {
+    signIn('DOCK_MANAGER');
+    const harness = await open();
+    expect(namedButton(root(harness), 'Confirm pickup')).toBeUndefined();
+    expect(namedButton(root(harness), 'Confirm delivery')).toBeUndefined();
+    expect(namedButton(root(harness), 'Add')).toBeTruthy();
+  });
+
+  it('shows Confirm pickup on a planned store route for a system admin', async () => {
+    signIn('SYS_ADMIN');
+    const harness = await open('PLANNED', { from: 'STORE' });
+    const pickup = namedButton(root(harness), 'Confirm pickup');
+    expect(pickup).toBeTruthy();
+    expect(pickup?.classList.contains('primary')).toBe(false);
+    expect(namedButton(root(harness), 'Add')?.classList.contains('primary')).toBe(true);
+  });
+
+  it('shows Confirm pickup on a planned store route for a dock manager', async () => {
+    signIn('DOCK_MANAGER');
+    const harness = await open('PLANNED', { from: 'STORE' });
+    expect(namedButton(root(harness), 'Confirm pickup')).toBeTruthy();
+  });
+
+  it('does not offer Confirm pickup to a dock operator', async () => {
+    signIn('DOCK_OPERATOR');
+    const harness = await open('PLANNED', { from: 'STORE' });
+    expect(namedButton(root(harness), 'Confirm pickup')).toBeUndefined();
+    expect(namedButton(root(harness), 'Confirm delivery')).toBeUndefined();
+  });
+
+  it('does not offer Confirm pickup once the route is in progress', async () => {
+    signIn('SYS_ADMIN');
+    const harness = await open('IN_PROGRESS', { from: 'STORE' });
+    expect(namedButton(root(harness), 'Confirm pickup')).toBeUndefined();
+  });
+
+  it('shows Confirm delivery when stop 2 is a store and the route is in progress', async () => {
+    signIn('DOCK_MANAGER');
+    const harness = await open('IN_PROGRESS', { to: 'STORE' });
+    const delivery = namedButton(root(harness), 'Confirm delivery');
+    expect(delivery).toBeTruthy();
+    expect(delivery?.classList.contains('primary')).toBe(true);
+  });
+
+  it('does not offer Confirm delivery while the route is planned', async () => {
+    signIn('DOCK_MANAGER');
+    const harness = await open('PLANNED', { to: 'STORE' });
+    expect(namedButton(root(harness), 'Confirm delivery')).toBeUndefined();
+  });
+
+  it('does not offer Confirm delivery when stop 2 is a cross-dock', async () => {
+    signIn('DOCK_MANAGER');
+    const harness = await open('IN_PROGRESS');
+    expect(namedButton(root(harness), 'Confirm delivery')).toBeUndefined();
+  });
+
+  it('posts pickup and then reloads the route', async () => {
+    signIn('SYS_ADMIN');
+    const harness = await open('PLANNED', { from: 'STORE' });
+    const pickup = namedButton(root(harness), 'Confirm pickup') as HTMLButtonElement;
+    pickup.click();
+    harness.detectChanges();
+    expect(pickup.disabled).toBe(true);
+
+    const posted = http.expectOne(`${environment.apiBaseUrl}/dock-tasks/pickup`);
+    expect(posted.request.method).toBe('POST');
+    expect(posted.request.body).toEqual({ routeId: ROUTE_ID });
+    posted.flush(
+      { completedTasks: [], pendingTasks: [] },
+      { status: 201, statusText: 'Created' },
+    );
+    const reloaded = http.expectOne(`${environment.apiBaseUrl}/routes/${ROUTE_ID}`);
+    expect(reloaded.request.method).toBe('GET');
+    reloaded.flush(view('IN_PROGRESS', { from: 'STORE' }));
+    await harness.fixture.whenStable();
+    harness.detectChanges();
+
+    expect(root(harness).querySelector('h1 .status')?.textContent?.trim()).toBe('IN_PROGRESS');
+    expect(root(harness).querySelector('.error')).toBeNull();
+  });
+
+  it('leaves the heading status and shows the message when pickup is rejected', async () => {
+    signIn('DOCK_MANAGER');
+    const harness = await open('PLANNED', { from: 'STORE' });
+    namedButton(root(harness), 'Confirm pickup')?.click();
+    http.expectOne(`${environment.apiBaseUrl}/dock-tasks/pickup`).flush(
+      { message: 'Route R-0001-1126 is still planned' },
+      { status: 409, statusText: 'Conflict' },
+    );
+    http.expectNone(`${environment.apiBaseUrl}/routes/${ROUTE_ID}`);
+    await harness.fixture.whenStable();
+    harness.detectChanges();
+
+    expect(root(harness).querySelector('h1 .status')?.textContent?.trim()).toBe('PLANNED');
+    expect(root(harness).textContent).toContain('409: Route R-0001-1126 is still planned');
+  });
+
+  it('links a cross-dock stop to scan-in on the dock work page', async () => {
+    signIn('ADMIN');
+    const harness = await open();
+    const inbound = `/docks/${TO}/routes/${ROUTE_ID}?direction=inbound`;
+    const link = [...root(harness).querySelectorAll('a')].find(
+      (anchor) => anchor.getAttribute('href') === inbound,
+    );
+    expect(link?.textContent?.trim()).toBe('Scan in at Da Nang Dock');
+  });
+
+  it('gives a store stop no scan link', async () => {
+    signIn('ADMIN');
+    const harness = await open('PLANNED', { to: 'STORE' });
+    const inbound = `/docks/${TO}/routes/${ROUTE_ID}?direction=inbound`;
+    expect(
+      [...root(harness).querySelectorAll('a')].some(
+        (anchor) => anchor.getAttribute('href') === inbound,
+      ),
+    ).toBe(false);
+    expect(root(harness).textContent).not.toContain('Scan in at');
+  });
 });
+
+function namedButton(element: HTMLElement, label: string): HTMLButtonElement | undefined {
+  return [...element.querySelectorAll('button')].find(
+    (button) => button.textContent?.trim() === label,
+  ) as HTMLButtonElement | undefined;
+}

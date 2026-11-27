@@ -17,6 +17,7 @@ import { DockEventsPublisher } from '../src/modules/dock-tasks/dock-events.publi
 import { DockTasksModule } from '../src/modules/dock-tasks/dock-tasks.module';
 import {
   DockActionResponse,
+  DockTaskResponse,
   DockTaskRowResponse,
 } from '../src/modules/dock-tasks/dto/dock-task-response.dto';
 import { DockTask } from '../src/modules/dock-tasks/schemas/dock-task.schema';
@@ -148,6 +149,7 @@ describe('Dock actions and status rollup (integration)', () => {
 
   beforeEach(async () => {
     await Promise.all(models.map((model) => model.deleteMany({})));
+    await rm(POD_DIR, { recursive: true, force: true });
     publisher.publish.mockReset().mockResolvedValue(undefined);
     jest
       .spyOn(trunkSlot, 'bookingNow')
@@ -223,16 +225,41 @@ describe('Dock actions and status rollup (integration)', () => {
     barcode: string,
     token = operatorToken,
   ) {
-    return http()
-      .post('/dock-tasks/scan')
-      .set('Authorization', bearer(token))
+    return post('/dock-tasks/scan', token, { routeId, locationId, barcode });
+  }
+
+  function photo(
+    routeId: string,
+    locationId: string,
+    scanTaskId: string,
+    file: Buffer | null = PHOTO,
+  ) {
+    const form = http()
+      .post('/dock-tasks/photo')
+      .set('Authorization', bearer(operatorToken))
       .field('routeId', routeId)
       .field('locationId', locationId)
-      .field('barcode', barcode)
-      .attach('photo', PHOTO, {
-        filename: 'proof.jpg',
-        contentType: 'image/jpeg',
-      });
+      .field('scanTaskId', scanTaskId);
+    return file
+      ? form.attach('photo', file, {
+          filename: 'item.jpg',
+          contentType: 'image/jpeg',
+        })
+      : form;
+  }
+
+  /** Picks up route 1 of a new booking and scans box 1 in at dock A'. */
+  async function scannedIn(barcodePrefix: string) {
+    const b = await book(barcodePrefix);
+    await post('/dock-tasks/pickup', managerToken, {
+      routeId: b.pickupRoute.id,
+    }).expect(201);
+    const scanIn = (
+      await scan(b.pickupRoute.id, hanoiDockId, `${barcodePrefix}-1`).expect(
+        201,
+      )
+    ).body as DockActionResponse;
+    return { b, scanTask: scanIn.completedTasks[0] };
   }
 
   const lastMessage = (): DockEventFields => {
@@ -296,8 +323,6 @@ describe('Dock actions and status rollup (integration)', () => {
       await scan(b.pickupRoute.id, hanoiDockId, 'W-1').expect(201)
     ).body as DockActionResponse;
     expect(scanIn.completedTasks[0].performedBy).toBe(operatorId);
-    const podPath = scanIn.completedTasks[0].metadata!.podPath as string;
-    expect(existsSync(podPath)).toBe(true);
     expect(scanIn.pendingTasks).toEqual([
       expect.objectContaining({
         type: 'SCAN_OUTBOUND',
@@ -410,7 +435,7 @@ describe('Dock actions and status rollup (integration)', () => {
     const b = await book('R');
     await http()
       .post('/dock-tasks/scan')
-      .field('routeId', b.pickupRoute.id)
+      .send({ routeId: b.pickupRoute.id })
       .expect(401);
     const response = await scan(
       b.pickupRoute.id,
@@ -431,6 +456,101 @@ describe('Dock actions and status rollup (integration)', () => {
     await scan(b.pickupRoute.id, hanoiDockId, 'UNKNOWN').expect(404);
     expect(await dockTaskModel.countDocuments()).toBe(0);
     expect(publisher.publish).not.toHaveBeenCalled();
+  });
+
+  it('completes a scan from JSON alone and leaves metadata.podPath unset', async () => {
+    const { scanTask } = await scannedIn('J');
+    expect(scanTask).toMatchObject({
+      type: 'SCAN_INBOUND',
+      status: 'COMPLETED',
+    });
+    expect(scanTask.metadata?.podPath).toBeUndefined();
+    const stored = (await dockTaskModel
+      .findOne({ id: scanTask.id })
+      .lean<DockTask>())!;
+    expect(stored.metadata?.podPath).toBeUndefined();
+    expect(existsSync(POD_DIR)).toBe(false);
+    expect(lastMessage().type).toBe('SCAN_INBOUND');
+  });
+
+  it('stores a photo as its own PHOTO task without moving a status or publishing', async () => {
+    const { b, scanTask } = await scannedIn('P');
+    const operatorId = moduleRef
+      .get(JwtService)
+      .decode<{ sub: string }>(operatorToken).sub;
+    const before = {
+      item: await itemNow(b.box1),
+      route: await routeNow(b.pickupRoute.id),
+      leg: await shipmentNow(b.legs.leg1),
+      root: await shipmentNow(b.root.id),
+    };
+    publisher.publish.mockClear();
+
+    const first = (
+      await photo(b.pickupRoute.id, hanoiDockId, scanTask.id).expect(201)
+    ).body as DockTaskResponse;
+    expect(first).toMatchObject({
+      type: 'PHOTO',
+      status: 'COMPLETED',
+      itemId: scanTask.itemId,
+      shipmentId: scanTask.shipmentId,
+      routeId: b.pickupRoute.id,
+      locationId: hanoiDockId,
+      inboundLegId: scanTask.inboundLegId,
+      outboundLegId: scanTask.outboundLegId,
+      performedBy: operatorId,
+      metadata: {
+        podPath: join(POD_DIR, `${first.id}.jpg`),
+        scanTaskId: scanTask.id,
+      },
+    });
+    expect(first.completedAt).not.toBeNull();
+    expect(existsSync(first.metadata!.podPath as string)).toBe(true);
+
+    expect(await itemNow(b.box1)).toEqual(before.item);
+    expect((await itemNow(b.box1)).status).toBe('AT_DOCK');
+    expect(await routeNow(b.pickupRoute.id)).toEqual(before.route);
+    expect(await shipmentNow(b.legs.leg1)).toEqual(before.leg);
+    expect(await shipmentNow(b.root.id)).toEqual(before.root);
+    expect(publisher.publish).not.toHaveBeenCalled();
+    const scanAfter = (await dockTaskModel
+      .findOne({ id: scanTask.id })
+      .lean<DockTask>())!;
+    expect(scanAfter.metadata?.podPath).toBeUndefined();
+
+    // A second photo of the same scan is a second PHOTO task.
+    await photo(b.pickupRoute.id, hanoiDockId, scanTask.id).expect(201);
+    expect(await dockTaskModel.countDocuments({ type: 'PHOTO' })).toBe(2);
+    expect(publisher.publish).not.toHaveBeenCalled();
+  });
+
+  it('answers 404 for a photo of a scan task that is still PENDING', async () => {
+    const b = await book('Q');
+    const pickup = (
+      await post('/dock-tasks/pickup', managerToken, {
+        routeId: b.pickupRoute.id,
+      }).expect(201)
+    ).body as DockActionResponse;
+    const pending = pickup.pendingTasks[0];
+    expect(pending.status).toBe('PENDING');
+
+    await photo(b.pickupRoute.id, hanoiDockId, pending.id).expect(404);
+    expect(await dockTaskModel.countDocuments({ type: 'PHOTO' })).toBe(0);
+    expect(existsSync(POD_DIR)).toBe(false);
+  });
+
+  it('answers 400 for a photo request without a file', async () => {
+    const { b, scanTask } = await scannedIn('F');
+    const response = await photo(
+      b.pickupRoute.id,
+      hanoiDockId,
+      scanTask.id,
+      null,
+    ).expect(400);
+    expect((response.body as { message: string }).message).toBe(
+      'photo is required: an image/jpeg or image/png file',
+    );
+    expect(await dockTaskModel.countDocuments({ type: 'PHOTO' })).toBe(0);
   });
 
   it('answers 409 when delivery is confirmed before the items were scanned out', async () => {

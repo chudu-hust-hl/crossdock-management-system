@@ -64,6 +64,7 @@ describe('Swagger document', () => {
       '/dock-tasks',
       '/dock-tasks/delivery',
       '/dock-tasks/missing',
+      '/dock-tasks/photo',
       '/dock-tasks/pickup',
       '/dock-tasks/scan',
       '/docks/{locationId}/routes',
@@ -216,6 +217,7 @@ describe('Swagger document', () => {
       'GET /users/{id}',
       'POST /dock-tasks/delivery',
       'POST /dock-tasks/missing',
+      'POST /dock-tasks/photo',
       'POST /dock-tasks/pickup',
       'POST /dock-tasks/scan',
       'POST /locations',
@@ -336,22 +338,20 @@ describe('Swagger document', () => {
       $ref: '#/components/schemas/DockActionResponse',
     };
 
-    for (const action of ['pickup', 'missing', 'delivery']) {
+    for (const action of ['pickup', 'scan', 'missing', 'delivery']) {
       const path = `/dock-tasks/${action}`;
       expect([path, responses(path, 'post')]).toEqual([
         path,
         ['201', '400', '401', '403', '404', '409', '503'],
       ]);
     }
-    expect(responses('/dock-tasks/scan', 'post')).toEqual([
+    expect(responses('/dock-tasks/photo', 'post')).toEqual([
       '201',
       '400',
       '401',
       '403',
       '404',
-      '409',
       '413',
-      '503',
     ]);
     expect(responses('/dock-tasks', 'get')).toEqual([
       '200',
@@ -376,17 +376,40 @@ describe('Swagger document', () => {
       items: { $ref: '#/components/schemas/DockTaskRowResponse' },
     });
 
-    const scanBody = document.paths['/dock-tasks/scan'].post!.requestBody as {
-      content: Record<string, { schema: unknown }>;
-    };
-    expect(Object.keys(scanBody.content)).toEqual(['multipart/form-data']);
-    expect(schema('ScanFormDto').required).toEqual([
+    const photoCreated = document.paths['/dock-tasks/photo'].post!.responses[
+      '201'
+    ] as { content: Record<string, { schema: unknown }> };
+    expect(photoCreated.content['application/json'].schema).toEqual({
+      $ref: '#/components/schemas/DockTaskResponse',
+    });
+
+    const body = (path: string) =>
+      document.paths[path].post!.requestBody as {
+        content: Record<string, { schema: unknown }>;
+      };
+    expect(body('/dock-tasks/scan').content).toEqual({
+      'application/json': {
+        schema: { $ref: '#/components/schemas/ScanDto' },
+      },
+    });
+    expect(schema('ScanDto').required).toEqual([
       'routeId',
       'locationId',
       'barcode',
+    ]);
+    expect(Object.keys(schema('ScanDto').properties!)).not.toContain('photo');
+    expect(body('/dock-tasks/photo').content).toEqual({
+      'multipart/form-data': {
+        schema: { $ref: '#/components/schemas/PhotoFormDto' },
+      },
+    });
+    expect(schema('PhotoFormDto').required).toEqual([
+      'routeId',
+      'locationId',
+      'scanTaskId',
       'photo',
     ]);
-    expect(schema('ScanFormDto').properties!.photo).toMatchObject({
+    expect(schema('PhotoFormDto').properties!.photo).toMatchObject({
       type: 'string',
       format: 'binary',
     });

@@ -253,7 +253,7 @@ No `plannedStartAt` / `plannedEndAt` / `actualStartAt` / `actualEndAt`.
 | `status` | `DockTaskStatus` | yes | `PENDING` | `PENDING`, `IN_PROGRESS`, `COMPLETED`, `FAILED`, `CANCELLED` |
 | `performedBy` | `String` (ULID) → `User` | no | `null` | |
 | `completedAt` | `Date` | no | `null` | |
-| `metadata` | `Mixed` | no | | |
+| `metadata` | `Mixed` | no | | `scannedAt` on a pending scan that still needs its photo; `reason` on pickup, delivery, and missing; `podPath` and `scanTaskId` on a `PHOTO` task ([`scanning-flows.md`](./scanning-flows.md)) |
 | `errorCode` | `String` | no | | trimmed |
 | `errorMessage` | `String` | no | | trimmed |
 

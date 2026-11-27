@@ -34,17 +34,19 @@ import type { AuthenticatedUser } from '../users/users.service';
 import { DockTasksService } from './dock-tasks.service';
 import {
   DockActionResponse,
+  DockTaskResponse,
   DockTaskRowResponse,
   toDockActionResponse,
   toDockTaskResponse,
 } from './dto/dock-task-response.dto';
 import { ListDockTasksQueryDto } from './dto/list-dock-tasks-query.dto';
 import { MarkMissingDto } from './dto/mark-missing.dto';
+import { PhotoDto, PhotoFormDto } from './dto/photo.dto';
+import type { UploadedPhoto } from './dto/photo.dto';
 import { RouteActionDto } from './dto/route-action.dto';
-import { ScanDto, ScanFormDto } from './dto/scan.dto';
-import type { UploadedPhoto } from './dto/scan.dto';
+import { ScanDto } from './dto/scan.dto';
 
-/** Largest accepted scan photo: 10 MB. */
+/** Largest accepted photo: 10 MB. */
 const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
 
 const UNAUTHORIZED = {
@@ -107,25 +109,21 @@ export class DockTasksController {
 
   @Post('scan')
   @Roles(UserRole.SYS_ADMIN, UserRole.DOCK_OPERATOR)
-  @UseInterceptors(
-    FileInterceptor('photo', { limits: { fileSize: MAX_PHOTO_BYTES } }),
-  )
-  @ApiConsumes('multipart/form-data')
-  @ApiBody({ type: ScanFormDto })
   @ApiOperation({
-    summary: 'Scan an item in or out at a dock, with a proof photo',
+    summary: 'Scan an item in or out at a dock',
     description:
-      'The barcode must match one PENDING SCAN_INBOUND or SCAN_OUTBOUND task of this route at ' +
-      'this Location. The photo is saved under POD_DIR and its path stored as ' +
-      '`metadata.podPath`. Scan-in sets the item AT_DOCK here and creates the scan-out task ' +
-      'of the next leg; scan-out sets it IN_TRANSIT on the outbound leg and, toward a dock, ' +
+      'JSON only; a photo is a separate PHOTO task (`POST /dock-tasks/photo`). The barcode ' +
+      'must match one PENDING SCAN_INBOUND or SCAN_OUTBOUND task of this route at this ' +
+      'Location. Scan-in sets the item AT_DOCK here and creates the scan-out task of the ' +
+      'next leg; scan-out sets it IN_TRANSIT on the outbound leg and, toward a dock, ' +
       'creates the scan-in task there. Publishes `dock.scan.completed`.',
   })
   @ApiCreatedResponse({ type: DockActionResponse, description: ACTION_RESULT })
   @ApiBadRequestResponse({
     type: ErrorResponseDto,
     description:
-      'Invalid fields, or the photo is missing or not an image/jpeg or image/png file.',
+      '`routeId` or `locationId` is not a ULID, the barcode is empty, or the body has ' +
+      'another field.',
   })
   @ApiUnauthorizedResponse(UNAUTHORIZED)
   @ApiForbiddenResponse({
@@ -135,24 +133,65 @@ export class DockTasksController {
   @ApiNotFoundResponse({
     type: ErrorResponseDto,
     description:
-      'No PENDING scan task for this barcode at this Location on this route.',
+      'No PENDING scan task for this barcode at this Location on this route. Nothing was written.',
   })
   @ApiConflictResponse({
     type: ErrorResponseDto,
     description: 'The item was marked missing.',
   })
+  @ApiServiceUnavailableResponse(NOT_PUBLISHED)
+  async scan(
+    @Body() dto: ScanDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<DockActionResponse> {
+    return toDockActionResponse(await this.dockTasksService.scan(dto, user));
+  }
+
+  @Post('photo')
+  @Roles(UserRole.SYS_ADMIN, UserRole.DOCK_OPERATOR)
+  @UseInterceptors(
+    FileInterceptor('photo', { limits: { fileSize: MAX_PHOTO_BYTES } }),
+  )
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({ type: PhotoFormDto })
+  @ApiOperation({
+    summary: 'Add a photo of an item to a completed scan',
+    description:
+      'Creates one COMPLETED PHOTO task with the item and legs of the scan task. The file ' +
+      'is saved under POD_DIR as `<photo task id>.jpg|png`; `metadata.podPath` is its path ' +
+      'and `metadata.scanTaskId` the scan. It changes no item, route or shipment status and ' +
+      'publishes nothing. Each call adds another PHOTO task.',
+  })
+  @ApiCreatedResponse({
+    type: DockTaskResponse,
+    description: 'The new PHOTO task.',
+  })
+  @ApiBadRequestResponse({
+    type: ErrorResponseDto,
+    description:
+      'An id is not a ULID, or the photo is missing or not an image/jpeg or image/png file.',
+  })
+  @ApiUnauthorizedResponse(UNAUTHORIZED)
+  @ApiForbiddenResponse({
+    type: ErrorResponseDto,
+    description: 'The caller is neither a SYS_ADMIN nor a DOCK_OPERATOR.',
+  })
+  @ApiNotFoundResponse({
+    type: ErrorResponseDto,
+    description:
+      'No COMPLETED SCAN_INBOUND or SCAN_OUTBOUND task with this id at this Location on this route.',
+  })
   @ApiPayloadTooLargeResponse({
     type: ErrorResponseDto,
     description: 'The photo is larger than 10 MB.',
   })
-  @ApiServiceUnavailableResponse(NOT_PUBLISHED)
-  async scan(
-    @Body() dto: ScanDto,
+  async addPhoto(
+    @Body() dto: PhotoDto,
     @UploadedFile() photo: UploadedPhoto | undefined,
     @CurrentUser() user: AuthenticatedUser,
-  ): Promise<DockActionResponse> {
-    return toDockActionResponse(
-      await this.dockTasksService.scan(dto, photo, user),
+  ): Promise<DockTaskResponse> {
+    return toDockTaskResponse(
+      await this.dockTasksService.addPhoto(dto, photo, user),
     );
   }
 

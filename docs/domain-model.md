@@ -4,7 +4,7 @@ This document records the agreed domain design for `cross-dock-management`. It i
 
 Field names written in `code` style are agreed. Fields described in plain words are agreed in meaning, but their exact name or type is decided when the schema is implemented (see [Open questions](#open-questions)).
 
-Field-level types, defaults, indexes, and validation are in [`schema-design.md`](./schema-design.md). Processes that span several collections (Location reuse, shipment creation, routing) are in [`business-workflows.md`](./business-workflows.md). How a scan, a missing item, a manual pickup, or a manual delivery changes Item, DockTask, Route, and Shipment status is in [`scanning-flows.md`](./scanning-flows.md). That flow is implemented in the backend; the dock screen of the frontend is not.
+Field-level types, defaults, indexes, and validation are in [`schema-design.md`](./schema-design.md). Processes that span several collections (Location reuse, shipment creation, routing) are in [`business-workflows.md`](./business-workflows.md). How a scan, a missing item, a manual pickup, or a manual delivery changes Item, DockTask, Route, and Shipment status is in [`scanning-flows.md`](./scanning-flows.md). A barcode match waits for its photo before that status change. The dock screen follows §12 of that document.
 
 ## 1. Collections
 
@@ -137,7 +137,7 @@ Roles (implemented as `UserRole`). The earlier values `OPERATIONS_MANAGER` and `
 | `SYS_ADMIN` | Everything in this table, including creating and editing users and creating Locations. |
 | `ADMIN` | Book a shipment and correct a `CREATED` booking (customer name, the two commercial appointments, and the commercial fields of an existing item). |
 | `DOCK_MANAGER` | Confirm pickup, confirm delivery, and mark an item missing ([`scanning-flows.md`](./scanning-flows.md)). List the dock tasks of a route at a Location. |
-| `DOCK_OPERATOR` | Scan in and scan out. List the dock tasks of a route at a Location. |
+| `DOCK_OPERATOR` | Match a barcode, take the photo that commits that scan, and mark an item missing. List the dock tasks of a route at a Location. |
 
 There is no public registration. A `SYS_ADMIN` creates a user and can later change `fullName`, `email`, `roles`, `status`, and the password. `roles` must contain at least one role. A `SYS_ADMIN` cannot lock their own user or remove `SYS_ADMIN` from their own `roles`. `INACTIVE` and `LOCKED` users do not log in. Soft-deleted users do not log in.
 
@@ -152,8 +152,10 @@ Who may call an endpoint:
 | `POST /locations` | `SYS_ADMIN` |
 | `POST /shipments/book` and the three booking `PUT`s | `SYS_ADMIN` or `ADMIN` |
 | `POST /users`, `GET /users`, `GET /users/:id`, `PUT /users/:id` | `SYS_ADMIN` |
-| `POST /dock-tasks/pickup`, `POST /dock-tasks/missing`, `POST /dock-tasks/delivery` | `SYS_ADMIN` or `DOCK_MANAGER` |
-| `POST /dock-tasks/scan` | `SYS_ADMIN` or `DOCK_OPERATOR` |
+| `POST /dock-tasks/pickup`, `POST /dock-tasks/delivery` | `SYS_ADMIN` or `DOCK_MANAGER` |
+| `POST /dock-tasks/missing` | `SYS_ADMIN`, `DOCK_MANAGER`, or `DOCK_OPERATOR` |
+| `POST /dock-tasks/scan` | `SYS_ADMIN` or `DOCK_OPERATOR`. JSON only. Sets `metadata.scannedAt` on the pending task and publishes nothing ([`scanning-flows.md` §4.2](./scanning-flows.md#42-scan-in-at-a-dock)). |
+| `POST /dock-tasks/photo` | `SYS_ADMIN` or `DOCK_OPERATOR`. The first photo commits the scan: it completes the task, updates the item, creates the next task, and publishes `dock.scan.completed` ([`scanning-flows.md` §4.6](./scanning-flows.md#46-photograph-an-item)). |
 | `GET /dock-tasks` | `SYS_ADMIN`, `DOCK_MANAGER`, or `DOCK_OPERATOR` |
 | `GET /docks/:locationId/routes` | Anyone, no token. Lists inbound or outbound routes of one `CROSS_DOCK` ([`scanning-flows.md` §12](./scanning-flows.md#12-dock-desk)). |
 

@@ -26,8 +26,47 @@
     </dd>
   </dl>
 
-  @if (canAdd(view) && !adding()) {
-    <p><button type="button" class="primary" (click)="openAdd()">Add</button></p>
+  @if (actionError(); as message) {
+    <p class="error">{{ message }}</p>
+  }
+  @if (canAdd(view) || canConfirmPickup(view) || canConfirmDelivery(view) || scanOut(view) || scanIn(view)) {
+    <p class="inline route-actions">
+      @if (canAdd(view) && !adding()) {
+        <button type="button" class="primary" (click)="openAdd()">Add</button>
+      }
+      @if (canConfirmPickup(view)) {
+        <button
+          type="button"
+          [class.primary]="!canAdd(view)"
+          [disabled]="confirming()"
+          (click)="confirm('pickup')"
+        >
+          Confirm pickup
+        </button>
+      }
+      @if (canConfirmDelivery(view)) {
+        <button type="button" class="primary" [disabled]="confirming()" (click)="confirm('delivery')">
+          Confirm delivery
+        </button>
+      }
+      @if (scanOut(view); as place) {
+        <a
+          [routerLink]="['/docks', route.fromLocationId, 'routes', route.id]"
+          [queryParams]="{ direction: 'outbound' }"
+          >Scan out at {{ place.name }}</a
+        >
+      }
+      @if (scanOut(view) && scanIn(view)) {
+        <span> · </span>
+      }
+      @if (scanIn(view); as place) {
+        <a
+          [routerLink]="['/docks', route.toLocationId, 'routes', route.id]"
+          [queryParams]="{ direction: 'inbound' }"
+          >Scan in at {{ place.name }}</a
+        >
+      }
+    </p>
   }
 
   @if (adding()) {
@@ -87,6 +126,7 @@
     </section>
   }
 
+  <div class="stops">
   @for (stop of stops(view); track stop.sequence) {
     @let location = locationOf(view, stop.locationId);
     <section class="card">
@@ -150,23 +190,29 @@
       }
     </section>
   }
+  </div>
 
   <h2>Snapshot</h2>
-  @for (group of snapshotGroups(view); track group.code) {
-    <p class="key">{{ group.code }}</p>
+  @if (route.items.length === 0) {
+    <p class="muted">No snapshot.</p>
+  } @else {
     <table>
       <thead>
         <tr>
+          <th>Shipment</th>
           <th>Item</th>
           <th>Barcode</th>
         </tr>
       </thead>
       <tbody>
-        @for (item of group.rows; track item.itemId) {
-          <tr>
-            <td data-label="Item">{{ item.itemCode }}</td>
-            <td data-label="Barcode">{{ item.barcode }}</td>
-          </tr>
+        @for (group of snapshotGroups(view); track group.code) {
+          @for (item of group.rows; track item.itemId) {
+            <tr>
+              <td class="key" data-label="Shipment">{{ group.code }}</td>
+              <td data-label="Item">{{ item.itemCode }}</td>
+              <td data-label="Barcode">{{ item.barcode }}</td>
+            </tr>
+          }
         }
       </tbody>
     </table>

@@ -31,11 +31,11 @@ export interface AppConfig {
    * and only the dock actions fail (503) because they cannot publish.
    */
   rabbitmqUrl: string | null;
-  /** Directory of the scan photos (proof of delivery), relative to the working directory. */
+  /** Directory of the PHOTO task files, relative to the working directory. */
   podDir: string;
 }
 
-/** Where scan photos are saved when POD_DIR is not set: `backend/uploads/pod`. */
+/** Where PHOTO task files are saved when POD_DIR is not set: `backend/uploads/pod`. */
 export const DEFAULT_POD_DIR = 'uploads/pod';
 
 const PRICING_VARIABLES = {

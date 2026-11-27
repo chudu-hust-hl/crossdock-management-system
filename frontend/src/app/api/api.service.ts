@@ -5,14 +5,18 @@ import { environment } from '../../environments/environment';
 import {
   AppointmentsUpdate,
   ItemUpdate,
+  DockActionResult,
   DockRoute,
+  DockTask,
   DockTaskRow,
   Location,
   LoginResponse,
   Page,
+  PhotoRequest,
   RouteCandidate,
   RouteSummary,
   RouteView,
+  ScanRequest,
   Shipment,
   ShipmentSummary,
   ShipmentView,
@@ -90,6 +94,31 @@ export class ApiService {
     return this.http.get<DockTaskRow[]>(`${this.baseUrl}/dock-tasks`, {
       params: toHttpParams(query),
     });
+  }
+
+  /** Scans one barcode at a dock. JSON only; a photo is a separate request. */
+  scan(body: ScanRequest): Observable<DockActionResult> {
+    return this.http.post<DockActionResult>(`${this.baseUrl}/dock-tasks/scan`, body);
+  }
+
+  /** Confirms the truck took the goods at the store. The answer is not the route. */
+  confirmPickup(routeId: string): Observable<DockActionResult> {
+    return this.http.post<DockActionResult>(`${this.baseUrl}/dock-tasks/pickup`, { routeId });
+  }
+
+  /** Confirms the goods were handed over at the store. The answer is not the route. */
+  confirmDelivery(routeId: string): Observable<DockActionResult> {
+    return this.http.post<DockActionResult>(`${this.baseUrl}/dock-tasks/delivery`, { routeId });
+  }
+
+  /** Adds a JPEG photo to a completed scan. The answer is the new PHOTO task. */
+  addPhoto(fields: PhotoRequest, photo: Blob): Observable<DockTask> {
+    const form = new FormData();
+    form.append('routeId', fields.routeId);
+    form.append('locationId', fields.locationId);
+    form.append('scanTaskId', fields.scanTaskId);
+    form.append('photo', photo, 'photo.jpg');
+    return this.http.post<DockTask>(`${this.baseUrl}/dock-tasks/photo`, form);
   }
 
   /** Moves these child shipments onto the route. The answer is the route view. */

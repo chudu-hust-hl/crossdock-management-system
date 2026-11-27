@@ -204,12 +204,48 @@ export const DOCK_TASK_TYPES = [
   'EXCEPTION',
 ] as const;
 
-/** One row of `GET /dock-tasks`. The list defaults to PENDING tasks. */
+export type DockTaskType = (typeof DOCK_TASK_TYPES)[number];
+
+/**
+ * One row of `GET /dock-tasks`. The list defaults to PENDING tasks. The work page
+ * keeps `barcode` to check a scan and never renders it.
+ */
 export interface DockTaskRow {
   id: string;
-  type: (typeof DOCK_TASK_TYPES)[number];
+  type: DockTaskType;
   itemCode: string | null;
   barcode: string | null;
+}
+
+/** `DockTaskResponse`: the fields the work page reads. */
+export interface DockTask {
+  id: string;
+  taskNumber: string;
+  type: DockTaskType;
+  status: 'PENDING' | 'COMPLETED';
+  itemId: string;
+  routeId: string;
+  locationId: string;
+}
+
+/** `DockActionResponse`: the answer of `POST /dock-tasks/scan`. */
+export interface DockActionResult {
+  completedTasks: DockTask[];
+  pendingTasks: DockTask[];
+}
+
+/** Body of `POST /dock-tasks/scan`. */
+export interface ScanRequest {
+  routeId: string;
+  locationId: string;
+  barcode: string;
+}
+
+/** Text fields of `POST /dock-tasks/photo`; the photo itself is a JPEG `Blob`. */
+export interface PhotoRequest {
+  routeId: string;
+  locationId: string;
+  scanTaskId: string;
 }
 
 /** `RouteSummaryResponse`: one row of `GET /routes`. */

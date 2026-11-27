@@ -11,6 +11,7 @@ import { mkdir, rm, writeFile } from 'fs/promises';
 import { Model } from 'mongoose';
 import { join } from 'path';
 import { BusinessCodeType } from '../../common/enums/business-code-type.enum';
+import { generateUlid } from '../../common/utils/ulid.util';
 import { AppConfig } from '../../config/configuration';
 import { ItemStatus } from '../items/enums/item-status.enum';
 import { Item } from '../items/schemas/item.schema';
@@ -26,7 +27,8 @@ import { DockEventsPublisher } from './dock-events.publisher';
 import { ListDockTasksQueryDto } from './dto/list-dock-tasks-query.dto';
 import { MarkMissingDto } from './dto/mark-missing.dto';
 import { RouteActionDto } from './dto/route-action.dto';
-import { ScanDto, UploadedPhoto } from './dto/scan.dto';
+import { PhotoDto, UploadedPhoto } from './dto/photo.dto';
+import { ScanDto } from './dto/scan.dto';
 import { DockEventType } from './enums/dock-event-type.enum';
 import { DockTaskStatus } from './enums/dock-task-status.enum';
 import { DockTaskType } from './enums/dock-task-type.enum';
@@ -60,6 +62,7 @@ type NewTask = Pick<
   Partial<
     Pick<
       DockTask,
+      | 'id'
       | 'status'
       | 'performedBy'
       | 'completedAt'
@@ -82,7 +85,8 @@ const SCAN_TYPES = [DockTaskType.SCAN_INBOUND, DockTaskType.SCAN_OUTBOUND];
  * The four dock actions of docs/scanning-flows.md §4. Each request stores the
  * physical fact (COMPLETED tasks, items, the next PENDING task, §5), then publishes
  * one message. It never updates a route stop, a route, a leg or a root: that is
- * `StatusRollupService`, run by the consumer.
+ * `StatusRollupService`, run by the consumer. A photo (§4.6) is a separate PHOTO
+ * task that changes no status and publishes nothing.
  */
 @Injectable()
 export class DockTasksService {
@@ -176,13 +180,8 @@ export class DockTasksService {
     return result;
   }
 
-  /** §4.2 and §4.3: a barcode matching one PENDING scan task, with its photo. */
-  async scan(
-    dto: ScanDto,
-    photo: UploadedPhoto | undefined,
-    user: AuthenticatedUser,
-  ): Promise<DockActionResult> {
-    const extension = photoExtension(photo);
+  /** §4.2 and §4.3: a barcode matching one PENDING scan task. No photo. */
+  async scan(dto: ScanDto, user: AuthenticatedUser): Promise<DockActionResult> {
     const notFound = new NotFoundException(
       `No PENDING scan task for barcode ${dto.barcode} at Location ${dto.locationId} on route ${dto.routeId}`,
     );
@@ -217,15 +216,12 @@ export class DockTasksService {
       : await this.nextAfterScanOut(task, route);
     this.publisher.assertAvailable();
 
-    const podPath = await this.savePhoto(task.id, extension, photo!.buffer);
     const completed = await this.completePending(task.id, {
       performedBy: user.id,
       completedAt: new Date(),
-      'metadata.podPath': podPath,
     });
     if (!completed) {
       // Another request completed it in the meantime.
-      await rm(podPath, { force: true });
       throw notFound;
     }
     if (inbound) {
@@ -251,6 +247,55 @@ export class DockTasksService {
       result,
     );
     return result;
+  }
+
+  /**
+   * §4.6: a PHOTO task for one COMPLETED scan. It moves no status and publishes
+   * nothing, so it needs no broker. Each call adds another PHOTO task.
+   */
+  async addPhoto(
+    dto: PhotoDto,
+    photo: UploadedPhoto | undefined,
+    user: AuthenticatedUser,
+  ): Promise<DockTask> {
+    const extension = photoExtension(photo);
+    const scanTask = await this.dockTaskModel
+      .findOne({
+        id: dto.scanTaskId,
+        routeId: dto.routeId,
+        locationId: dto.locationId,
+        type: { $in: SCAN_TYPES },
+        status: DockTaskStatus.COMPLETED,
+        deletedAt: null,
+      })
+      .lean<DockTask>();
+    if (!scanTask) {
+      throw new NotFoundException(
+        `No COMPLETED scan task ${dto.scanTaskId} at Location ${dto.locationId} on route ${dto.routeId}`,
+      );
+    }
+
+    const id = generateUlid();
+    const podPath = await this.savePhoto(id, extension, photo!.buffer);
+    try {
+      return await this.createTask({
+        id,
+        type: DockTaskType.PHOTO,
+        status: DockTaskStatus.COMPLETED,
+        itemId: scanTask.itemId,
+        shipmentId: scanTask.shipmentId,
+        routeId: scanTask.routeId,
+        locationId: scanTask.locationId,
+        inboundLegId: scanTask.inboundLegId,
+        outboundLegId: scanTask.outboundLegId,
+        performedBy: user.id,
+        completedAt: new Date(),
+        metadata: { podPath, scanTaskId: scanTask.id },
+      });
+    } catch (error) {
+      await rm(podPath, { force: true });
+      throw error;
+    }
   }
 
   /** §4.4: one expected item is missing at one stop, so the others can go on. */

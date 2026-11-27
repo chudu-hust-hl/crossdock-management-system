@@ -2,11 +2,23 @@ import { DatePipe } from '@angular/common';
 import { Component, DestroyRef, inject, signal } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, RouterLink } from '@angular/router';
-import { BehaviorSubject, combineLatest, finalize, Subject, switchMap } from 'rxjs';
+import {
+  BehaviorSubject,
+  combineLatest,
+  finalize,
+  Subject,
+  Subscription,
+  switchMap,
+  take,
+  takeWhile,
+  tap,
+  timer,
+} from 'rxjs';
 import {
   RouteCandidate,
   RouteLocation,
   RouteShipment,
+  RouteStatus,
   RouteStop,
   RouteView,
   UserRole,
@@ -16,8 +28,11 @@ import { load, LOADING } from '../api/load-state';
 import { Session } from '../auth/session';
 import { scheduleLabel } from './route-list';
 
-/** Who may move shipments onto a route; the same roles the API accepts. */
+/** Who may move shipments onto a route and confirm a store end; the same roles the API accepts. */
 const CAN_ADD: readonly UserRole[] = ['SYS_ADMIN', 'DOCK_MANAGER'];
+/** After pickup or delivery the detail is reloaded this often, at most `RELOAD_TIMES` more times. */
+const RELOAD_MS = 500;
+const RELOAD_TIMES = 6;
 
 @Component({
   selector: 'app-route-detail',
@@ -31,6 +46,8 @@ export class RouteDetail {
   private readonly destroyRef = inject(DestroyRef);
   private readonly reloads = new BehaviorSubject<void>(undefined);
   private readonly candidateLoads = new Subject<string>();
+  /** The reload that waits for the route status to change after a store action. */
+  private statusReload: Subscription | null = null;
 
   protected readonly scheduleLabel = scheduleLabel;
 
@@ -48,6 +65,10 @@ export class RouteDetail {
   protected readonly selected = signal<ReadonlySet<string>>(new Set());
   /** The failure of the last save, shown in the panel. The selection stays. */
   protected readonly addError = signal<string | null>(null);
+  /** A pickup or delivery request is running. */
+  protected readonly confirming = signal(false);
+  /** The failure of the last store action, shown above the buttons. The view stays. */
+  protected readonly actionError = signal<string | null>(null);
   protected readonly candidates = toSignal(
     this.candidateLoads.pipe(switchMap((id) => load(this.api.getRouteCandidates(id)))),
     { initialValue: LOADING },
@@ -55,8 +76,37 @@ export class RouteDetail {
 
   /** Add is shown only on a PLANNED route, and only for a dock manager or a system admin. */
   protected canAdd(view: RouteView): boolean {
-    const roles = this.session.user()?.roles ?? [];
-    return view.route.status === 'PLANNED' && roles.some((role) => CAN_ADD.includes(role));
+    return view.route.status === 'PLANNED' && this.mayConfirm();
+  }
+
+  /** Pickup is the store at stop 1 of a route that has not left yet. */
+  protected canConfirmPickup(view: RouteView): boolean {
+    return (
+      view.route.status === 'PLANNED' &&
+      this.mayConfirm() &&
+      this.locationOf(view, view.route.fromLocationId)?.type === 'STORE'
+    );
+  }
+
+  /** Delivery is the store at stop 2 of a route that is already on the road. */
+  protected canConfirmDelivery(view: RouteView): boolean {
+    return (
+      view.route.status === 'IN_PROGRESS' &&
+      this.mayConfirm() &&
+      this.locationOf(view, view.route.toLocationId)?.type === 'STORE'
+    );
+  }
+
+  /** A cross-dock stop 1 opens scan-out. A store, or a missing location, has no link. */
+  protected scanOut(view: RouteView): RouteLocation | undefined {
+    const location = this.locationOf(view, view.route.fromLocationId);
+    return location?.type === 'CROSS_DOCK' ? location : undefined;
+  }
+
+  /** A cross-dock stop 2 opens scan-in. A store, or a missing location, has no link. */
+  protected scanIn(view: RouteView): RouteLocation | undefined {
+    const location = this.locationOf(view, view.route.toLocationId);
+    return location?.type === 'CROSS_DOCK' ? location : undefined;
   }
 
   protected stops(view: RouteView): RouteStop[] {
@@ -129,6 +179,32 @@ export class RouteDetail {
     this.save(routeId, listed.status === 'loaded' ? listed.data : []);
   }
 
+  /** One store action at a time. The status on screen comes only from the next reload. */
+  protected confirm(action: 'pickup' | 'delivery'): void {
+    const current = this.state();
+    if (this.confirming() || current.status !== 'loaded') {
+      return;
+    }
+    const before = current.data.route.status;
+    const routeId = current.data.route.id;
+    this.actionError.set(null);
+    this.confirming.set(true);
+    const request =
+      action === 'pickup' ? this.api.confirmPickup(routeId) : this.api.confirmDelivery(routeId);
+    request
+      .pipe(
+        finalize(() => this.confirming.set(false)),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe({
+        next: () => {
+          this.actionError.set(null);
+          this.reloadUntilStatusChanges(before);
+        },
+        error: (error: unknown) => this.actionError.set(errorMessage(error)),
+      });
+  }
+
   protected save(routeId: string, rows: RouteCandidate[]): void {
     const chosen = this.selected();
     const shipmentIds = rows.filter((row) => chosen.has(row.id)).map((row) => row.id);
@@ -150,5 +226,32 @@ export class RouteDetail {
         },
         error: (error: unknown) => this.addError.set(errorMessage(error)),
       });
+  }
+
+  private mayConfirm(): boolean {
+    const roles = this.session.user()?.roles ?? [];
+    return roles.some((role) => CAN_ADD.includes(role));
+  }
+
+  /**
+   * The rollup runs after the action returns, so the route is reloaded at once
+   * and then until its status changes. The page never sets a status itself.
+   */
+  private reloadUntilStatusChanges(before: RouteStatus): void {
+    this.statusReload?.unsubscribe();
+    this.reloads.next();
+    this.statusReload = timer(RELOAD_MS, RELOAD_MS)
+      .pipe(
+        take(RELOAD_TIMES),
+        takeWhile(() => !this.statusChanged(before)),
+        tap(() => this.reloads.next()),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe();
+  }
+
+  private statusChanged(before: RouteStatus): boolean {
+    const current = this.state();
+    return current.status === 'loaded' && current.data.route.status !== before;
   }
 }
