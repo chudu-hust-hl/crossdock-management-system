@@ -1,7 +1,17 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { DockTaskStatus } from '../enums/dock-task-status.enum';
 import { DockTaskType } from '../enums/dock-task-type.enum';
+import type { DockTaskRow } from '../dock-tasks.service';
 import { DockTask } from '../schemas/dock-task.schema';
+
+/** `POST /dock-tasks/barcode`: the code the item has, whether this call wrote it or not. */
+export class BarcodeResponse {
+  @ApiProperty({
+    example: 'B-0001-1026',
+    description: 'The item barcode. A second call returns the same value.',
+  })
+  barcode!: string;
+}
 
 /** A DockTask as returned by the API: public ULID `id`, no `_id` or `deletedAt`. */
 export class DockTaskResponse {
@@ -61,8 +71,8 @@ export class DockTaskResponse {
     type: 'object',
     additionalProperties: true,
     description:
-      '`reason` (MANUAL_PICKUP, MANUAL_DELIVERY, MISSING); on a PHOTO task, `podPath` of ' +
-      'the file and `scanTaskId` of the scan it illustrates.',
+      '`reason` (MANUAL_PICKUP, MANUAL_DELIVERY, MISSING); `scannedAt` on a matched scan ' +
+      'that is still PENDING; on a PHOTO task, `podPath` of the file and `scanTaskId` of the scan.',
   })
   metadata?: Record<string, unknown>;
 
@@ -86,6 +96,40 @@ export class DockTaskRowResponse extends DockTaskResponse {
 
   @ApiProperty({ type: String, nullable: true, example: '8930000000017' })
   barcode!: string | null;
+
+  @ApiProperty({ type: String, nullable: true, example: 'S-0002-1126' })
+  shipmentCode!: string | null;
+
+  @ApiProperty({ type: String, nullable: true, example: 'One carton of tea' })
+  description!: string | null;
+
+  @ApiProperty({ type: String, nullable: true, example: 'BOX' })
+  itemUnit!: string | null;
+
+  @ApiProperty({ type: Number, nullable: true, example: 1.5 })
+  weight!: number | null;
+
+  @ApiProperty({ type: String, nullable: true, example: 'KG' })
+  weightUnit!: string | null;
+
+  @ApiProperty({
+    type: Date,
+    nullable: true,
+    description: 'When the barcode was matched. Null until then.',
+  })
+  scannedAt!: Date | null;
+}
+
+/** The answer of `POST /dock-tasks/photo`. */
+export class PhotoActionResponse {
+  @ApiProperty({ type: [DockTaskResponse] })
+  completedTasks!: DockTaskResponse[];
+
+  @ApiProperty({ type: [DockTaskResponse] })
+  pendingTasks!: DockTaskResponse[];
+
+  @ApiProperty({ type: DockTaskResponse })
+  photo!: DockTaskResponse;
 }
 
 /** What a dock action wrote: the tasks it completed and the next PENDING tasks. */
@@ -126,5 +170,27 @@ export function toDockActionResponse(result: {
   return {
     completedTasks: result.completed.map(toDockTaskResponse),
     pendingTasks: result.pending.map(toDockTaskResponse),
+  };
+}
+
+export function toPhotoActionResponse(result: {
+  completed: DockTask[];
+  pending: DockTask[];
+  photo: DockTask;
+}): PhotoActionResponse {
+  return { ...toDockActionResponse(result), photo: toDockTaskResponse(result.photo) };
+}
+
+export function toDockTaskRowResponse(row: DockTaskRow): DockTaskRowResponse {
+  return {
+    ...toDockTaskResponse(row.task),
+    itemCode: row.itemCode,
+    barcode: row.barcode,
+    shipmentCode: row.shipmentCode,
+    description: row.description,
+    itemUnit: row.itemUnit,
+    weight: row.weight,
+    weightUnit: row.weightUnit,
+    scannedAt: row.scannedAt,
   };
 }

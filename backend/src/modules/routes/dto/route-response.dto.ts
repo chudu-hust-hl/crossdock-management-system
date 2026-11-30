@@ -3,6 +3,8 @@ import { TimeWindowResponse } from '../../../common/dto/time-window.dto';
 import { DeliveryPointStatus } from '../../../common/enums/delivery-point-status.enum';
 import { DeliveryPointType } from '../../../common/enums/delivery-point-type.enum';
 import { TimeWindow } from '../../../common/schemas/time-window.schema';
+import { ItemUnit } from '../../items/enums/item-unit.enum';
+import { WeightUnit } from '../../items/enums/weight-unit.enum';
 import { RouteSlot } from '../enums/route-slot.enum';
 import { RouteStatus } from '../enums/route-status.enum';
 import { RouteItem } from '../schemas/route-item.schema';
@@ -46,8 +48,25 @@ export class RouteItemResponse {
   @ApiProperty({ example: 'T-0001-1026' })
   itemCode!: string;
 
-  @ApiProperty({ example: '8930000000017' })
-  barcode!: string;
+  @ApiPropertyOptional({
+    type: String,
+    nullable: true,
+    example: 'B-0001-1026',
+    description: 'Absent until the first inbound copies it onto this row.',
+  })
+  barcode?: string | null;
+
+  @ApiProperty({ type: String, nullable: true, example: 'One carton of tea' })
+  description!: string | null;
+
+  @ApiProperty({ enum: ItemUnit, enumName: 'ItemUnit' })
+  itemUnit!: ItemUnit;
+
+  @ApiProperty({ example: 1.5 })
+  weight!: number;
+
+  @ApiProperty({ enum: WeightUnit, enumName: 'WeightUnit' })
+  weightUnit!: WeightUnit;
 }
 
 /** A Route as returned by the API: public ULID `id`, no `_id` or `deletedAt`. */
@@ -138,7 +157,11 @@ function toRouteItemResponse(item: RouteItem): RouteItemResponse {
     itemId: item.itemId,
     shipmentId: item.shipmentId,
     itemCode: item.itemCode,
-    barcode: item.barcode,
+    barcode: item.barcode ?? null,
+    description: item.description ?? null,
+    itemUnit: item.itemUnit,
+    weight: item.weight,
+    weightUnit: item.weightUnit,
   };
 }
 

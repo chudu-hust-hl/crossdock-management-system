@@ -23,9 +23,8 @@ function endpoint(name: string, postalCode: string) {
   };
 }
 
-function item(barcode: string, overrides: Record<string, unknown> = {}) {
+function item(overrides: Record<string, unknown> = {}) {
   return {
-    barcode,
     itemUnit: 'BOX',
     weight: 2.5,
     weightUnit: 'KG',
@@ -38,7 +37,7 @@ function validBody(): Record<string, unknown> {
     customerName: 'Cong ty TNHH ABC',
     pickup: endpoint('Store A', '100000'),
     dropoff: endpoint('Store B', '700000'),
-    items: [item('BC-1')],
+    items: [item()],
   };
 }
 
@@ -309,48 +308,52 @@ describe('CreateShipmentDto', () => {
       const { value, errors } = await validateBody(CreateShipmentDto, {
         ...validBody(),
         items: [
-          item(' BC-1 ', {
+          item({
             description: 'Books',
             dimensions: { length: 40, width: 30, height: 20, unit: 'CM' },
             metadata: { fragile: true },
           }),
-          item('BC-2', { itemUnit: 'PALLET', weightUnit: 'LB' }),
+          item({ itemUnit: 'PALLET', weightUnit: 'LB' }),
         ],
       });
 
       expect(errors).toEqual([]);
       expect(value!.items[0]).toBeInstanceOf(CreateItemDto);
-      expect(value!.items[0].barcode).toBe('BC-1');
+      expect(value!.items[0]).not.toHaveProperty('barcode');
       expect(value!.items[0].dimensions).toBeInstanceOf(DimensionsDto);
       expect(value!.items.map((i) => i.itemUnit)).toEqual(['BOX', 'PALLET']);
     });
 
-    it('requires a barcode, a known item unit, a positive weight, and a known weight unit', async () => {
+    it('requires a known item unit, a positive weight, and a known weight unit', async () => {
       const { errors } = await validateBody(CreateShipmentDto, {
         ...validBody(),
-        items: [
-          { barcode: ' ', itemUnit: 'CRATE', weight: 0, weightUnit: 'G' },
-          {},
-        ],
+        items: [{ itemUnit: 'CRATE', weight: 0, weightUnit: 'G' }, {}],
       });
 
       expect(errors).toEqual(
         expect.arrayContaining([
-          'items.0.barcode should not be empty',
           'items.0.itemUnit must be one of the following values: BOX, PALLET, KEG, BAG',
           'items.0.weight must be a positive number',
           'items.0.weightUnit must be one of the following values: KG, LB',
-          'items.1.barcode should not be empty',
           'items.1.itemUnit must be one of the following values: BOX, PALLET, KEG, BAG',
           'items.1.weight must be a positive number',
         ]),
       );
     });
 
+    it('rejects a barcode on an item', async () => {
+      const { errors } = await validateBody(CreateShipmentDto, {
+        ...validBody(),
+        items: [item({ barcode: 'B-0001-1026' })],
+      });
+
+      expect(errors).toEqual(['items.0.property barcode should not exist']);
+    });
+
     it('requires complete, positive dimensions when given', async () => {
       const { errors } = await validateBody(CreateShipmentDto, {
         ...validBody(),
-        items: [item('BC-1', { dimensions: { length: 40, width: -1 } })],
+        items: [item({ dimensions: { length: 40, width: -1 } })],
       });
 
       expect(errors).toEqual(
@@ -362,27 +365,17 @@ describe('CreateShipmentDto', () => {
       );
     });
 
-    it('rejects two items with the same barcode', async () => {
-      const { errors } = await validateBody(CreateShipmentDto, {
-        ...validBody(),
-        items: [item('BC-1'), item(' BC-1')],
-      });
-
-      expect(errors).toEqual([
-        'Each item in items must have a different barcode',
-      ]);
-    });
-
     it.each([
       'id',
       'itemCode',
       'status',
       'currentLocationId',
+      'barcode',
       'currentShipmentId',
     ])('rejects the system-assigned item field %s', async (field) => {
       const { errors } = await validateBody(CreateShipmentDto, {
         ...validBody(),
-        items: [item('BC-1', { [field]: 'value' })],
+        items: [item({ [field]: 'value' })],
       });
 
       expect(errors).toEqual([`items.0.property ${field} should not exist`]);
@@ -391,7 +384,7 @@ describe('CreateShipmentDto', () => {
     it('requires items to be an array', async () => {
       const { errors } = await validateBody(CreateShipmentDto, {
         ...validBody(),
-        items: item('BC-1'),
+        items: item(),
       });
 
       expect(errors).toContain('items must be an array');

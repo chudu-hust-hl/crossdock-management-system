@@ -3,4 +3,5 @@ export enum BusinessCodeType {
   SHIPMENT = 'SHIPMENT',
   ROUTE = 'ROUTE',
   DOCK_TASK = 'DOCK_TASK',
+  BARCODE = 'BARCODE',
 }

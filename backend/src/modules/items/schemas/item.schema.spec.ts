@@ -12,7 +12,6 @@ const ItemModel = new Mongoose().model<Item>(Item.name, ItemSchema);
 function validItemInput() {
   return {
     itemCode: 'T-0001-1026',
-    barcode: '8930000000017',
     itemUnit: ItemUnit.BOX,
   };
 }
@@ -29,18 +28,23 @@ describe('ItemSchema', () => {
       expect(ItemSchema.get('timestamps')).toBe(true);
     });
 
-    it('declares unique id, itemCode, barcode and a location/status query index', () => {
+    it('declares unique id, itemCode, a sparse barcode, and a location/status query index', () => {
       const indexes = ItemSchema.indexes().map(([fields, options]) => ({
         fields,
         unique: options.unique === true,
+        sparse: options.sparse === true,
       }));
 
       expect(indexes).toEqual(
         expect.arrayContaining([
-          { fields: { id: 1 }, unique: true },
-          { fields: { itemCode: 1 }, unique: true },
-          { fields: { barcode: 1 }, unique: true },
-          { fields: { currentLocationId: 1, status: 1 }, unique: false },
+          { fields: { id: 1 }, unique: true, sparse: false },
+          { fields: { itemCode: 1 }, unique: true, sparse: false },
+          { fields: { barcode: 1 }, unique: true, sparse: true },
+          {
+            fields: { currentLocationId: 1, status: 1 },
+            unique: false,
+            sparse: false,
+          },
         ]),
       );
       expect(indexes).toHaveLength(4);
@@ -105,12 +109,18 @@ describe('ItemSchema', () => {
       expect(item.dimensions).toBeUndefined();
     });
 
-    it('requires itemCode, barcode, and itemUnit', () => {
-      expect(validationErrorPaths({})).toEqual([
-        'barcode',
-        'itemCode',
-        'itemUnit',
-      ]);
+    it('requires itemCode and itemUnit, and leaves barcode unset', () => {
+      expect(validationErrorPaths({})).toEqual(['itemCode', 'itemUnit']);
+      expect(new ItemModel(validItemInput()).barcode).toBeUndefined();
+    });
+
+    it('accepts a B-<nnnn>-MMYY barcode and rejects any other', () => {
+      expect(
+        validationErrorPaths({ ...validItemInput(), barcode: 'B-0001-1026' }),
+      ).toEqual([]);
+      expect(
+        validationErrorPaths({ ...validItemInput(), barcode: '8930000000017' }),
+      ).toEqual(['barcode']);
     });
 
     it('allows exactly the item units BOX, PALLET, KEG, and BAG', () => {

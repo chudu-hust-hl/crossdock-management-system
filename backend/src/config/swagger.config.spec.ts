@@ -62,6 +62,7 @@ describe('Swagger document', () => {
     expect(Object.keys(document.paths).sort()).toEqual([
       '/auth/login',
       '/dock-tasks',
+      '/dock-tasks/barcode',
       '/dock-tasks/delivery',
       '/dock-tasks/missing',
       '/dock-tasks/photo',
@@ -164,6 +165,10 @@ describe('Swagger document', () => {
       'shipmentId',
       'itemCode',
       'barcode',
+      'description',
+      'itemUnit',
+      'weight',
+      'weightUnit',
     ]);
   });
 
@@ -215,6 +220,7 @@ describe('Swagger document', () => {
       'GET /dock-tasks',
       'GET /users',
       'GET /users/{id}',
+      'POST /dock-tasks/barcode',
       'POST /dock-tasks/delivery',
       'POST /dock-tasks/missing',
       'POST /dock-tasks/photo',
@@ -338,13 +344,29 @@ describe('Swagger document', () => {
       $ref: '#/components/schemas/DockActionResponse',
     };
 
-    for (const action of ['pickup', 'scan', 'missing', 'delivery']) {
+    for (const action of ['pickup', 'missing', 'delivery']) {
       const path = `/dock-tasks/${action}`;
       expect([path, responses(path, 'post')]).toEqual([
         path,
         ['201', '400', '401', '403', '404', '409', '503'],
       ]);
     }
+    expect(responses('/dock-tasks/barcode', 'post')).toEqual([
+      '200',
+      '400',
+      '401',
+      '403',
+      '404',
+      '409',
+    ]);
+    expect(responses('/dock-tasks/scan', 'post')).toEqual([
+      '201',
+      '400',
+      '401',
+      '403',
+      '404',
+      '409',
+    ]);
     expect(responses('/dock-tasks/photo', 'post')).toEqual([
       '201',
       '400',
@@ -352,6 +374,7 @@ describe('Swagger document', () => {
       '403',
       '404',
       '413',
+      '503',
     ]);
     expect(responses('/dock-tasks', 'get')).toEqual([
       '200',
@@ -380,13 +403,37 @@ describe('Swagger document', () => {
       '201'
     ] as { content: Record<string, { schema: unknown }> };
     expect(photoCreated.content['application/json'].schema).toEqual({
-      $ref: '#/components/schemas/DockTaskResponse',
+      $ref: '#/components/schemas/PhotoActionResponse',
     });
+    expect(schema('PhotoActionResponse').required).toEqual([
+      'completedTasks',
+      'pendingTasks',
+      'photo',
+    ]);
 
     const body = (path: string) =>
       document.paths[path].post!.requestBody as {
         content: Record<string, { schema: unknown }>;
       };
+    expect(body('/dock-tasks/barcode').content).toEqual({
+      'application/json': {
+        schema: { $ref: '#/components/schemas/AssignBarcodeDto' },
+      },
+    });
+    expect(schema('AssignBarcodeDto').required).toEqual([
+      'routeId',
+      'locationId',
+      'itemId',
+    ]);
+    expect(schema('BarcodeResponse').required).toEqual(['barcode']);
+    const barcodeOk = document.paths['/dock-tasks/barcode'].post!.responses[
+      '200'
+    ] as { content: Record<string, { schema: unknown }> };
+    expect(barcodeOk.content['application/json'].schema).toEqual({
+      $ref: '#/components/schemas/BarcodeResponse',
+    });
+    expect(schema('ItemResponse').required).not.toContain('barcode');
+    expect(schema('RouteItemResponse').required ?? []).not.toContain('barcode');
     expect(body('/dock-tasks/scan').content).toEqual({
       'application/json': {
         schema: { $ref: '#/components/schemas/ScanDto' },
@@ -425,7 +472,18 @@ describe('Swagger document', () => {
       'pendingTasks',
     ]);
     expect(schema('DockTaskRowResponse').required).toEqual(
-      expect.arrayContaining(['id', 'taskNumber', 'itemCode', 'barcode']),
+      expect.arrayContaining([
+        'id',
+        'taskNumber',
+        'itemCode',
+        'barcode',
+        'shipmentCode',
+        'description',
+        'itemUnit',
+        'weight',
+        'weightUnit',
+        'scannedAt',
+      ]),
     );
 
     const query = document.paths['/dock-tasks'].get!.parameters as {
@@ -693,11 +751,11 @@ describe('Swagger document', () => {
       'items',
     ]);
     expect(schema('CreateItemDto').required).toEqual([
-      'barcode',
       'itemUnit',
       'weight',
       'weightUnit',
     ]);
+    expect(schema('CreateItemDto').properties).not.toHaveProperty('barcode');
     expect(schema('ItemUnit').enum).toEqual(['BOX', 'PALLET', 'KEG', 'BAG']);
     expect(schema('CreateShipmentDto').properties).not.toHaveProperty(
       'itemIds',

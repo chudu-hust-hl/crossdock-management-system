@@ -84,12 +84,13 @@ Regular expressions for the formats in [`domain-model.md` §3](./domain-model.md
 | `SHIPMENT_CODE_PATTERN` | `Shipment.code` | `S-<nnnn>-MMYY` |
 | `ROUTE_NUMBER_PATTERN` | `Route.routeNumber` | `R-<nnnn>-MMYY` |
 | `TASK_NUMBER_PATTERN` | `DockTask.taskNumber` | `<nnnn>-MMYY` |
+| `BARCODE_PATTERN` | `Item.barcode` | `B-<nnnn>-MMYY` |
 
 ### Business code formatting — `utils/business-code.util.ts`
 
 - `formatBusinessCode(type, counter, date)` returns e.g. `T-0001-1026` for `(BusinessCodeType.ITEM, 1, <a date in October 2026>)`. It rejects counters that are not positive integers.
 - `businessCodePeriod(date)` returns the `MMYY` period in Vietnam time (UTC+7). Services use it to know when a counter restarts.
-- `BusinessCodeType` (`common/enums/`): `ITEM`, `SHIPMENT`, `ROUTE`, `DOCK_TASK`. These map to the prefixes `T-`, `S-`, `R-`, and none.
+- `BusinessCodeType` (`common/enums/`): `ITEM`, `SHIPMENT`, `ROUTE`, `DOCK_TASK`, `BARCODE`. These map to the prefixes `T-`, `S-`, `R-`, none, and `B-`.
 - Both functions are pure: they do not read or store the counter.
 
 ## 3. `locations`
@@ -142,7 +143,7 @@ There is no `locationCode`. A location is identified by its `id`.
 | --- | --- | --- | --- | --- |
 | `id` | `String` | yes | `generateUlid()` | common `id` convention |
 | `itemCode` | `String` | yes | | unique, trimmed, `T-<nnnn>-MMYY` |
-| `barcode` | `String` | yes | | unique, trimmed |
+| `barcode` | `String` | no | | unique when set, sparse index, trimmed, `B-<nnnn>-<MMYY>`. Absent until the first inbound. |
 | `description` | `String` | no | | trimmed |
 | `itemUnit` | `ItemUnit` | yes | | `BOX`, `PALLET`, `KEG`, `BAG` |
 | `status` | `ItemStatus` | yes | `CREATED` | `CREATED`, `IN_TRANSIT`, `AT_DOCK`, `DELIVERED`, `EXCEPTION` |
@@ -157,7 +158,7 @@ There is no `locationCode`. A location is identified by its `id`.
 
 No shipment history is stored on the Item. History comes from DockTask records.
 
-**Indexes:** `{ id: 1 }`, `{ itemCode: 1 }`, `{ barcode: 1 }` unique; `{ currentLocationId: 1, status: 1 }` ("items at this location in this state").
+**Indexes:** `{ id: 1 }`, `{ itemCode: 1 }`, `{ barcode: 1 }` unique and sparse (items with no barcode are not indexed); `{ currentLocationId: 1, status: 1 }` ("items at this location in this state").
 
 ## 6. `shipments`
 
@@ -217,7 +218,7 @@ No shipment history is stored on the Item. History comes from DockTask records.
 | `createdBy` | `String` (ULID) → `User` | yes | | Placeholder until users exist: `01ARZ3NDEKTSV4RRFFQ69G5FAV`. |
 | `metadata` | `Mixed` | no | | |
 
-`RouteItem` (`_id: false`): `itemId`, `shipmentId` (the child shipment), `itemCode`, `barcode`, optional `description`, `itemUnit`, `weight`, `weightUnit`. Copied from the Item documents at assignment. Not updated when a scan changes the Item. A booking correction of the Item (`PUT /shipments/:id/items/:itemId`, [`business-workflows.md` §7.2](./business-workflows.md#72-correcting-a-booking)) rewrites `description`, `itemUnit`, `weight` and `weightUnit`; `itemCode` and `barcode` never change.
+`RouteItem` (`_id: false`): `itemId`, `shipmentId` (the child shipment), `itemCode`, `barcode` (absent until the first inbound copies it), optional `description`, `itemUnit`, `weight`, `weightUnit`. Copied from the Item documents at assignment. A scan does not change it. Assigning a barcode writes that one field onto every non-deleted route snapshot row for the item. A booking correction of the Item (`PUT /shipments/:id/items/:itemId`, [`business-workflows.md` §7.2](./business-workflows.md#72-correcting-a-booking)) rewrites `description`, `itemUnit`, `weight` and `weightUnit`; `itemCode` and `barcode` never change.
 
 No `plannedStartAt` / `plannedEndAt` / `actualStartAt` / `actualEndAt`.
 
@@ -277,7 +278,7 @@ These rules span documents, or depend on workflow state, so the schemas cannot e
 
 **Business codes**
 
-- `itemCode`, `code`, `routeNumber`, and `taskNumber` are generated with `MetadataService.nextBusinessCode(type, date)`. It increments one counter per code type and month in the `metadata` collection (§11) and formats the result with `formatBusinessCode()`. Shipment `code` and Item `itemCode` use it today; a booking reserves all its item codes in one step with `nextBusinessCodes(type, date, count)`.
+- `itemCode`, `code`, `routeNumber`, `taskNumber`, and `barcode` are generated with `MetadataService.nextBusinessCode(type, date)`. It increments one counter per code type and month in the `metadata` collection (§11) and formats the result with `formatBusinessCode()`. Shipment `code` and Item `itemCode` use it at booking. `barcode` uses it at the first inbound, one code per item.
 
 **Shipment**
 
@@ -291,7 +292,7 @@ These rules span documents, or depend on workflow state, so the schemas cannot e
 
 - At booking, `currentLocationId` is the pickup Location and `currentShipmentId` the new root shipment.
 - Afterwards, `currentLocationId` / `currentShipmentId` are updated by operational processing (dock tasks).
-- `barcode` is unique across all Items, including soft-deleted ones; a booking rejects a registered barcode with `409`.
+- `barcode` is unique across Items that have one, including soft-deleted ones. Many Items have none. Booking does not accept or check a barcode. The first inbound assigns one and copies it onto route snapshots. A later call does not replace it.
 - `currentShipmentId` refers to a shipment whose `itemIds` contains the item.
 
 **Route**

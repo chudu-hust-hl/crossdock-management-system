@@ -11,6 +11,7 @@ import { mkdir, rm, writeFile } from 'fs/promises';
 import { Model } from 'mongoose';
 import { join } from 'path';
 import { BusinessCodeType } from '../../common/enums/business-code-type.enum';
+import { isDuplicateKeyError } from '../../common/utils/mongo-error.util';
 import { generateUlid } from '../../common/utils/ulid.util';
 import { AppConfig } from '../../config/configuration';
 import { ItemStatus } from '../items/enums/item-status.enum';
@@ -24,6 +25,7 @@ import { Shipment } from '../shipments/schemas/shipment.schema';
 import { AuthenticatedUser } from '../users/users.service';
 import { MISSING_ERROR_CODE } from './dock-events.constants';
 import { DockEventsPublisher } from './dock-events.publisher';
+import { AssignBarcodeDto } from './dto/assign-barcode.dto';
 import { ListDockTasksQueryDto } from './dto/list-dock-tasks-query.dto';
 import { MarkMissingDto } from './dto/mark-missing.dto';
 import { RouteActionDto } from './dto/route-action.dto';
@@ -41,11 +43,22 @@ export interface DockActionResult {
   pending: DockTask[];
 }
 
+/** A photo, plus the scan it committed when this was the first photo. */
+export interface PhotoActionResult extends DockActionResult {
+  photo: DockTask;
+}
+
 /** A task of the dock screen, with the item as the route snapshot shows it. */
 export interface DockTaskRow {
   task: DockTask;
   itemCode: string | null;
   barcode: string | null;
+  shipmentCode: string | null;
+  description: string | null;
+  itemUnit: string | null;
+  weight: number | null;
+  weightUnit: string | null;
+  scannedAt: Date | null;
 }
 
 /** The fields of a task that a dock action decides; the rest has schema defaults. */
@@ -85,8 +98,8 @@ const SCAN_TYPES = [DockTaskType.SCAN_INBOUND, DockTaskType.SCAN_OUTBOUND];
  * The four dock actions of docs/scanning-flows.md §4. Each request stores the
  * physical fact (COMPLETED tasks, items, the next PENDING task, §5), then publishes
  * one message. It never updates a route stop, a route, a leg or a root: that is
- * `StatusRollupService`, run by the consumer. A photo (§4.6) is a separate PHOTO
- * task that changes no status and publishes nothing.
+ * `StatusRollupService`, run by the consumer. The barcode match only records
+ * `metadata.scannedAt`. The photo (§4.6) is what commits that scan.
  */
 @Injectable()
 export class DockTasksService {
@@ -180,8 +193,78 @@ export class DockTasksService {
     return result;
   }
 
-  /** §4.2 and §4.3: a barcode matching one PENDING scan task. No photo. */
-  async scan(dto: ScanDto, user: AuthenticatedUser): Promise<DockActionResult> {
+  /**
+   * §4.2: the first inbound assigns `B-<nnnn>-<MMYY>` once. A later call returns
+   * the same code and writes nothing. Outbound and a later inbound do not assign.
+   */
+  async assignBarcode(dto: AssignBarcodeDto): Promise<string> {
+    const task = await this.dockTaskModel
+      .findOne({
+        itemId: dto.itemId,
+        routeId: dto.routeId,
+        locationId: dto.locationId,
+        type: DockTaskType.SCAN_INBOUND,
+        status: DockTaskStatus.PENDING,
+        deletedAt: null,
+      })
+      .lean<DockTask>();
+    const item = await this.itemModel
+      .findOne({ id: dto.itemId, deletedAt: null })
+      .lean<Item>();
+    if (!task || !item) {
+      throw new NotFoundException(
+        `No PENDING scan-in for item ${dto.itemId} at Location ${dto.locationId} on route ${dto.routeId}`,
+      );
+    }
+    if (item.barcode) {
+      return item.barcode;
+    }
+
+    const barcode = await this.metadataService.nextBusinessCode(
+      BusinessCodeType.BARCODE,
+      new Date(),
+    );
+    let saved: Item | null;
+    try {
+      saved = await this.itemModel
+        .findOneAndUpdate(
+          { id: item.id, deletedAt: null, barcode: { $exists: false } },
+          { $set: { barcode } },
+          { new: true, runValidators: true },
+        )
+        .lean<Item>();
+    } catch (error) {
+      if (isDuplicateKeyError(error)) {
+        throw new ConflictException(
+          `Barcode ${barcode} is already registered`,
+        );
+      }
+      throw error;
+    }
+    if (!saved) {
+      const current = await this.itemModel
+        .findOne({ id: item.id, deletedAt: null })
+        .lean<Item>();
+      if (current?.barcode) {
+        return current.barcode;
+      }
+      throw new ConflictException(`Barcode ${barcode} is already registered`);
+    }
+
+    await this.routeModel.updateMany(
+      { deletedAt: null, 'items.itemId': item.id },
+      { $set: { 'items.$[row].barcode': barcode } },
+      { arrayFilters: [{ 'row.itemId': item.id }] },
+    );
+    return barcode;
+  }
+
+  /**
+   * §4.2 and §4.3: a barcode match records `metadata.scannedAt` and stops.
+   * The photo commits the scan. A second match returns the same task.
+   * An item with no barcode cannot be scanned.
+   */
+  async scan(dto: ScanDto): Promise<DockActionResult> {
     const notFound = new NotFoundException(
       `No PENDING scan task for barcode ${dto.barcode} at Location ${dto.locationId} on route ${dto.routeId}`,
     );
@@ -208,56 +291,39 @@ export class DockTasksService {
         `Item ${item.itemCode} was marked missing and cannot be scanned`,
       );
     }
-    const route = await this.findRoute(task.routeId);
-    const inbound = task.type === DockTaskType.SCAN_INBOUND;
-    const rootId = await this.rootIdOf(task.shipmentId);
-    const next = inbound
-      ? await this.nextAfterScanIn(task)
-      : await this.nextAfterScanOut(task, route);
-    this.publisher.assertAvailable();
-
-    const completed = await this.completePending(task.id, {
-      performedBy: user.id,
-      completedAt: new Date(),
-    });
-    if (!completed) {
-      // Another request completed it in the meantime.
-      throw notFound;
+    if (task.metadata?.scannedAt) {
+      return { completed: [], pending: [task] };
     }
-    if (inbound) {
-      await this.updateItem(item.id, {
-        status: ItemStatus.AT_DOCK,
-        currentLocationId: dto.locationId,
-        currentShipmentId: rootId,
-      });
-    } else {
-      await this.updateItem(item.id, {
-        status: ItemStatus.IN_TRANSIT,
-        currentShipmentId: task.outboundLegId ?? task.shipmentId,
-      });
+    const stamped = await this.dockTaskModel
+      .findOneAndUpdate(
+        {
+          id: task.id,
+          status: DockTaskStatus.PENDING,
+          deletedAt: null,
+          'metadata.scannedAt': { $exists: false },
+        },
+        { $set: { 'metadata.scannedAt': new Date() } },
+        { new: true },
+      )
+      .lean<DockTask>();
+    if (stamped) {
+      return { completed: [], pending: [stamped] };
     }
-    const result: DockActionResult = { completed: [completed], pending: [] };
-    if (next) {
-      await this.addPending(result, next);
-    }
-    await this.publish(
-      inbound ? DockEventType.SCAN_INBOUND : DockEventType.SCAN_OUTBOUND,
-      route.id,
-      dto.locationId,
-      result,
-    );
-    return result;
+    const current = await this.dockTaskModel
+      .findOne({ id: task.id, deletedAt: null })
+      .lean<DockTask>();
+    return { completed: [], pending: [current ?? task] };
   }
 
   /**
-   * §4.6: a PHOTO task for one COMPLETED scan. It moves no status and publishes
-   * nothing, so it needs no broker. Each call adds another PHOTO task.
+   * §4.6: the first photo of a matched scan commits it. A later photo of a
+   * completed scan only adds another PHOTO task.
    */
   async addPhoto(
     dto: PhotoDto,
     photo: UploadedPhoto | undefined,
     user: AuthenticatedUser,
-  ): Promise<DockTask> {
+  ): Promise<PhotoActionResult> {
     const extension = photoExtension(photo);
     const scanTask = await this.dockTaskModel
       .findOne({
@@ -265,37 +331,33 @@ export class DockTasksService {
         routeId: dto.routeId,
         locationId: dto.locationId,
         type: { $in: SCAN_TYPES },
-        status: DockTaskStatus.COMPLETED,
         deletedAt: null,
       })
       .lean<DockTask>();
-    if (!scanTask) {
+    if (
+      !scanTask ||
+      (scanTask.status === DockTaskStatus.PENDING && !scanTask.metadata?.scannedAt)
+    ) {
       throw new NotFoundException(
-        `No COMPLETED scan task ${dto.scanTaskId} at Location ${dto.locationId} on route ${dto.routeId}`,
+        `No matched scan task ${dto.scanTaskId} at Location ${dto.locationId} on route ${dto.routeId}`,
       );
     }
-
-    const id = generateUlid();
-    const podPath = await this.savePhoto(id, extension, photo!.buffer);
-    try {
-      return await this.createTask({
-        id,
-        type: DockTaskType.PHOTO,
-        status: DockTaskStatus.COMPLETED,
-        itemId: scanTask.itemId,
-        shipmentId: scanTask.shipmentId,
-        routeId: scanTask.routeId,
-        locationId: scanTask.locationId,
-        inboundLegId: scanTask.inboundLegId,
-        outboundLegId: scanTask.outboundLegId,
-        performedBy: user.id,
-        completedAt: new Date(),
-        metadata: { podPath, scanTaskId: scanTask.id },
-      });
-    } catch (error) {
-      await rm(podPath, { force: true });
-      throw error;
+    if (scanTask.status === DockTaskStatus.COMPLETED) {
+      return {
+        completed: [],
+        pending: [],
+        photo: await this.storePhoto(scanTask, extension, photo!, user),
+      };
     }
+    if (scanTask.status !== DockTaskStatus.PENDING) {
+      throw new NotFoundException(
+        `No matched scan task ${dto.scanTaskId} at Location ${dto.locationId} on route ${dto.routeId}`,
+      );
+    }
+    this.publisher.assertAvailable();
+
+    const stored = await this.storePhoto(scanTask, extension, photo!, user);
+    return this.commitScan(scanTask, dto.locationId, stored, user);
   }
 
   /** §4.4: one expected item is missing at one stop, so the others can go on. */
@@ -462,6 +524,15 @@ export class DockTasksService {
       })
       .sort({ createdAt: 1, id: 1 })
       .lean<DockTask[]>();
+    const shipmentIds = [...new Set(tasks.map((task) => task.shipmentId))];
+    const shipments =
+      shipmentIds.length === 0
+        ? []
+        : await this.shipmentModel
+            .find({ id: { $in: shipmentIds }, deletedAt: null })
+            .select({ id: 1, code: 1 })
+            .lean<{ id: string; code: string }[]>();
+    const codeOf = new Map(shipments.map((shipment) => [shipment.id, shipment.code]));
     return tasks.map((task) => {
       const row =
         route.items.find(
@@ -473,8 +544,90 @@ export class DockTasksService {
         task,
         itemCode: row?.itemCode ?? null,
         barcode: row?.barcode ?? null,
+        shipmentCode: codeOf.get(task.shipmentId) ?? null,
+        description: row?.description ?? null,
+        itemUnit: row?.itemUnit ?? null,
+        weight: row?.weight ?? null,
+        weightUnit: row?.weightUnit ?? null,
+        scannedAt: scannedAtOf(task),
       };
     });
+  }
+
+  /** Writes the PHOTO file and task. The file is removed if the insert fails. */
+  private async storePhoto(
+    scanTask: DockTask,
+    extension: string,
+    photo: UploadedPhoto,
+    user: AuthenticatedUser,
+  ): Promise<DockTask> {
+    const id = generateUlid();
+    const podPath = await this.savePhoto(id, extension, photo.buffer);
+    try {
+      return await this.createTask({
+        id,
+        type: DockTaskType.PHOTO,
+        status: DockTaskStatus.COMPLETED,
+        itemId: scanTask.itemId,
+        shipmentId: scanTask.shipmentId,
+        routeId: scanTask.routeId,
+        locationId: scanTask.locationId,
+        inboundLegId: scanTask.inboundLegId,
+        outboundLegId: scanTask.outboundLegId,
+        performedBy: user.id,
+        completedAt: new Date(),
+        metadata: { podPath, scanTaskId: scanTask.id },
+      });
+    } catch (error) {
+      await rm(podPath, { force: true });
+      throw error;
+    }
+  }
+
+  /** What a scan used to do, now run by the photo that commits it. */
+  private async commitScan(
+    scanTask: DockTask,
+    locationId: string,
+    photo: DockTask,
+    user: AuthenticatedUser,
+  ): Promise<PhotoActionResult> {
+    const completed = await this.completePending(scanTask.id, {
+      performedBy: user.id,
+      completedAt: new Date(),
+    });
+    if (!completed) {
+      throw new NotFoundException(
+        `No matched scan task ${scanTask.id} at Location ${locationId} on route ${scanTask.routeId}`,
+      );
+    }
+    const route = await this.findRoute(scanTask.routeId);
+    const inbound = scanTask.type === DockTaskType.SCAN_INBOUND;
+    if (inbound) {
+      await this.updateItem(scanTask.itemId, {
+        status: ItemStatus.AT_DOCK,
+        currentLocationId: locationId,
+        currentShipmentId: await this.rootIdOf(scanTask.shipmentId),
+      });
+    } else {
+      await this.updateItem(scanTask.itemId, {
+        status: ItemStatus.IN_TRANSIT,
+        currentShipmentId: scanTask.outboundLegId ?? scanTask.shipmentId,
+      });
+    }
+    const result: DockActionResult = { completed: [completed], pending: [] };
+    const next = inbound
+      ? await this.nextAfterScanIn(scanTask)
+      : await this.nextAfterScanOut(scanTask, route);
+    if (next) {
+      await this.addPending(result, next);
+    }
+    await this.publish(
+      inbound ? DockEventType.SCAN_INBOUND : DockEventType.SCAN_OUTBOUND,
+      route.id,
+      locationId,
+      result,
+    );
+    return { ...result, photo };
   }
 
   /** §5: after a scan-in, scan out on the route of the next leg, from this dock. */
@@ -656,6 +809,18 @@ export class DockTasksService {
       throw new ConflictException(message);
     }
   }
+}
+
+function scannedAtOf(task: DockTask): Date | null {
+  const value = task.metadata?.scannedAt;
+  if (value instanceof Date) {
+    return value;
+  }
+  if (typeof value === 'string' || typeof value === 'number') {
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? null : date;
+  }
+  return null;
 }
 
 /** A JPEG or PNG photo, checked by its type and its first bytes. */

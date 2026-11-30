@@ -4,6 +4,7 @@ import { TestBed } from '@angular/core/testing';
 import { firstValueFrom, toArray } from 'rxjs';
 import { environment } from '../../environments/environment';
 import { ApiService, errorMessage } from './api.service';
+import { ItemUpdate } from './api.models';
 import { load } from './load-state';
 
 const ULID = '01M5HJ2FXJ9RYWMT6YT7YX9KH7';
@@ -51,7 +52,7 @@ describe('ApiService', () => {
       pickup: { from: '2026-11-10T01:00:00.000Z', to: '2026-11-10T03:00:00.000Z' },
       dropoff: { from: '2026-11-12T06:00:00.000Z', to: '2026-11-12T10:00:00.000Z' },
     };
-    const item = {
+    const item: ItemUpdate = {
       description: null,
       itemUnit: 'BOX' as const,
       weight: 3,

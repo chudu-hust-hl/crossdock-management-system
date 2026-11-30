@@ -22,21 +22,6 @@ export class ItemsService {
     private readonly itemModel: Model<Item>,
   ) {}
 
-  /**
-   * The given barcodes that already belong to an Item. Soft-deleted Items count too,
-   * because they keep their unique values.
-   */
-  async findUsedBarcodes(barcodes: string[]): Promise<string[]> {
-    if (barcodes.length === 0) {
-      return [];
-    }
-    const items = await this.itemModel
-      .find({ barcode: { $in: barcodes } }, { barcode: 1 })
-      .lean<Pick<Item, 'barcode'>[]>()
-      .exec();
-    return items.map((item) => item.barcode);
-  }
-
   /** Non-deleted Items with these public ids. Missing ids are omitted. */
   async findByIds(ids: string[]): Promise<Item[]> {
     if (ids.length === 0) {
@@ -102,8 +87,8 @@ export class ItemsService {
   }
 
   /**
-   * Inserts the items in order. If one fails (e.g. a barcode taken in the meantime),
-   * the earlier ones stay inserted; the caller removes them by their ids.
+   * Inserts the items in order. If one fails, the earlier ones stay inserted;
+   * the caller removes them by their ids.
    */
   async createMany(items: NewItem[]): Promise<void> {
     if (items.length > 0) {
@@ -121,7 +106,7 @@ export class ItemsService {
   /**
    * Rollback only: permanently removes Items that a failed operation created.
    * They never belonged to a saved shipment, so this is not a business deletion
-   * (business deletions are soft deletes). Removing them also frees their barcodes.
+   * (business deletions are soft deletes).
    */
   async removeCreatedForRollback(ids: string[]): Promise<void> {
     if (ids.length > 0) {

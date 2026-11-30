@@ -30,8 +30,9 @@ export class RouteItem {
   })
   itemCode!: string;
 
-  @Prop({ type: String, required: true, trim: true })
-  barcode!: string;
+  /** Absent until the first inbound copies the Item barcode onto this row. */
+  @Prop({ type: String, trim: true })
+  barcode?: string;
 
   @Prop({ type: String, trim: true })
   description?: string;

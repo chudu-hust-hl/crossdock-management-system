@@ -240,14 +240,14 @@ describe('Domain schemas (integration)', () => {
     [
       'Item.itemCode',
       () => itemModel,
-      { itemCode: 'T-0100-1026', barcode: 'B-1', itemUnit: 'BOX' },
-      { itemCode: 'T-0100-1026', barcode: 'B-2', itemUnit: 'BOX' },
+      { itemCode: 'T-0100-1026', barcode: 'B-0001-1026', itemUnit: 'BOX' },
+      { itemCode: 'T-0100-1026', barcode: 'B-0002-1026', itemUnit: 'BOX' },
     ],
     [
       'Item.barcode',
       () => itemModel,
-      { itemCode: 'T-0101-1026', barcode: 'DUP-BARCODE', itemUnit: 'BOX' },
-      { itemCode: 'T-0102-1026', barcode: 'DUP-BARCODE', itemUnit: 'BOX' },
+      { itemCode: 'T-0101-1026', barcode: 'B-0009-1026', itemUnit: 'BOX' },
+      { itemCode: 'T-0102-1026', barcode: 'B-0009-1026', itemUnit: 'BOX' },
     ],
     [
       'Shipment.code',
@@ -318,7 +318,7 @@ describe('Domain schemas (integration)', () => {
   it('lets a root shipment and its segment reference the same Item document', async () => {
     const item = await itemModel.create({
       itemCode: 'T-0001-1026',
-      barcode: 'BC-JOURNEY',
+      barcode: 'B-0003-1026',
       itemUnit: 'BOX',
     });
     const root = await shipmentModel.create({
@@ -349,7 +349,7 @@ describe('Domain schemas (integration)', () => {
   it('keeps soft-deleted documents and their unique codes', async () => {
     const item = await itemModel.create({
       itemCode: 'T-0200-1026',
-      barcode: 'BC-SOFT-DELETE',
+      barcode: 'B-0004-1026',
       itemUnit: 'BOX',
     });
 
@@ -366,7 +366,7 @@ describe('Domain schemas (integration)', () => {
     await expect(
       itemModel.create({
         itemCode: 'T-0200-1026',
-        barcode: 'BC-REUSE',
+        barcode: 'B-0005-1026',
         itemUnit: 'BOX',
       }),
     ).rejects.toMatchObject({ code: 11000 });
