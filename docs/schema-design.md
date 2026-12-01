@@ -347,3 +347,29 @@ These rules span documents, or depend on workflow state, so the schemas cannot e
 - The first call of a month creates the entry with `value: 1`.
 - Because the filter is an equality match on the unique `{ scope, key }` index, MongoDB retries an upsert that loses a race. Concurrent callers therefore get distinct values; an integration test checks 10 concurrent calls.
 - Counters are never reset or decremented, so a code number is skipped if the document it was generated for is not saved.
+
+## 12. Booking batches
+
+`@Schema({ collection: 'booking_batches', timestamps: true })`, in the shipments module. One accepted Excel upload ([`business-workflows.md` §4.5](./business-workflows.md#45-bulk-booking-from-excel)). The workbook is not stored.
+
+| Field | Type | Required | Default | Constraints / notes |
+| --- | --- | --- | --- | --- |
+| `id` | `String` | yes | `generateUlid()` | common `id` convention |
+| `customerName` | `String` | yes | | trimmed. Cell `B1` of the file. Used for every row. |
+| `uploadedBy` | `String` (ULID) → `User` | yes | | the caller |
+| `status` | `String` | yes | `PENDING` | `PENDING` while any row is `PENDING`; `FINISHED` when every row is `BOOKED` or `FAILED` |
+| `rows` | embedded array | yes | | one entry per data row, in file order |
+| `deletedAt` | `Date` | no | `null` | soft delete, unused by this flow |
+
+`rows[]` (`_id: false`):
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `rowNumber` | `Number` | yes | the Excel row, starting at 4 |
+| `status` | `String` | yes | `PENDING`, `BOOKED`, or `FAILED` |
+| `shipmentId` | `String` (ULID) | no | set when `BOOKED` |
+| `shipmentCode` | `String` | no | set when `BOOKED` |
+| `error` | `String` | no | the booking error when `FAILED` |
+| `booking` | embedded | yes | the one-item `CreateShipmentDto` body without `customerName`. The consumer adds the batch's `customerName`. |
+
+**Indexes:** `{ id: 1 }` unique.

@@ -27,6 +27,8 @@ npm run start          # single run
 npm run build && npm run start:prod
 ```
 
+The process connects to RabbitMQ once, at startup. Start the broker first (the `docker compose up -d` in Setup, or `docker compose up -d rabbitmq` from the repository root). Restart the API if it was already running while the broker was down. The log line `Connected to RabbitMQ (RABBITMQ_URL)` means the connection succeeded.
+
 ### API documentation (Swagger)
 
 With the app running, open:
@@ -56,7 +58,7 @@ Each integration test file uses its own database (`cross_dock_management_test_<n
 | `NODE_ENV` | `development` | Runtime environment |
 | `PORT` | `3000` | HTTP port |
 | `MONGODB_URI` | `mongodb://localhost:27018/cross_dock_management` | MongoDB connection string (required) |
-| `RABBITMQ_URL` | `amqp://guest:guest@localhost:5673` | RabbitMQ for the dock actions and the status rollup. Without it the API starts, and only the dock actions answer `503` |
+| `RABBITMQ_URL` | `amqp://guest:guest@localhost:5673` | RabbitMQ for dock events, the status rollup, and booking import. Without a connection the API starts; the publishing actions answer `503` |
 | `POD_DIR` | `uploads/pod` | Directory of the photos (`POST /dock-tasks/photo`), relative to `backend/`. Default `uploads/pod` |
 | `CORS_ORIGIN` | `http://localhost:4200` | Browser origin allowed to call the API: the Angular dev server. Default `http://localhost:4200` |
 | `PRICING_BASE_FEE` | `20000` | Booking cost: fixed fee per shipment, in VND |
@@ -66,6 +68,8 @@ Each integration test file uses its own database (`cross_dock_management_test_<n
 | `AUTH_SEED_EMAIL` | `admin@example.com` | Email of the first `SYS_ADMIN` |
 | `AUTH_SEED_PASSWORD` | at least 8 characters | Password of the first `SYS_ADMIN` |
 | `AUTH_SEED_NAME` | `System Admin` | Full name of the first `SYS_ADMIN` |
+
+Without `RABBITMQ_URL`, or when the broker cannot be reached at startup, the dock actions that publish and `POST /shipments/book/import` answer `503` and write nothing. Matching a barcode, assigning a barcode, `POST /shipments/book`, login, and the read APIs do not use the broker.
 
 The three `PRICING_*` variables are set together or not at all; the values above are examples, not an agreed tariff. Without them the app starts, but `POST /shipments/book` answers `503`. The formula is in [`../docs/business-workflows.md` §4.3](../docs/business-workflows.md#43-cost).
 

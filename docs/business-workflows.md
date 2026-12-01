@@ -16,7 +16,7 @@ This document records business processes that span several collections: how Loca
 | An administrator creates a Location manually | `CreateLocationDto` via `POST /locations` | Chosen by the administrator. Cross-docks are created this way. | Implemented |
 | A user books a Shipment and supplies its pickup and drop-off locations | `LocationCandidateDto` inside `CreateShipmentDto` | `STORE`, set by `LocationsService.resolveCandidate()` | Implemented (`POST /shipments/book`) |
 | An external system sends shipment data through an API integration | Expected to reuse `LocationCandidateDto` | `STORE` | Future feature, not implemented |
-| Shipment data is imported from an Excel file | Expected to reuse `LocationCandidateDto` | `STORE` | Future feature, not implemented |
+| Shipment data is imported from an Excel file | One file, one customer, one row per one-item booking. The row reuses `LocationCandidateDto` | `STORE` | §4.5 |
 
 The reuse rule in §2 applies to every `STORE`, whatever its source. This includes an administrator creating a `STORE` manually: when it matches an existing store, the existing one is returned. Other types (`CROSS_DOCK`, `WAREHOUSE`, `CUSTOMER`) are created as requested, with no deduplication.
 
@@ -190,6 +190,38 @@ Booking writes to three collections (`locations`, `items`, `shipments`) and shou
   - **Crash:** if the process stops in the middle of a booking, the undo does not run, and the Items or stores written so far stay behind without a Shipment.
   - **Failed undo:** a failed undo step is logged and does not stop the other undo steps.
   - With a replica set, the same steps could run in one MongoDB transaction, which would remove these limitations.
+
+### 4.5 Bulk booking from Excel
+
+One Excel file books many shipments for one customer. Each data row is one booking with one item. The customer is named once inside the file, not on the upload form and not on every row. A row does not create a second kind of shipment: the consumer calls `ShipmentsService.create()`, the same function as `POST /shipments/book`. Routing and route assignment are unchanged, so two rows with the same dock-to-dock direction, on the same Vietnam day and slot, join one `PLANNED` trunk route (§5).
+
+The file is `.xlsx`, sheet `Bookings`:
+
+| Cell | Value |
+| --- | --- |
+| `A1` | The text `customerName` |
+| `B1` | The customer, trimmed, required. This value is sent as `customerName` for every row. |
+| Row 2 | Empty. |
+| Row 3 | The column names below, in this order. |
+| Row 4 on | One booking per row. At most 200 data rows. |
+
+Row 3 columns:
+
+`pickupName`, `pickupContactName`, `pickupPhone`, `pickupAddress`, `pickupProvince`, `pickupPostalCode`, `pickupFrom`, `pickupTo`, `dropoffName`, `dropoffContactName`, `dropoffPhone`, `dropoffAddress`, `dropoffProvince`, `dropoffPostalCode`, `dropoffFrom`, `dropoffTo`, `barcode`, `description`, `itemUnit`, `weight`, `weightUnit`.
+
+`pickupPhone` and `description` may be empty. Every other column is required. `itemUnit` is `BOX`, `PALLET`, `KEG`, or `BAG`. `weight` is a positive number. `weightUnit` is `KG` or `LB`. `pickupFrom`, `pickupTo`, `dropoffFrom`, and `dropoffTo` are text in ISO 8601 with an offset, the same shape as §4.1. An Excel date cell is rejected: the template stores those four columns as text. There is no dimensions column and no barcode is generated here. The booker supplies `barcode`, as on a single booking. Two rows in one file must not repeat a barcode.
+
+`GET /shipments/book/template` returns this workbook with the header cells filled and no data rows. `POST /shipments/book/import` takes the file as multipart field `file`. The caller is `SYS_ADMIN` or `ADMIN`.
+
+The upload checks the whole file before it writes anything. A wrong sheet name, a wrong header, an empty `B1`, a missing required cell, a bad value, a repeated barcode, or more than 200 data rows is `400`. The message names the cell or the row. Nothing is stored and nothing is published. The file itself is never saved.
+
+When the file is valid and RabbitMQ is connected, the upload stores one `booking_batches` document and publishes one message per data row. The message is `{ batchId, rowNumber }` on exchange `crossdock.events` with routing key `booking.requested`. The parsed row stays on the batch, so the message carries no addresses and no barcode. The response is `201` with the batch id. If the broker is down, the upload answers `503` and stores nothing.
+
+The queue `crossdock.booking` is bound to that routing key, durable, prefetch 1. It has its own dead-letter on `crossdock.dlx` with routing key `crossdock.booking.failed` and queue `crossdock.booking.dlq`. `RabbitMqService` declares them next to the rollup queues. The rollup consumer does not read this queue. One consumer in the same Nest process handles it.
+
+For each message the consumer loads that batch row. A row already `BOOKED` is acknowledged and skipped. Otherwise it calls `ShipmentsService.create()` with the file's `customerName` and that row as a one-item booking. Success sets the row to `BOOKED` and stores the new shipment id and code. A booking error (`400`, `409`, or pricing `503`) sets the row to `FAILED`, stores the message, and acknowledges. The other rows continue. There is no undo of the file. An unexpected failure is published again with header `x-retry` increased by 1. After the third failure the message goes to `crossdock.booking.dlq`, the row becomes `FAILED`, and the original message is acknowledged. On startup, rows still `PENDING` are published again. The batch status is `FINISHED` when every row is `BOOKED` or `FAILED`.
+
+`GET /shipments/book/imports/:id` returns the batch. The screen polls it. A failed row is corrected by uploading a new file that contains only that row. The finished file is not run again.
 
 ## 5. Routing
 

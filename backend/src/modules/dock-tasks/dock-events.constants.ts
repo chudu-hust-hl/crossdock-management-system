@@ -7,6 +7,12 @@ export const ROLLUP_QUEUE = 'crossdock.rollup';
 export const ROLLUP_DEAD_LETTER_QUEUE = 'crossdock.rollup.dlq';
 export const ROLLUP_FAILED_ROUTING_KEY = 'crossdock.rollup.failed';
 
+/** Excel booking (docs/business-workflows.md §4.5). Not read by the rollup consumer. */
+export const BOOKING_QUEUE = 'crossdock.booking';
+export const BOOKING_DEAD_LETTER_QUEUE = 'crossdock.booking.dlq';
+export const BOOKING_FAILED_ROUTING_KEY = 'crossdock.booking.failed';
+export const BOOKING_ROUTING_KEY = 'booking.requested';
+
 export const ROUTING_KEYS = {
   pickupConfirmed: 'route.pickup.confirmed',
   scanCompleted: 'dock.scan.completed',
@@ -27,6 +33,8 @@ export const ROUTING_KEY_OF: Record<DockEventType, string> = {
 export const RETRY_HEADER = 'x-retry';
 /** After this many failed rollups the message goes to the dead-letter queue. */
 export const MAX_ROLLUP_ATTEMPTS = 3;
+/** After this many unexpected booking failures the message goes to `crossdock.booking.dlq`. */
+export const MAX_BOOKING_ATTEMPTS = 3;
 
 /** `errorCode` of the EXCEPTION task written by "mark missing". */
 export const MISSING_ERROR_CODE = 'MISSING';

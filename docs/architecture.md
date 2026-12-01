@@ -69,7 +69,8 @@ backend/src/
     ├── locations/
     ├── users/                  # user management by SYS_ADMIN (/users), startup seed of the first SYS_ADMIN
     ├── items/                  # Item schema, CreateItemDto, UpdateItemDto, ItemsService (used by booking)
-    ├── shipments/              # booking (POST /shipments/book), list, detail, view; ShipmentCostService;
+    ├── shipments/              # booking (POST /shipments/book), the Excel batch (§ business-workflows 4.5),
+    │                           #   list, detail, view; ShipmentCostService;
     │                           #   ShipmentEditsService (the three booking-correction PUTs)
     ├── routing/                # hub selection after booking; reads provinces, updates deliveryInfos
     ├── routes/
@@ -101,7 +102,7 @@ One NestJS feature module per domain collection. `RoutingModule` is the booking 
 | `LocationsModule` | `locations` |
 | `UsersModule` | `users` |
 | `ItemsModule` | `items` |
-| `ShipmentsModule` | `shipments` |
+| `ShipmentsModule` | `shipments`, and the operational collection `booking_batches` |
 | `RoutesModule` | `routes` |
 | `DockTasksModule` | `dock_tasks` |
 | `MetadataModule` | `metadata` (supporting collection: counters and changeable rules) |
@@ -211,7 +212,7 @@ See [`domain-model.md` §2](./domain-model.md#2-identifiers).
 - `backend/.env.example` documents the variables; `backend/.env` is local only and ignored by Git. `MONGODB_URI` is required; the app fails at startup with a clear message if it is missing.
 - Local infrastructure is the root `docker-compose.yml`. MongoDB (`mongo:8.0`) is on `127.0.0.1:27018` (to avoid clashing with a local MongoDB on `27017`), with the named volume `cross-dock-management-mongodb-data`. RabbitMQ (`rabbitmq:4-management`) is on `127.0.0.1:5673` (AMQP) and the management UI is at <http://localhost:15673> (guest / guest), with the named volume `cross-dock-management-rabbitmq-data`. Both ports are bound to `127.0.0.1` only.
 - Default local MongoDB URI: `mongodb://localhost:27018/cross_dock_management`.
-- `RABBITMQ_URL` (`amqp://guest:guest@localhost:5673`) is documented in `backend/.env.example` and read in `configuration.ts`. It is optional: without it, or when the broker is unreachable at startup, the app starts with a warning and only the dock actions answer `503`. With it, `RabbitMqService` connects at startup and declares `crossdock.events`, `crossdock.dlx`, `crossdock.rollup`, and `crossdock.rollup.dlq` ([`scanning-flows.md` §8](./scanning-flows.md#8-rabbitmq)).
+- `RABBITMQ_URL` (`amqp://guest:guest@localhost:5673`) is documented in `backend/.env.example` and read in `configuration.ts`. It is optional: without it, or when the broker is unreachable at startup, the app starts with a warning and the dock actions and the Excel upload answer `503`. With it, `RabbitMqService` connects at startup and declares `crossdock.events`, `crossdock.dlx`, `crossdock.rollup`, `crossdock.rollup.dlq`, `crossdock.booking`, and `crossdock.booking.dlq` ([`scanning-flows.md` §8](./scanning-flows.md#8-rabbitmq), [`business-workflows.md` §4.5](./business-workflows.md#45-bulk-booking-from-excel)).
 - `POD_DIR` (default `uploads/pod`, relative to `backend/`) is where a `PHOTO` task's file is saved. The barcode match does not write there. The photo is what commits the scan ([`scanning-flows.md` §4.6](./scanning-flows.md#46-photograph-an-item)). `backend/uploads/pod/` is ignored by Git.
 - A `GET /health` endpoint reports that the API process is running. It does not claim that MongoDB is healthy; a database health check may be added later.
 - Authentication is implemented: a JWT bearer token signed with `@nestjs/jwt` and passwords hashed with `bcryptjs`. There are no sessions, no refresh tokens, no Passport, and no public registration. Roles and the endpoint table are in [`domain-model.md` §4.2](./domain-model.md#42-user).
@@ -235,6 +236,7 @@ Schemas and relationships are designed deliberately, one entity at a time, befor
 8. Add DTO validation, services, APIs, and tests incrementally. *(in progress: validation setup, the Location service and API, shipment booking with items and cost (`POST /shipments/book`), routing of that shipment's delivery infos, list/detail endpoints for Locations and Shipments, the booking view, and the three booking-correction `PUT`s are done)*
 9. Add authentication (token login, user management by `SYS_ADMIN`, guards on the writes in [`domain-model.md` §4.2](./domain-model.md#42-user)). *(done, including the frontend login screen)*
 10. Add the dock actions, the RabbitMQ topology, and the status rollup ([`scanning-flows.md`](./scanning-flows.md)). *(backend done for the first cut; the scan still finishes and publishes before the photo. The commit-on-photo rule, the waiting list, and operator mark-missing are specified and not yet in the code.)*
+11. Bulk-book one customer from an Excel file through `crossdock.booking` ([`business-workflows.md` §4.5](./business-workflows.md#45-bulk-booking-from-excel)). *(done)*
 
 Each step should build, lint, and (where tests exist) pass tests before moving to the next.
 
@@ -267,7 +269,7 @@ frontend/src/
     ├── shared/
     │   ├── list-query.ts       # URL query ⇄ API list query (filters, page)
     │   └── pager.ts            # Previous / Next for the lists
-    ├── shipments/              # shipments.routes.ts, shipment-list, shipment-detail
+    ├── shipments/              # shipments.routes.ts, shipment-list, shipment-detail, booking-import
     ├── routes/                 # routes.routes.ts, route-list, route-detail
     ├── docks/                  # docks.routes.ts, dock-list, dock-location, dock-work, dock-camera
     └── locations/              # locations.routes.ts, location-list, location-detail
@@ -281,7 +283,7 @@ frontend/src/
 - **Pages:** each feature has a list (`/shipments`, `/routes`, `/locations`) and a detail page (`/shipments/:id`, `/routes/:id`, `/locations/:id`).
   - A list calls `GET /<feature>` with the filters from its form. The code or name in a row links to the detail page.
   - The Locations pages call `GET /locations` and `GET /locations/:id`.
-  - The shipments list shows bookings only. It always sends `isRoot=true`, and opening it without `isRoot=true` in the URL replaces the URL with one that has it. Its filters are code, customer and status. Each row shows the code, status and "Not routed" when there is no `TRANSIT` point, then the origin → destination stores, the two appointments, and the customer, cost and items (three items, then "+N").
+  - The shipments list shows bookings only. It always sends `isRoot=true`, and opening it without `isRoot=true` in the URL replaces the URL with one that has it. Its filters are code, customer and status. Each row shows the code, status and "Not routed" when there is no `TRANSIT` point, then the origin → destination stores, the two appointments, and the customer, cost and items (three items, then "+N"). An `ADMIN` or `SYS_ADMIN` can download the booking template and upload one `.xlsx` for one customer. The upload opens `/shipments/imports/:id`, which shows the customer and one line per row and reloads `GET /shipments/book/imports/:id` until the batch is `FINISHED` ([`business-workflows.md` §4.5](./business-workflows.md#45-bulk-booking-from-excel)).
   - The booking detail calls `GET /shipments/:id/view`. It shows the path, the items, and each leg with its routes. Location names link to their Location.
   - On a `CREATED` booking it can edit the customer name, the pickup or drop-off window (the `PUT` always sends both), and one item. One editor is open at a time. Save is disabled while it runs, the page reloads the view on success, and an error is shown above the editor. A `TRANSIT` row and a route's Edit stay disabled, and every Edit is disabled on a booking that is not `CREATED`.
   - The routes list filters by route number, status, service date and slot. A dock–dock row shows the slot and the service date; a row without them says Dedicated. The detail calls `GET /routes/:id` and shows the two stops, the shipments on each stop, and the item snapshot grouped by shipment code. On a `PLANNED` route, a `SYS_ADMIN` or `DOCK_MANAGER` can open one panel, pick candidates from `GET /routes/:id/candidates`, and move them with `POST /routes/:id/shipments`. The page reloads the detail on success. The same roles confirm pickup on a `PLANNED` store–dock route and confirm delivery on an `IN_PROGRESS` dock–store route. The page reloads until the route status changes, and does not set that status itself. Scan links open the dock work page. Scanning stays off the route page. Stops, locations, the driver and the vehicle are not edited.

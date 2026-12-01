@@ -349,6 +349,24 @@ export interface AppointmentsUpdate {
   dropoff: { from: string; to: string };
 }
 
+/** `BookingBatchResponse` from `GET /shipments/book/imports/:id`. */
+export interface BookingBatch {
+  id: string;
+  customerName: string;
+  uploadedBy: string;
+  status: 'PENDING' | 'FINISHED';
+  rows: BookingBatchRow[];
+}
+
+/** One Excel data row. `PENDING`, the shipment code when `BOOKED`, or `error` when `FAILED`. */
+export interface BookingBatchRow {
+  rowNumber: number;
+  status: 'PENDING' | 'BOOKED' | 'FAILED';
+  shipmentId?: string;
+  shipmentCode?: string;
+  error?: string;
+}
+
 export type UserRole = 'SYS_ADMIN' | 'ADMIN' | 'DOCK_MANAGER' | 'DOCK_OPERATOR';
 
 /** `UserResponse`; never contains the password hash. */

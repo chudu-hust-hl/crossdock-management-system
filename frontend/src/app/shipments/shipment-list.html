@@ -26,6 +26,17 @@
   </div>
 </form>
 
+@if (canImport()) {
+  <p>
+    <button type="button" (click)="downloadTemplate()">Download template</button>
+    <button type="button" (click)="workbook.click()">Upload</button>
+    <input #workbook type="file" accept=".xlsx" hidden (change)="upload($event)" />
+  </p>
+  @if (importError(); as message) {
+    <p class="error">{{ message }}</p>
+  }
+}
+
 @let current = state();
 @if (current.status === 'loading') {
   <p class="muted">Loading…</p>

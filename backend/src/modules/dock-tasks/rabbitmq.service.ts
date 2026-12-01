@@ -15,6 +15,10 @@ import {
 } from 'amqplib';
 import { AppConfig } from '../../config/configuration';
 import {
+  BOOKING_DEAD_LETTER_QUEUE,
+  BOOKING_FAILED_ROUTING_KEY,
+  BOOKING_QUEUE,
+  BOOKING_ROUTING_KEY,
   DEAD_LETTER_EXCHANGE,
   EVENTS_EXCHANGE,
   ROLLUP_DEAD_LETTER_QUEUE,
@@ -37,6 +41,8 @@ export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
   private publishChannel: ConfirmChannel | null = null;
   /** Consumes `crossdock.rollup` with prefetch 1. */
   private consumeChannel: Channel | null = null;
+  /** Consumes `crossdock.booking` with its own prefetch of 1. */
+  private bookingChannel: Channel | null = null;
 
   constructor(configService: ConfigService<AppConfig, true>) {
     this.url = configService.get('rabbitmqUrl', { infer: true });
@@ -45,7 +51,7 @@ export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
   async onModuleInit(): Promise<void> {
     if (!this.url) {
       this.logger.warn(
-        'RABBITMQ_URL is not set: the dock actions answer 503 and no rollup runs.',
+        'RABBITMQ_URL is not set: the actions answer 503, and no consumer runs.',
       );
       return;
     }
@@ -60,8 +66,10 @@ export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
       });
       this.publishChannel = await this.connection.createConfirmChannel();
       this.consumeChannel = await this.connection.createChannel();
+      this.bookingChannel = await this.connection.createChannel();
       await this.declareTopology(this.publishChannel);
       await this.consumeChannel.prefetch(1);
+      await this.bookingChannel.prefetch(1);
       this.logger.log('Connected to RabbitMQ (RABBITMQ_URL).');
     } catch (error) {
       this.logger.error(
@@ -127,6 +135,26 @@ export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
     this.consumeChannel?.ack(message);
   }
 
+  /** Starts the consumer of `crossdock.booking`. Returns false when not connected. */
+  async consumeBooking(
+    onMessage: (message: ConsumeMessage) => Promise<void>,
+  ): Promise<boolean> {
+    if (!this.bookingChannel) {
+      return false;
+    }
+    await this.bookingChannel.consume(BOOKING_QUEUE, (message) => {
+      if (message) {
+        void onMessage(message);
+      }
+    });
+    return true;
+  }
+
+  /** Acknowledges a message taken from `crossdock.booking`. */
+  ackBooking(message: ConsumeMessage): void {
+    this.bookingChannel?.ack(message);
+  }
+
   /** The exchanges, queues and bindings of docs/scanning-flows.md §8, all durable. */
   private async declareTopology(channel: Channel): Promise<void> {
     await channel.assertExchange(EVENTS_EXCHANGE, 'topic', { durable: true });
@@ -147,6 +175,22 @@ export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
       DEAD_LETTER_EXCHANGE,
       ROLLUP_FAILED_ROUTING_KEY,
     );
+    await channel.assertQueue(BOOKING_QUEUE, {
+      durable: true,
+      deadLetterExchange: DEAD_LETTER_EXCHANGE,
+      deadLetterRoutingKey: BOOKING_FAILED_ROUTING_KEY,
+    });
+    await channel.bindQueue(
+      BOOKING_QUEUE,
+      EVENTS_EXCHANGE,
+      BOOKING_ROUTING_KEY,
+    );
+    await channel.assertQueue(BOOKING_DEAD_LETTER_QUEUE, { durable: true });
+    await channel.bindQueue(
+      BOOKING_DEAD_LETTER_QUEUE,
+      DEAD_LETTER_EXCHANGE,
+      BOOKING_FAILED_ROUTING_KEY,
+    );
   }
 
   private async close(): Promise<void> {
@@ -161,5 +205,6 @@ export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
     this.connection = null;
     this.publishChannel = null;
     this.consumeChannel = null;
+    this.bookingChannel = null;
   }
 }

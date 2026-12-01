@@ -1,11 +1,12 @@
 import { DatePipe, DecimalPipe } from '@angular/common';
-import { Component, inject } from '@angular/core';
+import { Component, computed, inject, signal } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { of, switchMap } from 'rxjs';
 import { SHIPMENT_STATUSES, ShipmentEnd, ShipmentSummary } from '../api/api.models';
-import { ApiService } from '../api/api.service';
+import { ApiService, errorMessage } from '../api/api.service';
 import { load, LOADING } from '../api/load-state';
+import { Session } from '../auth/session';
 import { filtersFromForm, queryFromUrl } from '../shared/list-query';
 import { Pager } from '../shared/pager';
 
@@ -27,6 +28,14 @@ export class ShipmentList {
   private readonly api = inject(ApiService);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
+  private readonly session = inject(Session);
+
+  /** The same two roles the import endpoints accept. */
+  protected readonly canImport = computed(() => {
+    const roles = this.session.user()?.roles ?? [];
+    return roles.includes('ADMIN') || roles.includes('SYS_ADMIN');
+  });
+  protected readonly importError = signal<string | null>(null);
 
   protected readonly statuses = SHIPMENT_STATUSES;
   protected readonly itemsLine = itemsLine;
@@ -68,12 +77,45 @@ export class ShipmentList {
     void this.router.navigate([], { relativeTo: this.route, queryParams: ROOTS_ONLY });
   }
 
+  protected downloadTemplate(): void {
+    this.importError.set(null);
+    this.api.downloadBookingTemplate().subscribe({
+      next: (blob) => saveWorkbook(blob),
+      error: (error: unknown) => this.importError.set(errorMessage(error)),
+    });
+  }
+
+  protected upload(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) {
+      return;
+    }
+    this.importError.set(null);
+    this.api.importBookings(file).subscribe({
+      next: (batch) => {
+        void this.router.navigate(['/shipments', 'imports', batch.id]);
+      },
+      error: (error: unknown) => this.importError.set(errorMessage(error)),
+    });
+  }
+
   protected endLabel(end: ShipmentEnd | null): string {
     if (!end?.name) {
       return 'Unknown location';
     }
     return end.province ? `${end.name}, ${end.province}` : end.name;
   }
+}
+
+function saveWorkbook(blob: Blob): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'bookings.xlsx';
+  link.click();
+  URL.revokeObjectURL(url);
 }
 
 /** `T-0001-1026 · BOX · 2.5 KG, …`, at most three items, then `+N`. */

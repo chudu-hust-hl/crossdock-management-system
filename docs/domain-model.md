@@ -21,6 +21,8 @@ The initial domain collections are:
 
 Supporting collection: `metadata` (module `metadata`), a small store of values and rules that may change, identified by `scope` + `key` (open question 16). It is implemented for the monthly business-code counters; routing data (postal-code ranges, distances) is planned to use it later. Fields are in [`schema-design.md` §11](./schema-design.md#11-metadata).
 
+Operational collection: `booking_batches` (module `shipments`). One uploaded Excel file of bookings for a single customer. It is not a shipment, a route, or a dock task. The file itself is not stored. Fields are in [`schema-design.md` §12](./schema-design.md#12-booking-batches) and the flow is in [`business-workflows.md` §4.5](./business-workflows.md#45-bulk-booking-from-excel).
+
 Do **not** introduce new collections such as `warehouses`, `shipment_legs`, `route_stops`, or `operations` without an explicit requirement and approval.
 
 ## 2. Identifiers
@@ -151,6 +153,7 @@ Who may call an endpoint:
 | `GET /locations`, `GET /locations/:id`, `GET /shipments`, `GET /shipments/:id`, `GET /shipments/:id/view` | Anyone, no token, until the frontend has a login screen |
 | `POST /locations` | `SYS_ADMIN` |
 | `POST /shipments/book` and the three booking `PUT`s | `SYS_ADMIN` or `ADMIN` |
+| `GET /shipments/book/template`, `POST /shipments/book/import`, `GET /shipments/book/imports/:id` | `SYS_ADMIN` or `ADMIN`. One Excel file books many one-item shipments for the customer named in that file ([`business-workflows.md` §4.5](./business-workflows.md#45-bulk-booking-from-excel)). |
 | `POST /users`, `GET /users`, `GET /users/:id`, `PUT /users/:id` | `SYS_ADMIN` |
 | `POST /dock-tasks/pickup`, `POST /dock-tasks/delivery` | `SYS_ADMIN` or `DOCK_MANAGER` |
 | `POST /dock-tasks/missing` | `SYS_ADMIN`, `DOCK_MANAGER`, or `DOCK_OPERATOR` |

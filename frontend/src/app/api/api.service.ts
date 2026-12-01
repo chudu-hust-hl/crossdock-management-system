@@ -17,6 +17,7 @@ import {
   RouteSummary,
   RouteView,
   ScanRequest,
+  BookingBatch,
   Shipment,
   ShipmentSummary,
   ShipmentView,
@@ -49,6 +50,22 @@ export class ApiService {
     return this.http.get<Page<ShipmentSummary>>(`${this.baseUrl}/shipments`, {
       params: toHttpParams(query),
     });
+  }
+
+  downloadBookingTemplate(): Observable<Blob> {
+    return this.http.get(`${this.baseUrl}/shipments/book/template`, { responseType: 'blob' });
+  }
+
+  importBookings(file: File): Observable<{ id: string }> {
+    const body = new FormData();
+    body.set('file', file);
+    return this.http.post<{ id: string }>(`${this.baseUrl}/shipments/book/import`, body);
+  }
+
+  getBookingBatch(id: string): Observable<BookingBatch> {
+    return this.http.get<BookingBatch>(
+      `${this.baseUrl}/shipments/book/imports/${encodeURIComponent(id)}`,
+    );
   }
 
   getShipment(id: string): Observable<Shipment> {

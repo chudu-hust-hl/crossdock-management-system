@@ -1,0 +1,23 @@
+<p><a routerLink="/shipments">← Shipments</a></p>
+
+<h1>Booking import</h1>
+
+@let current = state();
+@if (current.status === 'loading') {
+  <p class="muted">Loading…</p>
+} @else if (current.status === 'error') {
+  <p class="error">{{ current.message }}</p>
+} @else {
+  <p>{{ current.data.customerName }}</p>
+  <ul>
+    @for (row of current.data.rows; track row.rowNumber) {
+      <li>
+        @if (row.status === 'FAILED') {
+          {{ row.rowNumber }} <span class="error">{{ row.error }}</span>
+        } @else {
+          {{ bookingRowLine(row) }}
+        }
+      </li>
+    }
+  </ul>
+}

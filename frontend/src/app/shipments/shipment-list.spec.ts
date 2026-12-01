@@ -1,11 +1,16 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { Component } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter, Router } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import { environment } from '../../environments/environment';
-import { ShipmentSummary } from '../api/api.models';
+import { ShipmentSummary, UserRole } from '../api/api.models';
+import { SESSION_STORAGE_KEY } from '../auth/session';
 import { itemsLine, ShipmentList } from './shipment-list';
+
+@Component({ selector: 'app-import-stub', template: 'Imported' })
+class ImportStub {}
 
 function item(counter: number): ShipmentSummary['items'][number] {
   return {
@@ -52,6 +57,64 @@ describe('ShipmentList', () => {
     const request = http.expectOne((req) => req.url === `${environment.apiBaseUrl}/shipments`);
     expect(request.request.params.toString()).toBe('limit=20&status=CREATED&isRoot=true');
     request.flush({ items: [], page: 1, limit: 20, total: 0 });
+    http.verify();
+  });
+});
+
+describe('ShipmentList booking file', () => {
+  afterEach(() => localStorage.removeItem(SESSION_STORAGE_KEY));
+
+  async function open(roles: UserRole[]): Promise<RouterTestingHarness> {
+    localStorage.setItem(
+      SESSION_STORAGE_KEY,
+      JSON.stringify({
+        accessToken: 'token',
+        expiresAt: Date.now() + 60_000,
+        user: { id: 'U1', fullName: 'Ada', email: 'ada@example.com', roles, status: 'ACTIVE' },
+      }),
+    );
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([
+          { path: 'shipments', component: ShipmentList },
+          { path: 'shipments/imports/:id', component: ImportStub },
+        ]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+      ],
+    });
+    const harness = await RouterTestingHarness.create();
+    await harness.navigateByUrl('/shipments');
+    TestBed.inject(HttpTestingController)
+      .expectOne((req) => req.url === `${environment.apiBaseUrl}/shipments`)
+      .flush({ items: [], page: 1, limit: 20, total: 0 });
+    return harness;
+  }
+
+  it('hides the file actions from a dock operator', async () => {
+    const harness = await open(['DOCK_OPERATOR']);
+    expect(harness.routeNativeElement?.textContent).not.toContain('Download template');
+    expect(harness.routeNativeElement?.textContent).not.toContain('Upload');
+  });
+
+  it('uploads the workbook and opens the batch', async () => {
+    const harness = await open(['ADMIN']);
+    expect(harness.routeNativeElement?.textContent).toContain('Download template');
+
+    const input = harness.routeNativeElement?.querySelector(
+      'input[type="file"]',
+    ) as HTMLInputElement;
+    const file = new File(['sheet'], 'bookings.xlsx');
+    Object.defineProperty(input, 'files', { value: { 0: file, length: 1, item: () => file } });
+    input.dispatchEvent(new Event('change'));
+
+    const http = TestBed.inject(HttpTestingController);
+    const request = http.expectOne(`${environment.apiBaseUrl}/shipments/book/import`);
+    expect(request.request.body).toBeInstanceOf(FormData);
+    request.flush({ id: '01ARZ3NDEKTSV4RRFFQ69G5FAV' });
+    await harness.fixture.whenStable();
+
+    expect(TestBed.inject(Router).url).toBe('/shipments/imports/01ARZ3NDEKTSV4RRFFQ69G5FAV');
     http.verify();
   });
 });

@@ -40,5 +40,6 @@ import { StatusRollupService } from './status-rollup.service';
     DockEventsPublisher,
     RollupConsumer,
   ],
+  exports: [RabbitMqService],
 })
 export class DockTasksModule {}

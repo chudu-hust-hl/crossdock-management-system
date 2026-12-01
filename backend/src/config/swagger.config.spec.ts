@@ -12,6 +12,7 @@ import { LocationsService } from '../modules/locations/locations.service';
 import { DocksController } from '../modules/routes/docks.controller';
 import { RoutesController } from '../modules/routes/routes.controller';
 import { RoutesService } from '../modules/routes/routes.service';
+import { BookingImportService } from '../modules/shipments/booking-import.service';
 import { ShipmentEditsService } from '../modules/shipments/shipment-edits.service';
 import { ShipmentsController } from '../modules/shipments/shipments.controller';
 import { ShipmentsService } from '../modules/shipments/shipments.service';
@@ -47,6 +48,7 @@ describe('Swagger document', () => {
         { provide: RoutesService, useValue: {} },
         { provide: ShipmentsService, useValue: {} },
         { provide: ShipmentEditsService, useValue: {} },
+        { provide: BookingImportService, useValue: {} },
       ],
     }).compile();
     app = moduleRef.createNestApplication();
@@ -77,6 +79,9 @@ describe('Swagger document', () => {
       '/routes/{id}/shipments',
       '/shipments',
       '/shipments/book',
+      '/shipments/book/import',
+      '/shipments/book/imports/{id}',
+      '/shipments/book/template',
       '/shipments/{id}',
       '/shipments/{id}/appointments',
       '/shipments/{id}/items/{itemId}',
@@ -213,6 +218,8 @@ describe('Swagger document', () => {
       .sort();
     expect(secured).toEqual([
       'GET /dock-tasks',
+      'GET /shipments/book/imports/{id}',
+      'GET /shipments/book/template',
       'GET /users',
       'GET /users/{id}',
       'POST /dock-tasks/delivery',
@@ -223,6 +230,7 @@ describe('Swagger document', () => {
       'POST /locations',
       'POST /routes/{id}/shipments',
       'POST /shipments/book',
+      'POST /shipments/book/import',
       'POST /users',
       'PUT /shipments/{id}',
       'PUT /shipments/{id}/appointments',
@@ -461,6 +469,25 @@ describe('Swagger document', () => {
     expect(
       Object.keys(document.paths['/shipments/book'].post!.responses).sort(),
     ).toEqual(['201', '400', '401', '403', '409', '503']);
+    expect(
+      Object.keys(document.paths['/shipments/book/template'].get!.responses).sort(),
+    ).toEqual(['200', '401', '403']);
+    expect(
+      Object.keys(document.paths['/shipments/book/import'].post!.responses).sort(),
+    ).toEqual(['201', '400', '401', '403', '413', '503']);
+    expect(
+      Object.keys(
+        document.paths['/shipments/book/imports/{id}'].get!.responses,
+      ).sort(),
+    ).toEqual(['200', '400', '401', '403', '404']);
+    expect(schema('BookingImportResponse').required).toEqual(['id']);
+    expect(schema('BookingBatchResponse').required).toEqual([
+      'id',
+      'customerName',
+      'uploadedBy',
+      'status',
+      'rows',
+    ]);
   });
 
   it('documents the list and detail responses of both modules', () => {

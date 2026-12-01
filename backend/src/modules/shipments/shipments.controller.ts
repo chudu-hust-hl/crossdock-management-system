@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
@@ -6,17 +7,24 @@ import {
   Post,
   Put,
   Query,
+  StreamableFile,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import {
   ApiBadRequestResponse,
   ApiBearerAuth,
+  ApiBody,
   ApiConflictResponse,
+  ApiConsumes,
   ApiCreatedResponse,
   ApiForbiddenResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
+  ApiPayloadTooLargeResponse,
   ApiServiceUnavailableResponse,
   ApiTags,
   ApiUnauthorizedResponse,
@@ -24,9 +32,13 @@ import {
 import { ErrorResponseDto } from '../../common/dto/error-response.dto';
 import { UlidParamDto } from '../../common/dto/ulid-param.dto';
 import { AuthGuard } from '../auth/auth.guard';
+import { CurrentUser } from '../auth/current-user.decorator';
 import { Roles } from '../auth/roles.decorator';
 import { UpdateItemDto } from '../items/dto/update-item.dto';
 import { UserRole } from '../users/enums/user-role.enum';
+import type { AuthenticatedUser } from '../users/users.service';
+import { BookingImportService } from './booking-import.service';
+import { BOOKING_TEMPLATE_TYPE } from './booking-workbook';
 import { CreateShipmentDto } from './dto/create-shipment.dto';
 import { ListShipmentsQueryDto } from './dto/list-shipments-query.dto';
 import { ShipmentItemParamDto } from './dto/shipment-item-param.dto';
@@ -46,8 +58,21 @@ import {
 } from './dto/shipment-view-response.dto';
 import { UpdateAppointmentsDto } from './dto/update-appointments.dto';
 import { UpdateShipmentCustomerDto } from './dto/update-shipment-customer.dto';
+import {
+  BookingBatchResponse,
+  BookingImportFormDto,
+  BookingImportResponse,
+  toBookingBatchResponse,
+} from './dto/booking-batch-response.dto';
 import { ShipmentEditsService } from './shipment-edits.service';
 import { ShipmentsService } from './shipments.service';
+
+/** A workbook of 200 rows is far smaller than this. */
+const MAX_WORKBOOK_BYTES = 2 * 1024 * 1024;
+
+interface UploadedWorkbook {
+  buffer: Buffer;
+}
 
 @ApiTags('shipments')
 @Controller('shipments')
@@ -55,6 +80,7 @@ export class ShipmentsController {
   constructor(
     private readonly shipmentsService: ShipmentsService,
     private readonly editsService: ShipmentEditsService,
+    private readonly bookingImport: BookingImportService,
   ) {}
 
   @Post('book')
@@ -104,6 +130,117 @@ export class ShipmentsController {
   async create(@Body() dto: CreateShipmentDto): Promise<BookShipmentResponse> {
     const booked = await this.shipmentsService.create(dto);
     return toBookShipmentResponse(booked.shipment, booked.routingStoppedReason);
+  }
+
+  @Get('book/template')
+  @ApiOperation({
+    summary: 'Download the empty Bookings workbook',
+    description:
+      'Sheet Bookings. A1 is the text customerName, B1 is empty, row 2 is empty, ' +
+      'and row 3 is the column headers. There are no data rows. The four appointment ' +
+      'columns are stored as text.',
+  })
+  @ApiOkResponse({
+    description: 'The .xlsx workbook.',
+    content: {
+      [BOOKING_TEMPLATE_TYPE]: {
+        schema: { type: 'string', format: 'binary' },
+      },
+    },
+  })
+  @ApiBearerAuth()
+  @ApiUnauthorizedResponse({ type: ErrorResponseDto })
+  @ApiForbiddenResponse({
+    type: ErrorResponseDto,
+    description: 'The caller is neither a SYS_ADMIN nor an ADMIN.',
+  })
+  @UseGuards(AuthGuard)
+  @Roles(UserRole.SYS_ADMIN, UserRole.ADMIN)
+  async template(): Promise<StreamableFile> {
+    return new StreamableFile(await this.bookingImport.template(), {
+      type: BOOKING_TEMPLATE_TYPE,
+      disposition: 'attachment; filename="bookings.xlsx"',
+    });
+  }
+
+  @Post('book/import')
+  @ApiOperation({
+    summary: 'Book many one-item shipments from one Excel file',
+    description:
+      'Multipart field `file`. The customer is cell B1 and is used for every row. ' +
+      'The whole file is checked first. A wrong sheet, a wrong header, an empty B1, ' +
+      'a missing or bad cell, a repeated barcode, or more than 200 data rows is 400 ' +
+      'and names the cell or the row. Nothing is stored and nothing is published. ' +
+      'When the file is valid, a broker that is down is 503 and stores nothing. ' +
+      'Otherwise one booking_batches document is stored and one message per row is ' +
+      'published. Each row is booked later by ShipmentsService.create().',
+  })
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({ type: BookingImportFormDto })
+  @ApiCreatedResponse({ type: BookingImportResponse })
+  @ApiBadRequestResponse({
+    type: ErrorResponseDto,
+    description:
+      'The file is missing or not an .xlsx workbook, or a cell or row is wrong. The message names it.',
+  })
+  @ApiPayloadTooLargeResponse({
+    type: ErrorResponseDto,
+    description: 'The file is larger than 2 MB.',
+  })
+  @ApiServiceUnavailableResponse({
+    type: ErrorResponseDto,
+    description: 'RabbitMQ is not connected. Nothing is stored.',
+  })
+  @ApiBearerAuth()
+  @ApiUnauthorizedResponse({ type: ErrorResponseDto })
+  @ApiForbiddenResponse({
+    type: ErrorResponseDto,
+    description: 'The caller is neither a SYS_ADMIN nor an ADMIN.',
+  })
+  @UseGuards(AuthGuard)
+  @Roles(UserRole.SYS_ADMIN, UserRole.ADMIN)
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: MAX_WORKBOOK_BYTES } }),
+  )
+  async import(
+    @UploadedFile() file: UploadedWorkbook | undefined,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<BookingImportResponse> {
+    if (!file?.buffer?.length) {
+      throw new BadRequestException('The file is missing');
+    }
+    return { id: await this.bookingImport.import(file.buffer, user.id) };
+  }
+
+  @Get('book/imports/:id')
+  @ApiOperation({
+    summary: 'Get one booking batch',
+    description:
+      'The customer and one entry per data row. A row is PENDING, BOOKED (with the ' +
+      'shipment code), or FAILED (with the error). The batch is FINISHED when every ' +
+      'row is BOOKED or FAILED.',
+  })
+  @ApiOkResponse({ type: BookingBatchResponse })
+  @ApiBadRequestResponse({
+    type: ErrorResponseDto,
+    description: '`id` is not a ULID.',
+  })
+  @ApiNotFoundResponse({
+    type: ErrorResponseDto,
+    description: 'No such booking batch.',
+  })
+  @ApiBearerAuth()
+  @ApiUnauthorizedResponse({ type: ErrorResponseDto })
+  @ApiForbiddenResponse({
+    type: ErrorResponseDto,
+    description: 'The caller is neither a SYS_ADMIN nor an ADMIN.',
+  })
+  @UseGuards(AuthGuard)
+  @Roles(UserRole.SYS_ADMIN, UserRole.ADMIN)
+  async findImport(
+    @Param() params: UlidParamDto,
+  ): Promise<BookingBatchResponse> {
+    return toBookingBatchResponse(await this.bookingImport.findById(params.id));
   }
 
   @Get()
