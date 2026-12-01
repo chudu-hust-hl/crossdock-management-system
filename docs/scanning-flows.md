@@ -1,6 +1,6 @@
 # Scanning flows
 
-This document is the source of truth for dock scanning and for the status changes that follow each dock action. Collections, field names, and status enums are defined in [`domain-model.md`](./domain-model.md). How a booking creates items, child shipments, and routes is defined in [`business-workflows.md`](./business-workflows.md). This flow is implemented in the backend `dock-tasks` module: the six endpoints, the RabbitMQ topology, and the status rollup (§11). The dock desk, where a person works one cross-dock, is specified in §12. A barcode match and a photo are two calls. The item, the next task, and `dock.scan.completed` are written only when the photo commits the scan. The work page lists every item still to scan, including its barcode. Scanning stays off the route page.
+This document is the source of truth for dock scanning and for the status changes that follow each dock action. Collections, field names, and status enums are defined in [`domain-model.md`](./domain-model.md). How a booking creates items, child shipments, and routes is defined in [`business-workflows.md`](./business-workflows.md). This flow is implemented in the backend `dock-tasks` module: the dock endpoints, the RabbitMQ topology, and the status rollup (§11). The dock desk, where a person works one cross-dock, is specified in §12. A booking has no barcode. The first inbound assigns one, once, and prints a label that is not stored. A later dock scans that same label. A barcode match and a photo are two calls. The item, the next task, and `dock.scan.completed` are written only when the photo commits the scan. Scanning stays off the route page.
 
 Read this file before adding a scan API, a dock screen, a DockTask write, or a RabbitMQ client. Do not invent a second status machine. If a change here conflicts with `domain-model.md`, stop and ask; do not edit the domain model silently.
 
@@ -78,15 +78,15 @@ It loads the tasks and the items by the ids in the message, then updates, in thi
 3. The leg's status and that leg's two `deliveryInfos`.
 4. The root's status and the root's `deliveryInfos` point for this hop.
 
-It does not create DockTasks, does not move an item, and does not change a route snapshot. Publishing a second event from the consumer is not part of this design. One message, one consumer.
+It does not create DockTasks, does not move an item, and does not change a route snapshot. Assigning a barcode (§4.2) is the one request that writes a snapshot, and it writes only `barcode`. Publishing a second event from the consumer is not part of this design. One message, one consumer.
 
 If the process stops after the item is saved and before the publish, the item and the task stay. §8 explains how that message is sent again. The rollup is safe to run twice: it only moves a status forward, and it recomputes from the tasks already stored.
 
 ## 4. The four actions
 
-Each action is one API call. A barcode that has no `PENDING` task at the chosen location and route is rejected. The scan does not create an Item. The work page lists every item still to scan, including its barcode (§12).
+Each action is one API call. A barcode that has no `PENDING` task at the chosen location and route is rejected. The scan does not create an Item. The work page lists every item still to handle. The barcode cell is empty until the first inbound assigns one (§12).
 
-A barcode match and a photograph are two calls on one scan. The match only records `metadata.scannedAt` on the still-`PENDING` scan task. The photograph commits that scan: it completes the scan task, updates the item, creates the next task, and publishes `dock.scan.completed`. Neither call does that work alone. There is no way to finish a scan without a photo. Manual pickup, manual delivery, and mark missing do not use a photo, and mark missing still publishes on its own call.
+A barcode match and a photograph are two calls on one scan. The match only records `metadata.scannedAt` on the still-`PENDING` scan task. The photograph commits that scan: it completes the scan task, updates the item, creates the next task, and publishes `dock.scan.completed`. Neither call does that work alone. There is no way to finish a scan without a photo. Assigning a barcode is a third call, used only when the item has none, and it publishes nothing. Manual pickup, manual delivery, and mark missing do not use a photo or a barcode, and mark missing still publishes on its own call.
 
 ### 4.1 Confirm pickup at the store
 
@@ -116,9 +116,17 @@ A route that is not `PLANNED` cannot be picked up again.
 
 ### 4.2 Scan in at a dock
 
-The operator chooses the dock and the route that arrives there and matches a barcode, with the camera or by typing. The waiting table already shows that barcode (§12).
+The operator chooses the dock and the route that arrives there. What happens next depends on whether the item already has a barcode. A second barcode is never issued.
 
-The barcode must match a `PENDING` `SCAN_INBOUND` task with this `locationId` and this `routeId`. `POST /dock-tasks/scan` sets `metadata.scannedAt` to the current time and leaves `status: PENDING`. It does not change the item, does not create a task, and does not publish. Matching the same barcode again, while `scannedAt` is set and the task is still `PENDING`, returns that task and writes nothing new.
+**No barcode yet.** This is the first inbound, the store–dock arrival at dock A'. The waiting row shows the item and an empty barcode. `POST /dock-tasks/barcode` takes `{ routeId, locationId, itemId }`. The caller is `SYS_ADMIN` or `DOCK_OPERATOR`. The item must have a non-deleted `PENDING` `SCAN_INBOUND` at that route and location, otherwise `404`.
+
+If `Item.barcode` is already set, the call returns that value and writes nothing. If it is empty, the call generates `B-<nnnn>-<MMYY>` through `MetadataService` (key `BARCODE-<MMYY>`), saves it on the Item, and copies it onto every non-deleted route snapshot row with that `itemId`. It does not set `metadata.scannedAt`, does not complete the task, does not create a task, and does not publish. A generated value that collides with an existing barcode, including a soft-deleted item, is not kept; the call answers `409` and leaves the item empty. The page prints a label from the item code, the barcode, the description, the unit, the weight, the shipment code, and the route number. The label is not stored. Printing again uses the same barcode.
+
+The operator sticks the label and scans it with `POST /dock-tasks/scan`. The scanned value must be the barcode just assigned. The photo (§4.6) then commits the inbound.
+
+**Barcode already set.** Every later inbound, and a retry of a first inbound that already labeled the item, does not assign again. The operator scans the existing label and takes the photo. Reprinting prints the same barcode and writes nothing.
+
+The barcode must match a `PENDING` `SCAN_INBOUND` task with this `locationId` and this `routeId`. `POST /dock-tasks/scan` sets `metadata.scannedAt` to the current time and leaves `status: PENDING`. It does not change the item, does not create a task, and does not publish. Matching the same barcode again, while `scannedAt` is set and the task is still `PENDING`, returns that task and writes nothing new. An item with no barcode cannot be scanned.
 
 The photo (§4.6) commits this scan. That request completes the scan task (`status: COMPLETED`, `completedAt`) and does not set `metadata.podPath` on it. It updates the item:
 
@@ -143,7 +151,7 @@ On a store–dock route this stop is the dock, and completing it finishes that r
 
 ### 4.3 Scan out at a dock
 
-The operator chooses the dock and the route that leaves it. The pending outbound tasks exist because each item was scanned in (§5). The waiting table lists their barcodes. The operator matches each barcode with the camera or by typing. That call only sets `metadata.scannedAt`, as in §4.2. The photo (§4.6) commits the scan-out: it completes the task without `metadata.podPath` on the scan task, and sets the item to `IN_TRANSIT` with `currentShipmentId` equal to the outbound leg. `currentLocationId` stays this dock until a later scan-in or delivery confirms the next place.
+The operator chooses the dock and the route that leaves it. The pending outbound tasks exist because each item was scanned in (§5), so each of those items already has a barcode. The waiting table lists that barcode. The operator matches it with the camera or by typing. That call only sets `metadata.scannedAt`, as in §4.2. The photo (§4.6) commits the scan-out: it completes the task without `metadata.podPath` on the scan task, and sets the item to `IN_TRANSIT` with `currentShipmentId` equal to the outbound leg. `currentLocationId` stays this dock until a later scan-in or delivery confirms the next place. Outbound does not assign a barcode. Reprinting prints the one the item already has.
 
 An item counts as scanned out only after that photo. A task that only has `scannedAt` is not handled, so it still blocks the truck. The departure rule is otherwise unchanged.
 
@@ -219,6 +227,7 @@ The request that commits an action creates the next `PENDING` task before it pub
 | Mark missing | None | | | |
 | Confirm delivery | None | | | |
 | Barcode match with no photo yet | None | | | |
+| Assign a barcode | None. The item and the route snapshots gain `barcode`. | | | |
 
 A task is inserted only if the item does not already have a non-deleted `PENDING` task with the same `type`, `routeId`, and `locationId`. A retried request must not create a second one.
 
@@ -326,17 +335,19 @@ The broker is part of local infrastructure: RabbitMQ on `127.0.0.1:5673`, manage
 - It does not scan at the store. Pickup and delivery are the two manual confirmations.
 - It does not create tasks at booking time.
 - It does not move a missed item onto the next slot by itself.
-- It does not change `driverName`, `vehiclePlate`, or the route snapshot.
+- It does not change `driverName` or `vehiclePlate`. A scan does not change the route snapshot. Assigning a barcode writes only that field onto the snapshot rows for the item.
+- It does not accept a barcode on a booking, and it does not replace a barcode that is already set.
 - It does not accept an anonymous caller. Every dock action requires a token with a dock role, and `performedBy` is the caller's id. Only a route's `createdBy`, written at booking, is still the placeholder ULID.
 - It does not store a photo on the scan task, and it does not use an object store. A `PHOTO` task stores `metadata.podPath` as a local path (§4.6). The barcode match stores only `metadata.scannedAt` on the pending scan task.
-- It does not publish, update an item, or create the next task when only the barcode has been matched.
+- It does not publish, update an item's status, or create the next task when only the barcode has been matched. Assigning a barcode writes the code and the snapshots, and still publishes nothing.
+- It does not store the printed label. The label is drawn in the browser from the barcode and the item fields.
 - It does not add a collection for events, photos, or queues.
 - It does not add a consumer per status. Route and shipment updates stay in `crossdock.rollup`.
 
 ## 10. Notes for an implementing agent
 
 - Put the four actions in the dock-tasks module. Put the publisher and `republishPendingRollups()` next to them. Put the rollup function in one service that the consumer calls. Do not add a generic event bus, a repository layer, or a task factory.
-- The barcode handler returns after it has set `metadata.scannedAt` on the pending scan task. It does not change the item and it does not publish. The photo handler returns after the photo task, the completed scan, the item, and the next task are saved and the publish has been attempted. Handlers do not update the route or the shipment documents.
+- The barcode match returns after it has set `metadata.scannedAt` on the pending scan task. It does not change the item and it does not publish. Assigning a barcode returns after the Item and the route snapshots store that code. It does not publish. The photo handler returns after the photo task, the completed scan, the item, and the next task are saved and the publish has been attempted. Scan and photo handlers do not update the route or the shipment documents.
 - Reject a barcode that is not a `PENDING` scan task for the selected `locationId` and `routeId`. Reject a committing photo unless that task is still `PENDING` and `metadata.scannedAt` is set.
 - Reject confirm-pickup unless the route is `PLANNED` and is a store–dock route. Reject confirm-delivery unless every expected item of that dock–store route is `IN_TRANSIT` on the last leg.
 - Keep Swagger on the new endpoints, and add the consumer tests around the tables in §4 and §6: one item does not complete a shared route; a missing item lets the other items leave; the root becomes `EXCEPTION`; a second delivery of the same message does not create a second task or move a status backwards.
@@ -344,25 +355,27 @@ The broker is part of local infrastructure: RabbitMQ on `127.0.0.1:5673`, manage
 
 ## 11. Implementation
 
-The backend `dock-tasks` module implements this flow. Each endpoint requires a token (`401` without a valid one) and one of the roles below (`403` otherwise). The running handlers still complete the scan and publish `dock.scan.completed` inside `POST /dock-tasks/scan`, and the photo still requires a `COMPLETED` scan and publishes nothing. The table and the notes under it are the behavior to implement. Delete this paragraph when the code matches them.
+The backend `dock-tasks` module implements this flow. Each endpoint requires a token (`401` without a valid one) and one of the roles below (`403` otherwise).
 
 | Endpoint | Roles | Body | Message |
 | --- | --- | --- | --- |
 | `POST /dock-tasks/pickup` | `SYS_ADMIN`, `DOCK_MANAGER` | `{ routeId }` | `route.pickup.confirmed`, type `MANUAL_PICKUP` |
+| `POST /dock-tasks/barcode` | `SYS_ADMIN`, `DOCK_OPERATOR` | `{ routeId, locationId, itemId }` | none. Sets `barcode` when the item has none. Returns the existing value otherwise. |
 | `POST /dock-tasks/scan` | `SYS_ADMIN`, `DOCK_OPERATOR` | JSON: `routeId`, `locationId`, `barcode`. No photo. | none. Sets `metadata.scannedAt` on the `PENDING` task. |
 | `POST /dock-tasks/photo` | `SYS_ADMIN`, `DOCK_OPERATOR` | multipart: `routeId`, `locationId`, `scanTaskId`, file `photo` | `dock.scan.completed` when this photo commits a `PENDING` scan. A later photo of a `COMPLETED` scan publishes nothing. |
 | `POST /dock-tasks/missing` | `SYS_ADMIN`, `DOCK_MANAGER`, `DOCK_OPERATOR` | `{ routeId, locationId, itemId, note }` | `dock.item.missing`, type `MISSING` |
 | `POST /dock-tasks/delivery` | `SYS_ADMIN`, `DOCK_MANAGER` | `{ routeId }` | `route.delivery.confirmed`, type `MANUAL_DELIVERY` |
 | `GET /dock-tasks?locationId=&routeId=&status=` | `SYS_ADMIN`, `DOCK_MANAGER`, `DOCK_OPERATOR` | none; `status` defaults to `PENDING` | none |
 
-Pickup, missing, and delivery answer `201` with `{ completedTasks, pendingTasks }`. The barcode match answers `201` with the same shape: `completedTasks` empty, and `pendingTasks` holding the still-`PENDING` scan task. Every photo answers `201` with `{ completedTasks, pendingTasks, photo }`. The committing photo fills `completedTasks` with the scan it completed, `pendingTasks` with the next tasks it created, and `photo` with the new `PHOTO` task. A later photo of a completed scan returns that `PHOTO` task and two empty arrays. `GET /dock-tasks` returns `itemCode`, `barcode`, `shipmentCode`, `description`, `itemUnit`, `weight`, `weightUnit`, and `scannedAt` (the timestamp, or null). The work page renders them (§12). Task numbers come from `MetadataService.nextBusinessCode(DOCK_TASK)`.
+Assign answers `200` with `{ barcode }`. Pickup, missing, and delivery answer `201` with `{ completedTasks, pendingTasks }`. The barcode match answers `201` with the same shape: `completedTasks` empty, and `pendingTasks` holding the still-`PENDING` scan task. Every photo answers `201` with `{ completedTasks, pendingTasks, photo }`. The committing photo fills `completedTasks` with the scan it completed, `pendingTasks` with the next tasks it created, and `photo` with the new `PHOTO` task. A later photo of a completed scan returns that `PHOTO` task and two empty arrays. `GET /dock-tasks` returns `itemCode`, `barcode`, `shipmentCode`, `description`, `itemUnit`, `weight`, `weightUnit`, and `scannedAt` (the timestamp, or null). The work page renders them (§12). Task numbers come from `MetadataService.nextBusinessCode(DOCK_TASK)`.
 
-**Order of the checks.** A request is validated first (`400` for the body, `404` for an unknown route, barcode, Location, or item, `409` for a state the action does not accept). A request that publishes then checks the broker (`503`) and only then writes. The barcode match does not check the broker. A request that fails a check writes nothing.
+**Order of the checks.** A request is validated first (`400` for the body, `404` for an unknown route, barcode, Location, or item, `409` for a state the action does not accept). A request that publishes then checks the broker (`503`) and only then writes. The barcode match does not check the broker, and neither does assign. A request that fails a check writes nothing.
 
 **What the code adds to §4.**
 
 - Pickup takes the route's items that are still `CREATED`. A retried pickup therefore skips the items it already took, and answers `409` when none is left.
-- Scan: a barcode of an item that is already `EXCEPTION` is `409`. The call writes no file. It sets `metadata.scannedAt` and leaves the task `PENDING`. A repeat match of that same pending task returns it and does not change `scannedAt`.
+- Assign: the item must be on a `PENDING` `SCAN_INBOUND` at that route and location (`404` otherwise). An item that already has `barcode` is returned as it is. An empty one receives `B-<nnnn>-<MMYY>`, which is copied onto every non-deleted route snapshot row for that `itemId`. A duplicate barcode is `409` and the item stays empty. The call publishes nothing.
+- Scan: a barcode of an item that is already `EXCEPTION` is `409`. A barcode that matches no item, or an item that has no barcode yet, is `404`. The call writes no file. It sets `metadata.scannedAt` and leaves the task `PENDING`. A repeat match of that same pending task returns it and does not change `scannedAt`.
 - Photo (§4.6): the photo is checked first (`400` when it is missing or not a JPEG or PNG, `413` above 10 MB). The committing call then checks the broker (`503` before any write) and the scan task (`404` unless it is a non-deleted `PENDING` `SCAN_INBOUND` or `SCAN_OUTBOUND` with that `routeId`, `locationId`, and `metadata.scannedAt`). The file is written before the `PHOTO` task is created and removed again if the insert fails. The same request then completes the scan, updates the item, creates the next task, and publishes. A photo whose scan task is already `COMPLETED` only adds another `PHOTO` task.
 - Missing: `DOCK_OPERATOR` is allowed, with `SYS_ADMIN` and `DOCK_MANAGER`. The Location must be a stop of the route and the item must be in the route snapshot (`404`). An item that is already `EXCEPTION` or `DELIVERED` is `409`. When the item has no open scan task there, the leg ids follow the stop: the destination stop sets `inboundLegId`, the origin stop sets `outboundLegId`. A task that only has `scannedAt` is still an open scan task and is closed by this call.
 - Delivery answers `409` also when the route has no expected item left.
@@ -410,15 +423,18 @@ The endpoint is public, like `GET /routes`. Swagger documents it. No scan behavi
 
 **Screen.** `/docks` lists `CROSS_DOCK` locations from `GET /locations?type=CROSS_DOCK`. `/docks/:locationId` shows the inbound list and the outbound list, each calling this endpoint. A row opens `/docks/:locationId/routes/:routeId?direction=inbound` or `outbound`.
 
-The work page is where a dock handles one route. It calls `POST /dock-tasks/scan`, `POST /dock-tasks/photo`, and `POST /dock-tasks/missing`. It does not call pickup or delivery. Confirm pickup and confirm delivery stay on the route detail. Scan-in and scan-out stay on this page.
+The work page is where a dock handles one route. It calls `POST /dock-tasks/barcode`, `POST /dock-tasks/scan`, `POST /dock-tasks/photo`, and `POST /dock-tasks/missing`. It does not call pickup or delivery. Confirm pickup and confirm delivery stay on the route detail. Scan-in and scan-out stay on this page. The printed label is produced in the browser and is not uploaded.
 
 - The heading is the route number, the direction, the other end, and `stopStatus`.
 - When the logged-in user is `SYS_ADMIN`, `DOCK_MANAGER`, or `DOCK_OPERATOR`, the page loads `GET /routes/:id` and `GET /dock-tasks` twice, once with `status=PENDING` and once with `status=COMPLETED`. Anyone else sees the heading and the text that they cannot work this dock. Those requests are not sent.
-- `SYS_ADMIN` and `DOCK_OPERATOR` get the barcode camera, the typed barcode, the photo camera, and **Mark missing** on each waiting or not-arrived row. `DOCK_MANAGER` sees the tables and **Mark missing**, and does not see the cameras. Pickup and delivery stay off this page.
-- The waiting table is one full-width table of the `PENDING` scan tasks. Columns, in order: Item, Shipment, Description, Unit, Weight, Barcode, Next. Item is `itemCode`. Shipment is `shipmentCode`. Description, unit, and weight come from the snapshot fields on the row; an empty one is "–". Weight includes its unit. Barcode is shown as text. Next is "Scan" when `scannedAt` is null, and "Photo" when it is set. The last column is **Mark missing** for the roles above. The table does not show a ULID.
-- On an outbound page, a second table, Not arrived, lists snapshot items of this route that have no `SCAN_OUTBOUND` task at this dock (pending or completed) and no `EXCEPTION` task for that item on this route. `GET /routes/:id` supplies those rows: each route item includes `description`, `itemUnit`, `weight`, and `weightUnit`, and the shipment code comes from the view's shipments. The same identity columns are used. Next is "Not arrived". **Mark missing** is on each of those rows. These items still block departure (§4.3). An inbound page has no Not arrived table: every item to scan in is already a `PENDING` task.
-- A third table, Done, lists `COMPLETED` `SCAN_INBOUND` or `SCAN_OUTBOUND` tasks and `COMPLETED` `EXCEPTION` tasks at this dock and route. Columns: Item, Shipment, Result. Result is "Scanned" or "Missing". No barcode column and no button. The three tables share the same width. On a screen below 800px each row becomes a card, using `data-label` on the cell.
-- Scanning uses the camera (`@zxing/browser`, rear camera). A decoded value is checked against the barcodes of rows whose Next is "Scan". A match stops the camera and submits `POST /dock-tasks/scan` with JSON `{ routeId, locationId, barcode }`. A miss shows "Not on this route" and leaves the camera running. The same code within one second is ignored. **Can't scan** hides the camera and shows one text field. That text is checked and submitted by the same function. There is no file input. A row whose Next is "Photo" is not matched again.
-- The scan action is disabled until the request returns. `201` sets that row's Next to "Photo" from the returned pending task and does not reload stop status: the item and the route have not changed. `401`, `403`, `400`, `404`, `409`, and `503` leave the tables as they were and show the error. After an error the camera stays closed until **Scan again**.
-- A row at "Photo", including one found that way on a later visit, opens the rear camera with `getUserMedia` (`facingMode: environment`). There is no **Skip**. The shutter draws the current video frame on a canvas and makes an `image/jpeg` `Blob`. The preview offers **Retake** and **Save**. Save sends the `Blob` as `photo` to `POST /dock-tasks/photo` with that scan task's id. `201` moves the item to Done, drops it from Waiting, and adds any next task only when it belongs to this dock and this route. The page then reloads `GET /docks/:locationId/routes` for this direction every 500 ms, at most six times, and stops when `stopStatus` changes. It does not write a status itself. A failure keeps the preview and shows the error. One camera runs at a time.
-- **Mark missing** opens one note on that row. One note is open at a time. Save sends `POST /dock-tasks/missing` with `{ routeId, locationId, itemId, note }`. The note is required. `201` moves the row to Done with Result "Missing" and reloads stop status the same way. The other rows stay. Leaving the page stops every camera track.
+- `SYS_ADMIN` and `DOCK_OPERATOR` get Assign and print, the barcode camera, the typed barcode, the photo camera, Bulk scan, and **Mark missing**. `DOCK_MANAGER` sees the cards, Reprint, and **Mark missing**, and does not see Assign, the cameras, or Bulk scan. Pickup and delivery stay off this page.
+- Under the heading, one progress line counts the items of this route at this dock: to label, to scan, photo due, done. No second progress for shipments.
+- Items are grouped by shipment, one `.card` per shipment that still has work or a finished item here. The card header is the shipment code and, when the route view has it, the customer name. Inside the card, each item is one compact row: item code, description, unit, weight, and barcode or "–". The row's actions sit on that same row. Nothing runs until a button is pressed. There is no ULID. A waiting item's next step is still "Label", "Scan", or "Photo" (§4.2). Outbound rows are never "Label".
+- The primary button on a row is only the next step. "Label" is **Assign and print** (`POST /dock-tasks/barcode`, then the label). "Scan" opens the scanner for that item only. "Photo" opens the photo camera for that item. **Reprint** is a smaller button on a row that already has a barcode, including for a `DOCK_MANAGER`, and it does not call the API. The label is unchanged: item code, a Code 128 of the barcode, the barcode text, description, unit, weight, shipment code, and route number.
+- **Not arrived** items, outbound only, are rows in the same shipment card, marked "Not arrived", with **Mark missing** and no Assign and no scan. They still block departure (§4.3). An inbound page has none.
+- A finished item stays in its shipment card as one muted line, "Scanned" or "Missing", with no button. The page does not keep a separate done table.
+- The scanner is closed until a scan starts. When it is open it is the first block under the heading, full width of the page, before the cards. The video and the photo preview use the full width (`max-width` is not 480px on this page). **Can't scan** sits on that block and replaces the video with one text field. **Done** closes the scanner. One camera runs at a time. Leaving the page stops every track.
+- A row's **Scan** accepts only that row's barcode. **Bulk scan** is a bar fixed to the bottom of the page, labeled "Bulk scan in" or "Bulk scan out", shown only when some waiting row is "Scan" and the user may scan. It opens the same full-width scanner and leaves it open. Each code is matched only to a waiting row of this route whose next step is "Scan". A match sends `POST /dock-tasks/scan` for that item and the row becomes "Photo". Any other code shows "Not on this route" and does not write. The same code within one second is ignored. Bulk scan does not assign a barcode and does not take a photo.
+- `201` from a scan sets that row to "Photo" and does not reload stop status. `401`, `403`, `400`, `404`, `409`, and `503` leave the cards as they were and show the error on the scanner. After an error the camera stays closed until **Scan again**, except during bulk scan, where it stays open so the next item can be read.
+- **Photo** uses the same top block. There is no **Skip**. The shutter makes an `image/jpeg` blob. The preview offers **Retake** and **Save**. Save sends `POST /dock-tasks/photo`. `201` marks the item "Scanned", drops it from the waiting rows, and adds a next task only when it belongs to this dock and this route. The page then reloads `GET /docks/:locationId/routes` for this direction every 500 ms, at most six times, and stops when `stopStatus` changes. It does not write a status itself.
+- **Mark missing** opens one note on that item. One note is open at a time. Save sends `POST /dock-tasks/missing`. The note is required. `201` marks the item "Missing" and reloads stop status the same way. An item with no barcode can still be marked missing.

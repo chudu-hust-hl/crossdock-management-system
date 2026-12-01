@@ -110,7 +110,8 @@ export class ShipmentsController {
   })
   @ApiConflictResponse({
     type: ErrorResponseDto,
-    description: 'An item barcode is already registered.',
+    description:
+      'A unique value was taken by another request at the same time. Nothing was booked.',
   })
   @ApiServiceUnavailableResponse({
     type: ErrorResponseDto,

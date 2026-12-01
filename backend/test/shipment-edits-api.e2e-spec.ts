@@ -58,7 +58,7 @@ function store(name: string, postalCode: string, province: string) {
  * A routed booking goes Store A (Hanoi) → Store B (Ho Chi Minh City). An unrouted one
  * uses two other stores whose province matches nothing, so routing stops.
  */
-function booking(barcodePrefix: string, routed: boolean) {
+function booking(_barcodePrefix: string, routed: boolean) {
   const [pickupStore, dropoffStore] = routed
     ? [
         store('Store A', '100000', 'Hanoi'),
@@ -74,14 +74,12 @@ function booking(barcodePrefix: string, routed: boolean) {
     dropoff: { location: dropoffStore, appointment: DROPOFF },
     items: [
       {
-        barcode: `${barcodePrefix}-1`,
         itemUnit: 'BOX',
         description: 'Carton of books',
         weight: 2.5,
         weightUnit: 'KG',
       },
       {
-        barcode: `${barcodePrefix}-2`,
         itemUnit: 'PALLET',
         weight: 1,
         weightUnit: 'KG',
@@ -305,7 +303,7 @@ describe('Shipment summary, view and edits API (integration)', () => {
       ]);
       expect(body.items.map((item) => item.id)).toEqual(routed.itemIds);
       expect(body.items[0]).toMatchObject({
-        barcode: 'R-1',
+        barcode: null,
         description: 'Carton of books',
         itemUnit: 'BOX',
         status: 'CREATED',
@@ -327,9 +325,13 @@ describe('Shipment summary, view and edits API (integration)', () => {
       ]);
       expect(Object.keys(body.routes[0].items[0]).sort()).toEqual([
         'barcode',
+        'description',
         'itemCode',
         'itemId',
+        'itemUnit',
         'shipmentId',
+        'weight',
+        'weightUnit',
       ]);
     });
 
@@ -585,7 +587,7 @@ describe('Shipment summary, view and edits API (integration)', () => {
       expect(body.shipment.cost).toBe(70500);
       expect(body.items[1]).toMatchObject({
         id: itemId,
-        barcode: 'R-2',
+        barcode: null,
         description: 'Pallet of paper',
         itemUnit: 'PALLET',
         weight: 11,
@@ -601,7 +603,6 @@ describe('Shipment summary, view and edits API (integration)', () => {
       for (const row of rows) {
         expect(row).toMatchObject({
           itemCode: body.items[1].itemCode,
-          barcode: 'R-2',
           description: 'Pallet of paper',
           itemUnit: 'PALLET',
           weight: 11,

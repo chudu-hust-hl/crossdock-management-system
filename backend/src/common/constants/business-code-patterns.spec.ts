@@ -1,4 +1,5 @@
 import {
+  BARCODE_PATTERN,
   ITEM_CODE_PATTERN,
   ROUTE_NUMBER_PATTERN,
   SHIPMENT_CODE_PATTERN,
@@ -11,6 +12,7 @@ describe('business code patterns', () => {
     ['shipment code', SHIPMENT_CODE_PATTERN, 'S-0120-0126'],
     ['route number', ROUTE_NUMBER_PATTERN, 'R-0007-1226'],
     ['task number', TASK_NUMBER_PATTERN, '1024-1026'],
+    ['barcode', BARCODE_PATTERN, 'B-0001-1026'],
     ['counter above 9999', ITEM_CODE_PATTERN, 'T-10000-1026'],
   ])('accepts a valid %s', (_name, pattern, value) => {
     expect(pattern.test(value)).toBe(true);
@@ -33,5 +35,6 @@ describe('business code patterns', () => {
     expect(SHIPMENT_CODE_PATTERN.test('R-0001-1026')).toBe(false);
     expect(ROUTE_NUMBER_PATTERN.test('T-0001-1026')).toBe(false);
     expect(TASK_NUMBER_PATTERN.test('T-0001-1026')).toBe(false);
+    expect(BARCODE_PATTERN.test('T-0001-1026')).toBe(false);
   });
 });

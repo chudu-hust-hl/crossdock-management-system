@@ -144,7 +144,8 @@ export interface ShipmentSummary {
 export interface Item {
   id: string;
   itemCode: string;
-  barcode: string;
+  /** Null until the first inbound assigns one. */
+  barcode: string | null;
   description?: string;
   itemUnit: ItemUnit;
   weight?: number;
@@ -206,15 +207,20 @@ export const DOCK_TASK_TYPES = [
 
 export type DockTaskType = (typeof DOCK_TASK_TYPES)[number];
 
-/**
- * One row of `GET /dock-tasks`. The list defaults to PENDING tasks. The work page
- * keeps `barcode` to check a scan and never renders it.
- */
+/** One row of `GET /dock-tasks`. The waiting table shows these fields. */
 export interface DockTaskRow {
   id: string;
   type: DockTaskType;
+  itemId: string;
   itemCode: string | null;
   barcode: string | null;
+  shipmentCode: string | null;
+  description: string | null;
+  itemUnit: string | null;
+  weight: number | null;
+  weightUnit: string | null;
+  /** Set once the barcode is matched. Null until then. */
+  scannedAt: string | null;
 }
 
 /** `DockTaskResponse`: the fields the work page reads. */
@@ -226,12 +232,38 @@ export interface DockTask {
   itemId: string;
   routeId: string;
   locationId: string;
+  metadata?: { scannedAt?: string; podPath?: string; scanTaskId?: string };
 }
 
-/** `DockActionResponse`: the answer of `POST /dock-tasks/scan`. */
+/** `DockActionResponse`: the answer of a dock action other than the photo. */
 export interface DockActionResult {
   completedTasks: DockTask[];
   pendingTasks: DockTask[];
+}
+
+/** `PhotoActionResponse`: the answer of `POST /dock-tasks/photo`. */
+export interface PhotoActionResult extends DockActionResult {
+  photo: DockTask;
+}
+
+/** Body of `POST /dock-tasks/barcode`. */
+export interface AssignBarcodeRequest {
+  routeId: string;
+  locationId: string;
+  itemId: string;
+}
+
+/** Answer of `POST /dock-tasks/barcode`. */
+export interface AssignBarcodeResult {
+  barcode: string;
+}
+
+/** Body of `POST /dock-tasks/missing`. */
+export interface MarkMissingRequest {
+  routeId: string;
+  locationId: string;
+  itemId: string;
+  note: string;
 }
 
 /** Body of `POST /dock-tasks/scan`. */
@@ -328,7 +360,16 @@ export interface Route {
   toLocationId: string;
   shipmentIds: string[];
   stops: RouteStop[];
-  items: { itemId: string; shipmentId: string; itemCode: string; barcode: string }[];
+  items: {
+    itemId: string;
+    shipmentId: string;
+    itemCode: string;
+    barcode: string | null;
+    description?: string | null;
+    itemUnit?: string | null;
+    weight?: number | null;
+    weightUnit?: string | null;
+  }[];
 }
 
 /** `ShipmentViewResponse`: `GET /shipments/:id/view` and the answer of two PUTs. */

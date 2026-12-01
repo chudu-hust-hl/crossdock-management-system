@@ -1,6 +1,9 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument, Schema as MongooseSchema } from 'mongoose';
-import { ITEM_CODE_PATTERN } from '../../../common/constants/business-code-patterns';
+import {
+  BARCODE_PATTERN,
+  ITEM_CODE_PATTERN,
+} from '../../../common/constants/business-code-patterns';
 import { generateUlid, ulidValidator } from '../../../common/utils/ulid.util';
 import { ItemStatus } from '../enums/item-status.enum';
 import { ItemUnit } from '../enums/item-unit.enum';
@@ -38,8 +41,21 @@ export class Item {
   })
   itemCode!: string;
 
-  @Prop({ type: String, required: true, unique: true, trim: true })
-  barcode!: string;
+  /**
+   * Absent until the first inbound. Unique once set, including on a soft-deleted
+   * item. Sparse so many items may have none.
+   */
+  @Prop({
+    type: String,
+    unique: true,
+    sparse: true,
+    trim: true,
+    match: [
+      BARCODE_PATTERN,
+      '`{VALUE}` is not a valid barcode (B-<nnnn>-MMYY)',
+    ],
+  })
+  barcode?: string;
 
   @Prop({ type: String, trim: true })
   description?: string;

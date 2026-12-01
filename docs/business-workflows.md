@@ -7,7 +7,7 @@ This document records business processes that span several collections: how Loca
 - Shipment booking (shipment, items, cost), routing, child shipments, and route assignment of a routed booking are implemented (§4, §5, §7).
 - Listing (filtered, sorted, paginated) and detail lookup of Locations and Shipments are implemented (§6, §7).
 - Token login, user management by `SYS_ADMIN`, and the role checks on the writes are implemented (§8).
-- Scanning, dock tasks, and the status changes that follow each dock action are specified in [`scanning-flows.md`](./scanning-flows.md). The barcode match and the photo are both required before a scan changes status. The dock desk (§12 of that document) lists a cross-dock's inbound and outbound routes, and its work page shows the items to scan, including the barcode.
+- Scanning, dock tasks, and the status changes that follow each dock action are specified in [`scanning-flows.md`](./scanning-flows.md). A booking has no barcode. The first inbound assigns one, once. A barcode match and the photo are both required before a scan changes status. The dock desk (§12 of that document) lists a cross-dock's inbound and outbound routes. Its work page shows the items to handle and prints a label from the barcode the dock assigned.
 
 ## 1. Location creation sources
 
@@ -101,14 +101,13 @@ Booking creates a root Shipment together with its Items, in one request (`POST /
   },
   "items": [
     {
-      "barcode": "8930000000017",
       "itemUnit": "BOX",
       "description": "Carton of books",
       "weight": 2.5,
       "weightUnit": "KG",
       "dimensions": { "length": 40, "width": 30, "height": 20, "unit": "CM" }
     },
-    { "barcode": "8930000000024", "itemUnit": "PALLET", "weight": 120, "weightUnit": "KG" }
+    { "itemUnit": "PALLET", "weight": 120, "weightUnit": "KG" }
   ],
   "metadata": {}
 }
@@ -118,14 +117,14 @@ Booking creates a root Shipment together with its Items, in one request (`POST /
 - `pickup.location` and `dropoff.location` are Location candidates (`LocationCandidateDto`). The caller never sends an ObjectId or an existing Location reference.
 - **Items** (`CreateItemDto`, `backend/src/modules/items/dto/`):
   - Every item is a **new** physical item, described in full. A booking never references Items that already exist, so there is no `itemIds` field.
-  - Required: `barcode`, `itemUnit` (`BOX`, `PALLET`, `KEG`, `BAG`), `weight` (positive) and `weightUnit` (`KG`, `LB`).
+  - Required: `itemUnit` (`BOX`, `PALLET`, `KEG`, `BAG`), `weight` (positive) and `weightUnit` (`KG`, `LB`).
   - Optional: `description`, `dimensions` (`length`, `width`, `height` positive, plus `unit`) and `metadata`.
-  - Barcodes must be different within the request.
+  - The booker does not send `barcode`. A body that includes it is `400`. The first inbound assigns one.
 - The global `ValidationPipe` rejects any field the DTO does not declare with `400 Bad Request`. These fields are therefore refused:
   - `_id`, `id`, `code`, `status`, `parentId`, `childrenIds`, `deliveryInfos`, `cost`, `itemIds`
   - route IDs and route stops
   - location references or `type` / `status` on the candidates
-  - an item's `itemCode`, `status` or current location / shipment
+  - an item's `itemCode`, `barcode`, `status` or current location / shipment
 - The caller does not submit the cross-dock route. Intermediate stops are decided by routing (§5), unless a future requirement adds manual route selection.
 - **Appointments:** each endpoint's `appointment: { from, to }` is supplied **when the shipment is created** and is required.
   - `TimeWindowDto` requires both ends as ISO 8601 date-times, and `to` must not be earlier than `from` (`@IsNotBefore('from')`).
@@ -134,7 +133,7 @@ Booking creates a root Shipment together with its Items, in one request (`POST /
 ### 4.2 Workflow (implemented in `ShipmentsService.create()`)
 
 1. **Validate the request.** The `ValidationPipe` and DTOs check the request's structure.
-2. **Check the barcodes.** No Item may already have one of the barcodes, including a soft-deleted one (`ItemsService.findUsedBarcodes()`). Otherwise the response is `409` "Barcodes already registered: …". This is what guarantees that an Item is never booked twice.
+2. **No barcode on the request.** `CreateItemDto` has no `barcode`, so sending one is `400`. Nothing looks up existing barcodes. The Item is stored without one.
 3. **Calculate the cost** (§4.3). If pricing is not configured, the response is `503`.
 4. **Resolve the pickup Location** with `LocationsService.resolveCandidate()` (§2). This reuses a matching `STORE` or creates one. A shipment may only use an `ACTIVE` Location ([`schema-design.md` §9](./schema-design.md#9-integrity-rules-for-the-service-layer)). A reused `INACTIVE` store is rejected with `400`.
 5. **Resolve the drop-off Location** the same way. The request is **rejected** (`400`) if pickup and drop-off resolve to the same Location.
@@ -174,16 +173,16 @@ cost = round(baseFee + feePerItem × itemCount + feePerKg × totalWeightKg)
 
 Booking writes to three collections (`locations`, `items`, `shipments`) and should succeed or fail as a whole. The local MongoDB is a standalone server, which does not support multi-document transactions ("Transaction numbers are only allowed on a replica set member or mongos"). See [`schema-design.md` §10](./schema-design.md#10-decisions-to-confirm). The service therefore uses ordered writes with compensation:
 
-- **Checks first:** the barcode check (step 2) and the cost (step 3) write nothing and run before any write. Most rejected requests therefore change nothing.
+- **Checks first:** the cost (step 3) writes nothing and runs before any write. A request that includes `barcode` fails validation and writes nothing.
 - **Shipment last:** the Shipment is the final write. A Shipment that exists is always complete; it never references missing Items.
 - **Routing is outside the undo.** Step 9 runs only after the Shipment exists. Choosing no hubs writes nothing. A failure while saving the routed `deliveryInfos` leaves the booked root, its Items, and its stores in place.
 - **Child shipments are outside the undo.** Step 10 runs only after routing. If a child insert fails, `childrenIds` stays `[]`. The root, its `deliveryInfos`, its Items, and its stores stay.
 - **Route assignment is outside the undo.** Step 11 runs only after the children exist. A failure leaves the booked root and its children in place and does not delete a trunk route other shipments already share.
 - **Undo on failure:** if a step from 4 to 8 fails, the service undoes what this booking wrote, then reports the original error:
-  - The Items it created are removed. This is a **hard delete**, an explicit exception to soft delete: the Items never belonged to a booked Shipment, and their barcodes must become free again for a retry.
+  - The Items it created are removed. This is a **hard delete**, an explicit exception to soft delete: the Items never belonged to a booked Shipment.
   - Each `STORE` it created is hard-deleted too, unless another shipment or item already references it (a concurrent booking may have reused it).
   - Reused Locations are never touched.
-- **Concurrent duplicates:** if another request inserts the same barcode at the same moment, the unique index rejects the insert (duplicate key `11000`). The booking is undone and answered with `409`.
+- **Concurrent duplicates:** two bookings no longer compete on a barcode. A duplicate key from a store that was just created is still undone and answered as the original error.
 - **Known limitations:**
   - **Gaps in the code sequence:** counter increments are not undone, so a failed booking skips its codes. Codes stay unique.
   - **Not isolated:** between the writes and the undo, other requests can briefly see the new store and Items.
@@ -270,7 +269,7 @@ If routing stopped, no child is created and `childrenIds` stays `[]`. A failure 
 
 **Assigning routes.** After the children exist, `RoutesService.assignForBooking()` attaches each child to a route. A child that is already listed on a non-deleted route is skipped. The root shipment is not itself placed on a route. No DockTask is created.
 
-A route is the trip that will move the items of one or more child shipments from one Location to the next. Scanning later reads the route, not a join back to Item, so each route stores an `items` snapshot taken at assignment. The snapshot fields are `itemId`, `shipmentId` (the child), `itemCode`, `barcode`, `description` when the Item has one, `itemUnit`, `weight`, and `weightUnit`. It does not copy `status` or `currentLocationId`. Those stay on the Item. A scan does not change the snapshot. A booking correction of the Item (§7.2) rewrites `description`, `itemUnit`, `weight` and `weightUnit` in it. `shipmentIds` remains the list of child shipments on the route.
+A route is the trip that will move the items of one or more child shipments from one Location to the next. Scanning later reads the route, not a join back to Item, so each route stores an `items` snapshot taken at assignment. The snapshot fields are `itemId`, `shipmentId` (the child), `itemCode`, `barcode` (empty at assignment), `description` when the Item has one, `itemUnit`, `weight`, and `weightUnit`. It does not copy `status` or `currentLocationId`. Those stay on the Item. A scan does not change the snapshot. The first inbound copies the new `barcode` onto every snapshot row for that item. A booking correction of the Item (§7.2) rewrites `description`, `itemUnit`, `weight` and `weightUnit` in it. `shipmentIds` remains the list of child shipments on the route.
 
 `driverName` and `vehiclePlate` are plain text. Until dispatch exists, every new route uses the fixed placeholders `Nguyen Van Tai` and `29A-000.01`. `createdBy` stays a required ULID. Until users exist, every new route uses the fixed placeholder `01ARZ3NDEKTSV4RRFFQ69G5FAV`. These three constants live in one file. They are not looked up from `users`.
 
@@ -350,7 +349,7 @@ Sorting: `sortBy` is `createdAt` (default), `updatedAt`, `code`, `customerName` 
 - **Errors** (Nest's standard `{ statusCode, message, error }` body):
   - `400`: validation messages (`message: string[]`), including invalid query parameters and an `:id` or `:itemId` that is not a ULID; the same Location for pickup and drop-off; an `INACTIVE` endpoint Location; `parentId` with `isRoot=true`; appointment windows in the wrong order (§7.2).
   - `404`: an unknown or soft-deleted Shipment. `/view` and the three `PUT`s also return `404` for a segment id, because they accept bookings only. An `itemId` that is not in the booking's `itemIds` is `404` too.
-  - `409`: an item barcode is already registered, or was taken by a concurrent request; a `PUT` on a booking whose status is not `CREATED`.
+  - `409`: a `PUT` on a booking whose status is not `CREATED`.
   - `503`: pricing is not configured (§4.3), for booking and for `PUT /shipments/:id/items/:itemId`.
   - `500`: any other failure. A failure in steps 4 to 8 undoes the booking (§4.4). A failure while saving routed `deliveryInfos` does not.
 - **Who may call it:** `POST /shipments/book` and the three `PUT`s need a `SYS_ADMIN` or `ADMIN` token: `401` without a valid one, `403` for another role ([`domain-model.md` §4.2](./domain-model.md#42-user)). The `GET`s are public.

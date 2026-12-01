@@ -15,7 +15,6 @@ import { isDuplicateKeyError } from '../../common/utils/mongo-error.util';
 import { buildSort, findPage, Page } from '../../common/utils/pagination.util';
 import { containsIgnoringCase } from '../../common/utils/text-filter.util';
 import { generateUlid } from '../../common/utils/ulid.util';
-import { CreateItemDto } from '../items/dto/create-item.dto';
 import { ItemsService } from '../items/items.service';
 import { LocationStatus } from '../locations/enums/location-status.enum';
 import { LocationsService } from '../locations/locations.service';
@@ -67,7 +66,6 @@ export class ShipmentsService {
    * They are not part of the undo.
    */
   async create(dto: CreateShipmentDto): Promise<RoutingResult> {
-    await this.checkBarcodesAreFree(dto.items);
     const cost = this.costService.calculate(dto.items);
 
     const shipmentId = generateUlid();
@@ -130,7 +128,7 @@ export class ShipmentsService {
       await this.undo(writes);
       if (isDuplicateKeyError(error)) {
         throw new ConflictException(
-          'A unique value (e.g. an item barcode) was taken by another request at the same time; nothing was booked',
+          'A unique value was taken by another request at the same time; nothing was booked',
         );
       }
       throw error;
@@ -307,17 +305,6 @@ export class ShipmentsService {
 
   buildListSort(query: ListShipmentsQueryDto): Record<string, SortOrder> {
     return buildSort(query.sortBy, query.sortOrder);
-  }
-
-  private async checkBarcodesAreFree(items: CreateItemDto[]): Promise<void> {
-    const used = await this.itemsService.findUsedBarcodes(
-      items.map((item) => item.barcode),
-    );
-    if (used.length > 0) {
-      throw new ConflictException(
-        `Barcodes already registered: ${used.join(', ')}`,
-      );
-    }
   }
 
   /** Reuses the matching STORE or creates one; a shipment may only use an ACTIVE Location. */

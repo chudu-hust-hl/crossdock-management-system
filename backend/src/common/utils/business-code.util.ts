@@ -5,6 +5,7 @@ const PREFIXES: Record<BusinessCodeType, string> = {
   [BusinessCodeType.SHIPMENT]: 'S-',
   [BusinessCodeType.ROUTE]: 'R-',
   [BusinessCodeType.DOCK_TASK]: '',
+  [BusinessCodeType.BARCODE]: 'B-',
 };
 
 /** Vietnam time (UTC+7) has no daylight saving, so a fixed offset is exact. */

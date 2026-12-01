@@ -5,9 +5,12 @@ import { environment } from '../../environments/environment';
 import {
   AppointmentsUpdate,
   ItemUpdate,
+  AssignBarcodeRequest,
+  AssignBarcodeResult,
   DockActionResult,
+  MarkMissingRequest,
+  PhotoActionResult,
   DockRoute,
-  DockTask,
   DockTaskRow,
   Location,
   LoginResponse,
@@ -113,9 +116,19 @@ export class ApiService {
     });
   }
 
-  /** Scans one barcode at a dock. JSON only; a photo is a separate request. */
+  /** Assigns a barcode on the first inbound, or returns the one the item already has. */
+  assignBarcode(body: AssignBarcodeRequest): Observable<AssignBarcodeResult> {
+    return this.http.post<AssignBarcodeResult>(`${this.baseUrl}/dock-tasks/barcode`, body);
+  }
+
+  /** Matches one barcode. The task stays PENDING; the photo commits it. */
   scan(body: ScanRequest): Observable<DockActionResult> {
     return this.http.post<DockActionResult>(`${this.baseUrl}/dock-tasks/scan`, body);
+  }
+
+  /** Marks one item missing. A photo is not required. */
+  markMissing(body: MarkMissingRequest): Observable<DockActionResult> {
+    return this.http.post<DockActionResult>(`${this.baseUrl}/dock-tasks/missing`, body);
   }
 
   /** Confirms the truck took the goods at the store. The answer is not the route. */
@@ -128,14 +141,14 @@ export class ApiService {
     return this.http.post<DockActionResult>(`${this.baseUrl}/dock-tasks/delivery`, { routeId });
   }
 
-  /** Adds a JPEG photo to a completed scan. The answer is the new PHOTO task. */
-  addPhoto(fields: PhotoRequest, photo: Blob): Observable<DockTask> {
+  /** The first photo commits the scan. A later photo only adds another PHOTO task. */
+  addPhoto(fields: PhotoRequest, photo: Blob): Observable<PhotoActionResult> {
     const form = new FormData();
     form.append('routeId', fields.routeId);
     form.append('locationId', fields.locationId);
     form.append('scanTaskId', fields.scanTaskId);
     form.append('photo', photo, 'photo.jpg');
-    return this.http.post<DockTask>(`${this.baseUrl}/dock-tasks/photo`, form);
+    return this.http.post<PhotoActionResult>(`${this.baseUrl}/dock-tasks/photo`, form);
   }
 
   /** Moves these child shipments onto the route. The answer is the route view. */

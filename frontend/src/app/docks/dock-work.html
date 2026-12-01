@@ -14,7 +14,6 @@
     {{ placeLabel(dock.otherEnd) }}
     <span class="status" [attr.data-status]="dock.stopStatus">{{ dock.stopStatus }}</span>
   </h1>
-  <p class="muted">{{ dock.pendingTaskCount }} pending</p>
 }
 
 <p>
@@ -32,45 +31,17 @@
   } @else if (taskState.status === 'error') {
     <p class="error">{{ taskState.message }}</p>
   } @else {
-    <!-- Only the count and the task type: a barcode or item code would tell what to type. -->
-    @if (pendingCount() === 0) {
-      <p class="muted">No tasks found.</p>
-    } @else {
-      <table>
-        <thead>
-          <tr>
-            <th>Task</th>
-            <th>Pending</th>
-          </tr>
-        </thead>
-        <tbody>
-          @for (group of pendingByType(); track group.type) {
-            <tr>
-              <td data-label="Task">{{ group.type }}</td>
-              <td data-label="Pending">{{ group.count }}</td>
-            </tr>
-          }
-        </tbody>
-      </table>
-    }
-
-    @if (canScan()) {
+    @if (canScan() && stage() !== 'closed') {
       <section class="scanner">
-        <video
-          #camera
-          [hidden]="step() !== 'camera' && step() !== 'photo'"
-          autoplay
-          muted
-          playsinline
-        ></video>
-        @switch (step()) {
+        <video #camera [hidden]="stage() !== 'camera' && stage() !== 'photo'" autoplay muted playsinline></video>
+        @switch (stage()) {
           @case ('camera') {
-            @if (pendingCount() === 0) {
-              <p class="muted">Nothing left to scan here.</p>
-            } @else if (error()) {
+            @if (error() && !bulk()) {
               <button type="button" class="primary" (click)="scanAgain()">Scan again</button>
-            } @else if (busy()) {
+            } @else if (busy() && !bulk()) {
               <p class="muted">Scanning…</p>
+            } @else if (!waiting().some((row) => row.next === 'Scan')) {
+              <p class="muted">Nothing left to scan here.</p>
             } @else {
               <p class="muted">Point the camera at a barcode.</p>
             }
@@ -86,25 +57,18 @@
               <button type="button" (click)="useCamera()" [disabled]="busy()">Use the camera</button>
             </form>
           }
-          @case ('scanned') {
-            <p>Scanned {{ scannedItemCode() ?? 'the item' }}.</p>
-            <button type="button" class="primary" (click)="takePhoto()">Take photo</button>
-            <button type="button" (click)="skip()">Skip</button>
-          }
           @case ('photo') {
             <button type="button" class="primary" (click)="shutter()">Shutter</button>
-            <button type="button" (click)="skip()">Skip</button>
           }
           @case ('preview') {
             @if (previewUrl(); as url) {
               <img [src]="url" alt="Photo of the scanned item" />
             }
             <button type="button" (click)="retake()" [disabled]="busy()">Retake</button>
-            <button type="button" class="primary" (click)="savePhoto()" [disabled]="busy()">
-              Save
-            </button>
+            <button type="button" class="primary" (click)="savePhoto()" [disabled]="busy()">Save</button>
           }
         }
+        <button type="button" (click)="closeScanner()" [disabled]="busy()">Done</button>
         @if (miss()) {
           <p class="error">Not on this route</p>
         }
@@ -112,8 +76,81 @@
           <p class="error">{{ message }}</p>
         }
       </section>
-    } @else {
-      <p class="muted">Scanning is done by a SYS_ADMIN or a DOCK_OPERATOR.</p>
+    }
+
+    @let counts = progress();
+    <p class="muted">
+      {{ counts.label }} to label, {{ counts.scan }} to scan, {{ counts.photo }} photo due,
+      {{ counts.done }} done
+    </p>
+    @if (stage() === 'closed' && error(); as message) {
+      <p class="error">{{ message }}</p>
+    }
+
+    @for (card of cards(); track card.code) {
+      <section class="card">
+        <h2>
+          {{ card.code }}
+          @if (card.customerName) {
+            <span class="muted">{{ card.customerName }}</span>
+          }
+        </h2>
+        @for (item of card.items; track item.key) {
+          @if (item.kind === 'done') {
+            <p class="muted">{{ text(item.itemCode) }} {{ item.result }}</p>
+          } @else {
+            <div class="dock-row">
+              <span>{{ text(item.itemCode) }}</span>
+              <span>{{ text(item.description) }}</span>
+              <span>{{ text(item.itemUnit) }}</span>
+              <span>{{ weight(item) }}</span>
+              <span>{{ text(item.barcode) }}</span>
+              @if (item.kind === 'absent') {
+                <span>Not arrived</span>
+              }
+              <span class="dock-actions">
+                @if (item.kind === 'work' && item.next === 'Label' && canScan()) {
+                  <button type="button" class="primary" (click)="assignAndPrint(item)" [disabled]="busy()">
+                    Assign and print
+                  </button>
+                }
+                @if (item.kind === 'work' && item.next === 'Scan' && canScan()) {
+                  <button type="button" class="primary" (click)="openScan(item)" [disabled]="busy()">
+                    Scan
+                  </button>
+                }
+                @if (item.kind === 'work' && item.next === 'Photo' && canScan()) {
+                  <button type="button" class="primary" (click)="openPhoto(item)" [disabled]="busy()">
+                    Photo
+                  </button>
+                }
+                @if (item.kind === 'work' && item.barcode) {
+                  <button type="button" (click)="reprint(item)" [disabled]="busy()">Reprint</button>
+                }
+                <ng-container *ngTemplateOutlet="missing; context: { $implicit: item }" />
+              </span>
+            </div>
+          }
+        }
+      </section>
+    }
+
+    @if (showBulk()) {
+      <button type="button" class="bulk-scan" (click)="openBulk()" [disabled]="busy()">
+        {{ direction() === 'outbound' ? 'Bulk scan out' : 'Bulk scan in' }}
+      </button>
     }
   }
 }
+
+<ng-template #missing let-row>
+  @if (noteFor() === row.itemId) {
+    <form class="inline" (submit)="$event.preventDefault(); saveMissing(row.itemId, note.value)">
+      <input #note name="note" required [disabled]="busy()" />
+      <button type="submit" class="primary" [disabled]="busy()">Save</button>
+      <button type="button" (click)="closeNote()" [disabled]="busy()">Cancel</button>
+    </form>
+  } @else {
+    <button type="button" (click)="openNote(row.itemId)" [disabled]="busy()">Mark missing</button>
+  }
+</ng-template>

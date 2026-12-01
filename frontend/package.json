@@ -19,6 +19,7 @@
     "@angular/router": "^21.2.0",
     "@ant-design/icons-angular": "^21.0.0",
     "@zxing/browser": "^0.2.1",
+    "jsbarcode": "^3.12.3",
     "ng-zorro-antd": "^21.3.3",
     "rxjs": "~7.8.0",
     "tslib": "^2.3.0"

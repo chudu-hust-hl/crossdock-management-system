@@ -1,4 +1,5 @@
 import {
+  BARCODE_PATTERN,
   ITEM_CODE_PATTERN,
   ROUTE_NUMBER_PATTERN,
   SHIPMENT_CODE_PATTERN,
@@ -15,6 +16,7 @@ describe('business code utility', () => {
     [BusinessCodeType.SHIPMENT, 'S-0001-1026', SHIPMENT_CODE_PATTERN],
     [BusinessCodeType.ROUTE, 'R-0001-1026', ROUTE_NUMBER_PATTERN],
     [BusinessCodeType.DOCK_TASK, '0001-1026', TASK_NUMBER_PATTERN],
+    [BusinessCodeType.BARCODE, 'B-0001-1026', BARCODE_PATTERN],
   ])(
     'formats a %s code that matches its schema pattern',
     (type, code, pattern) => {

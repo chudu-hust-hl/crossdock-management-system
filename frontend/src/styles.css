@@ -225,16 +225,16 @@ label {
   flex: 0 0 auto;
 }
 
-/* The work page's camera and photo preview: as wide as the page allows. */
+/* The work page's camera and photo preview: the full width of the page. */
 .scanner {
-  margin-top: calc(var(--space) * 3);
+  width: 100%;
+  margin-top: calc(var(--space) * 2);
 }
 
 .scanner video,
 .scanner img {
   display: block;
   width: 100%;
-  max-width: 480px;
   margin-bottom: calc(var(--space) * 2);
   background: #000;
 }
@@ -397,6 +397,48 @@ h1 .status {
 
 .card > h2:first-child {
   margin-top: 0;
+}
+
+/* One item on a shipment card, with its next action on the same row. */
+.dock-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(var(--space) * 1.5);
+  padding: var(--space) 0;
+  border-top: var(--border);
+}
+
+.dock-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space);
+  margin-left: auto;
+}
+
+/* Bulk scan stays at the bottom and is tall enough to hit. */
+.bulk-scan {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 2;
+  width: 100%;
+  min-height: 56px;
+  margin: 0;
+  border-right: 0;
+  border-bottom: 0;
+  border-left: 0;
+  background: var(--accent);
+  color: var(--surface);
+  font-size: 18px;
+  font-weight: 600;
+}
+
+app-dock-work.has-bulk {
+  display: block;
+  padding-bottom: 72px;
 }
 
 /* The two stops of one route. One column below 800px. */

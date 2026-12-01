@@ -331,7 +331,7 @@ describe('Shipments read API (integration)', () => {
             },
           },
           items: [
-            { barcode: 'BC-1', itemUnit: 'BAG', weight: 1, weightUnit: 'KG' },
+            { itemUnit: 'BAG', weight: 1, weightUnit: 'KG' },
           ],
         })
         .expect(201);

@@ -2,7 +2,6 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   ArrayMinSize,
-  ArrayUnique,
   IsArray,
   IsNotEmpty,
   IsObject,
@@ -42,15 +41,12 @@ export class CreateShipmentDto {
   @ApiProperty({
     type: [CreateItemDto],
     description:
-      'At least one new physical item. Each becomes a new Item at the pickup Location; barcodes must be unique.',
+      'At least one new physical item. Each becomes a new Item at the pickup Location. The booker does not send a barcode.',
   })
   @IsArray()
   @ArrayMinSize(1)
   @ValidateNested({ each: true })
   @Type(() => CreateItemDto)
-  @ArrayUnique((item: CreateItemDto) => item.barcode, {
-    message: 'Each item in items must have a different barcode',
-  })
   items!: CreateItemDto[];
 
   @ApiPropertyOptional({ type: 'object', additionalProperties: true })

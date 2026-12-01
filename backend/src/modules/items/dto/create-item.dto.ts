@@ -2,7 +2,6 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   IsEnum,
-  IsNotEmpty,
   IsNumber,
   IsObject,
   IsOptional,
@@ -17,19 +16,11 @@ import { DimensionsDto } from './dimensions.dto';
 
 /**
  * A new physical item supplied with a booking; every booking creates its own Items.
- * `id`, `itemCode`, `status`, and the current location/shipment are set by the system.
- * `weight` is required because the shipment cost depends on it.
+ * `id`, `itemCode`, `barcode`, `status`, and the current location/shipment are set
+ * by the system. The booker does not send a barcode. `weight` is required because
+ * the shipment cost depends on it.
  */
 export class CreateItemDto {
-  @ApiProperty({
-    description: 'Value printed on the label; unique across all items.',
-    example: '8934567890123',
-  })
-  @Trim()
-  @IsString()
-  @IsNotEmpty()
-  barcode!: string;
-
   @ApiPropertyOptional({ example: 'Carton of books' })
   @IsOptional()
   @Trim()

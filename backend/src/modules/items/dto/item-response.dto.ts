@@ -17,8 +17,13 @@ export class ItemResponse {
   @ApiProperty({ example: 'T-0001-1026' })
   itemCode!: string;
 
-  @ApiProperty({ example: '8930000000017' })
-  barcode!: string;
+  @ApiPropertyOptional({
+    type: String,
+    nullable: true,
+    example: 'B-0001-1026',
+    description: 'Absent until the first inbound assigns one.',
+  })
+  barcode?: string | null;
 
   @ApiPropertyOptional({ example: 'Carton of books' })
   description?: string;
@@ -51,7 +56,7 @@ export function toItemResponse(item: Item): ItemResponse {
   return {
     id: item.id,
     itemCode: item.itemCode,
-    barcode: item.barcode,
+    barcode: item.barcode ?? null,
     description: item.description,
     itemUnit: item.itemUnit,
     weight: item.weight,

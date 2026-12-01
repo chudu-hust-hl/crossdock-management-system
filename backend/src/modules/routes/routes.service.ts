@@ -825,11 +825,13 @@ function snapshotOf(item: Item, shipmentId: string): RouteItem {
     itemId: item.id,
     shipmentId,
     itemCode: item.itemCode,
-    barcode: item.barcode,
     itemUnit: item.itemUnit,
     weight: item.weight!,
     weightUnit: item.weightUnit!,
   };
+  if (item.barcode) {
+    snapshot.barcode = item.barcode;
+  }
   if (item.description) {
     snapshot.description = item.description;
   }

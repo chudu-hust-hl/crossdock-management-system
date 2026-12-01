@@ -4,7 +4,7 @@ import { TestBed } from '@angular/core/testing';
 import { provideRouter, Router } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import { environment } from '../../environments/environment';
-import { DockActionResult, DockRoute, DockTaskRow, RouteView } from '../api/api.models';
+import { DockActionResult, DockRoute, DockTask, DockTaskRow, PhotoActionResult, RouteView } from '../api/api.models';
 import { SESSION_STORAGE_KEY } from '../auth/session';
 import { DockCamera } from './dock-camera';
 import { DOCK_ROUTES } from './docks.routes';
@@ -13,10 +13,9 @@ const DOCK = '01DOCK0000000000000000000000';
 const ROUTE = '01ROUTE00000000000000000000';
 const TASK_1 = '01TASK100000000000000000000';
 const TASK_2 = '01TASK200000000000000000000';
+const ITEM_1 = '01ITEM10000000000000000000';
+const ITEM_2 = '01ITEM20000000000000000000';
 const API = environment.apiBaseUrl;
-
-/** Everything the pending rows hold that must never reach the page. */
-const HIDDEN = ['BC-1', 'BC-2', 'T-0001-1126', 'T-0002-1126'];
 
 function view(): RouteView {
   return {
@@ -54,28 +53,70 @@ function dockRow(stopStatus: DockRoute['stopStatus'] = 'PENDING'): DockRoute {
 
 function pendingRows(): DockTaskRow[] {
   return [
-    { id: TASK_1, itemCode: 'T-0001-1126', barcode: 'BC-1', type: 'SCAN_INBOUND' },
-    { id: TASK_2, itemCode: 'T-0002-1126', barcode: 'BC-2', type: 'SCAN_INBOUND' },
+    taskRow({ id: TASK_1, itemId: ITEM_1, itemCode: 'T-0001-1126', barcode: 'BC-1' }),
+    taskRow({
+      id: TASK_2,
+      itemId: ITEM_2,
+      itemCode: 'T-0002-1126',
+      barcode: 'BC-2',
+      shipmentCode: 'S-0003-1126',
+    }),
   ];
 }
 
-/** The answer to scanning BC-1: its task is done, the next one is on another route. */
-function scanResult(): DockActionResult {
-  const task = { itemId: '01ITEM10000000000000000000', locationId: DOCK };
+function taskRow(
+  overrides: Partial<DockTaskRow> & Pick<DockTaskRow, 'id' | 'itemId' | 'itemCode' | 'barcode'>,
+): DockTaskRow {
   return {
-    completedTasks: [
-      { ...task, id: TASK_1, taskNumber: '0001-1126', type: 'SCAN_INBOUND', status: 'COMPLETED', routeId: ROUTE },
-    ],
+    type: 'SCAN_INBOUND',
+    shipmentCode: 'S-0002-1126',
+    description: 'Tea',
+    itemUnit: 'BOX',
+    weight: 1,
+    weightUnit: 'KG',
+    scannedAt: null,
+    ...overrides,
+  };
+}
+
+function dockTask(overrides: Partial<DockTask> & Pick<DockTask, 'id' | 'type' | 'status'>): DockTask {
+  return {
+    taskNumber: '0001-1126',
+    itemId: ITEM_1,
+    routeId: ROUTE,
+    locationId: DOCK,
+    ...overrides,
+  };
+}
+
+/** The barcode match: the same task, still pending, now waiting for its photo. */
+function scanResult(taskId = TASK_1): DockActionResult {
+  return {
+    completedTasks: [],
     pendingTasks: [
-      {
-        ...task,
+      dockTask({
+        id: taskId,
+        type: 'SCAN_INBOUND',
+        status: 'PENDING',
+        metadata: { scannedAt: '2026-11-18T02:00:00.000Z' },
+      }),
+    ],
+  };
+}
+
+/** The committing photo. The next task belongs to another route, so this page drops it. */
+function photoResult(): PhotoActionResult {
+  return {
+    completedTasks: [dockTask({ id: TASK_1, type: 'SCAN_INBOUND', status: 'COMPLETED' })],
+    pendingTasks: [
+      dockTask({
         id: '01TASK300000000000000000000',
-        taskNumber: '0003-1126',
         type: 'SCAN_OUTBOUND',
         status: 'PENDING',
         routeId: '01NEXTROUTE0000000000000000',
-      },
+      }),
     ],
+    photo: dockTask({ id: '01PHOTO0000000000000000000', type: 'PHOTO', status: 'COMPLETED' }),
   };
 }
 
@@ -147,12 +188,25 @@ describe('DockWork', () => {
     http.verify();
   });
 
-  function flushWork(): void {
-    http.expectOne(`${API}/routes/${ROUTE}`).flush(view());
+  function flushWork(
+    direction: 'inbound' | 'outbound' = 'inbound',
+    routeView: RouteView = view(),
+  ): void {
+    http.expectOne(`${API}/routes/${ROUTE}`).flush(routeView);
     const list = http.expectOne((req) => req.url === `${API}/docks/${DOCK}/routes`);
-    expect(list.request.params.get('direction')).toBe('inbound');
+    expect(list.request.params.get('direction')).toBe(direction);
     expect(list.request.params.has('routeNumber')).toBe(false);
     list.flush({ items: [dockRow()], page: 1, limit: 100, total: 1 });
+  }
+
+  function flushTasks(pending: DockTaskRow[] = pendingRows(), completed: DockTaskRow[] = []): void {
+    const requests = http.match((req) => req.url === `${API}/dock-tasks`);
+    expect(requests).toHaveLength(2);
+    for (const req of requests) {
+      expect(req.request.params.get('locationId')).toBe(DOCK);
+      expect(req.request.params.get('routeId')).toBe(ROUTE);
+      req.flush(req.request.params.get('status') === 'COMPLETED' ? completed : pending);
+    }
   }
 
   /** Opens the inbound work page as a user with these roles, with two pending tasks. */
@@ -161,9 +215,7 @@ describe('DockWork', () => {
     const harness = await RouterTestingHarness.create();
     await harness.navigateByUrl(`/docks/${DOCK}/routes/${ROUTE}?direction=inbound`);
     flushWork();
-    const tasks = http.expectOne((req) => req.url === `${API}/dock-tasks`);
-    expect(tasks.request.params.toString()).toBe(`locationId=${DOCK}&routeId=${ROUTE}`);
-    tasks.flush(pendingRows());
+    flushTasks();
     await settle(harness);
     return harness;
   }
@@ -173,8 +225,10 @@ describe('DockWork', () => {
     harness.detectChanges();
   }
 
-  /** Decodes BC-1 and answers the scan with 201. */
+  /** Opens Scan for the first item, decodes BC-1, and answers 201. The scanner then closes. */
   async function scanBc1(harness: RouterTestingHarness): Promise<void> {
+    button(harness, 'Scan')?.click();
+    await settle(harness);
     camera.decode('BC-1');
     const scan = http.expectOne(`${API}/dock-tasks/scan`);
     expect(scan.request.method).toBe('POST');
@@ -183,11 +237,10 @@ describe('DockWork', () => {
     await settle(harness);
   }
 
-  function expectNothingHidden(harness: RouterTestingHarness, except: string[] = []): void {
-    const html = root(harness).innerHTML;
-    for (const value of HIDDEN.filter((hidden) => !except.includes(hidden))) {
-      expect(html).not.toContain(value);
-    }
+  function buttons(harness: RouterTestingHarness, label: string): HTMLButtonElement[] {
+    return [...root(harness).querySelectorAll('button')].filter(
+      (candidate) => candidate.textContent?.trim() === label,
+    );
   }
 
   it('returns to the dock when direction is missing', async () => {
@@ -205,7 +258,7 @@ describe('DockWork', () => {
     http.expectNone((req) => req.url === `${API}/dock-tasks`);
   });
 
-  it('shows only the count and type of the pending tasks and opens the camera', async () => {
+  it('shows the barcode, the shipment code, and Mark missing, and opens the camera', async () => {
     const harness = await openWork('DOCK_OPERATOR');
 
     const element = root(harness);
@@ -214,36 +267,172 @@ describe('DockWork', () => {
     expect(text).toContain('inbound');
     expect(text).toContain('Bac Bo Store, Hanoi');
     expect(text).toContain('PENDING');
-    const cells = [...element.querySelectorAll('tbody td')].map((cell) => cell.textContent?.trim());
-    expect(cells).toEqual(['SCAN_INBOUND', '2']);
-    expectNothingHidden(harness);
-    expect(element.querySelector('input[type="file"]')).toBeNull();
-    expect(text).not.toContain('Mark missing');
+    expect(text).toContain('BC-1');
+    expect(text).toContain('S-0002-1126');
+    expect(text).toContain('Tea');
+    expect(text).toContain('1 KG');
+    expect(text).toContain('2 to scan');
+    expect(text).toContain('0 photo due');
+    expect(text).toContain('Mark missing');
+    expect(text).toContain('Reprint');
+    expect(text).not.toContain('Print waiting');
+    expect(text).not.toContain('Assign and print');
+    expect(text).not.toContain('Not arrived');
+    expect(text).not.toContain('Waiting');
     expect(text).not.toContain('You cannot work this dock.');
-
-    const video = element.querySelector('video');
-    expect(camera.scanBarcodes).toHaveBeenCalledTimes(1);
-    expect(camera.scanBarcodes.mock.calls[0][0]).toBe(video);
-    expect(video?.hidden).toBe(false);
+    expect(element.querySelector('table')).toBeNull();
+    expect(element.querySelectorAll('.card')).toHaveLength(2);
+    expect(buttons(harness, 'Scan')).toHaveLength(2);
+    expect(button(harness, 'Bulk scan in')).toBeDefined();
+    expect(element.querySelector('input[type="file"]')).toBeNull();
+    expect(element.querySelector('video')).toBeNull();
+    expect(camera.scanBarcodes).not.toHaveBeenCalled();
 
     const links = [...element.querySelectorAll('a')].map((link) => link.getAttribute('href'));
     expect(links).toContain(`/docks/${DOCK}`);
     expect(links).toContain(`/routes/${ROUTE}`);
   });
 
+  it('lists items that have not reached this dock on an outbound page', async () => {
+    signIn('DOCK_OPERATOR');
+    const harness = await RouterTestingHarness.create();
+    await harness.navigateByUrl(`/docks/${DOCK}/routes/${ROUTE}?direction=outbound`);
+    const routeView = view();
+    routeView.route.items = [
+      {
+        itemId: ITEM_1,
+        shipmentId: 'S1',
+        itemCode: 'T-0001-1126',
+        barcode: 'BC-1',
+      },
+      {
+        itemId: '01ITEM30000000000000000000',
+        shipmentId: 'S9',
+        itemCode: 'T-0009-1126',
+        barcode: 'BC-9',
+        description: 'Rice',
+        itemUnit: 'BAG',
+        weight: 5,
+        weightUnit: 'KG',
+      },
+    ];
+    routeView.shipments = [
+      { id: 'S9', code: 'S-0009-1126' } as RouteView['shipments'][number],
+    ];
+    flushWork('outbound', routeView);
+    flushTasks(
+      [
+        taskRow({
+          id: TASK_1,
+          itemId: ITEM_1,
+          itemCode: 'T-0001-1126',
+          barcode: 'BC-1',
+          type: 'SCAN_OUTBOUND',
+        }),
+      ],
+      [
+        taskRow({
+          id: '01EXCEPTION000000000000000',
+          itemId: ITEM_2,
+          itemCode: 'T-0002-1126',
+          barcode: 'BC-2',
+          type: 'EXCEPTION',
+        }),
+      ],
+    );
+    await settle(harness);
+
+    expect(root(harness).querySelector('table')).toBeNull();
+    expect(root(harness).querySelector('.card')).not.toBeNull();
+    expect(button(harness, 'Scan')).toBeDefined();
+    expect(root(harness).textContent).toContain('Not arrived');
+    expect(root(harness).textContent).not.toContain('Assign and print');
+    expect(root(harness).textContent).toContain('BC-9');
+    expect(root(harness).textContent).toContain('S-0009-1126');
+    expect(root(harness).textContent).toContain('Rice');
+    expect(root(harness).textContent).not.toContain('BC-2');
+  });
+
+  it('assigns a barcode, prints the label, and does not reload the stop', async () => {
+    signIn('DOCK_OPERATOR');
+    const harness = await RouterTestingHarness.create();
+    await harness.navigateByUrl(`/docks/${DOCK}/routes/${ROUTE}?direction=inbound`);
+    flushWork();
+    flushTasks([
+      taskRow({
+        id: TASK_1,
+        itemId: ITEM_1,
+        itemCode: 'T-0001-1126',
+        barcode: null,
+      }),
+    ]);
+    await settle(harness);
+
+    expect(root(harness).textContent).toContain('1 to label');
+    expect(root(harness).textContent).toContain('–');
+    expect(button(harness, 'Assign and print')).toBeDefined();
+    expect(button(harness, 'Scan')).toBeUndefined();
+    expect(button(harness, 'Reprint')).toBeUndefined();
+    expect(camera.scanBarcodes).not.toHaveBeenCalled();
+
+    const labels: Blob[] = [];
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => {
+      labels.push(blob as Blob);
+      return 'blob:label';
+    });
+    vi.spyOn(window, 'open').mockImplementation(() => {
+      return {
+        addEventListener: (): void => undefined,
+        print: (): void => undefined,
+      } as unknown as Window;
+    });
+
+    button(harness, 'Assign and print')?.click();
+    const posted = http.expectOne(`${API}/dock-tasks/barcode`);
+    expect(posted.request.body).toEqual({
+      routeId: ROUTE,
+      locationId: DOCK,
+      itemId: ITEM_1,
+    });
+    posted.flush({ barcode: 'B-0001-1126' });
+    await settle(harness);
+
+    expect(button(harness, 'Scan')).toBeDefined();
+    expect(button(harness, 'Assign and print')).toBeUndefined();
+    expect(root(harness).textContent).toContain('B-0001-1126');
+    const label = await labels[0].text();
+    expect(label).toContain('T-0001-1126');
+    expect(label).toContain('B-0001-1126');
+    expect(label).toContain('S-0002-1126');
+    expect(label).toContain('R-0001-1126');
+    expect(label).toContain('<svg');
+    vi.mocked(window.open).mockRestore();
+    vi.mocked(URL.createObjectURL).mockRestore();
+    vi.advanceTimersByTime(5000);
+    http.expectNone((req) => req.url === `${API}/docks/${DOCK}/routes`);
+  });
+
   it('keeps the camera open for a code that is not on this route', async () => {
     const harness = await openWork('DOCK_OPERATOR');
+    button(harness, 'Scan')?.click();
+    await settle(harness);
+    camera.stop.mockClear();
 
     camera.decode('NOT-HERE');
     harness.detectChanges();
-
     expect(root(harness).textContent).toContain('Not on this route');
     expect(camera.stop).not.toHaveBeenCalled();
     http.expectNone(`${API}/dock-tasks/scan`);
+
+    camera.decode('BC-2');
+    harness.detectChanges();
+    http.expectNone(`${API}/dock-tasks/scan`);
   });
 
-  it('scans a matching code, replaces the rows, and reloads the stop until it changes', async () => {
+  it('sets the row to Photo and does not reload the stop when the barcode matches', async () => {
     const harness = await openWork('DOCK_OPERATOR');
+    button(harness, 'Scan')?.click();
+    await settle(harness);
 
     camera.decode('BC-1');
     expect(camera.stop).toHaveBeenCalled();
@@ -254,33 +443,28 @@ describe('DockWork', () => {
     scan.flush(scanResult(), { status: 201, statusText: 'Created' });
     await settle(harness);
 
-    const element = root(harness);
-    const cells = [...element.querySelectorAll('tbody td')].map((cell) => cell.textContent?.trim());
-    expect(cells).toEqual(['SCAN_INBOUND', '1']);
-    expect(element.textContent).toContain('Scanned T-0001-1126.');
-    expectNothingHidden(harness, ['T-0001-1126']);
-    expect(button(harness, 'Take photo')).toBeDefined();
-    expect(button(harness, 'Skip')).toBeDefined();
-
-    // The rollup has not run yet, then it has: the reloads stop at the change.
-    vi.advanceTimersByTime(500);
-    http
-      .expectOne((req) => req.url === `${API}/docks/${DOCK}/routes`)
-      .flush({ items: [dockRow('PENDING')], page: 1, limit: 100, total: 1 });
-    vi.advanceTimersByTime(500);
-    const reload = http.expectOne((req) => req.url === `${API}/docks/${DOCK}/routes`);
-    expect(reload.request.params.get('direction')).toBe('inbound');
-    reload.flush({ items: [dockRow('PROCESSING')], page: 1, limit: 100, total: 1 });
-    harness.detectChanges();
-    expect(element.querySelector('h1 .status')?.textContent).toBe('PROCESSING');
+    expect(button(harness, 'Photo')).toBeDefined();
+    expect(button(harness, 'Scan')).toBeDefined();
+    expect(root(harness).textContent).toContain('BC-1');
+    expect(button(harness, 'Shutter')).toBeUndefined();
+    expect(button(harness, 'Skip')).toBeUndefined();
+    expect(camera.showPhotoCamera).not.toHaveBeenCalled();
+    expect(root(harness).querySelector('video')).toBeNull();
 
     vi.advanceTimersByTime(5000);
     http.expectNone((req) => req.url === `${API}/docks/${DOCK}/routes`);
   });
 
-  it('reloads the stop at most six times', async () => {
+  it('reloads the stop at most six times after the photo', async () => {
     const harness = await openWork('SYS_ADMIN');
     await scanBc1(harness);
+    button(harness, 'Photo')?.click();
+    await settle(harness);
+    button(harness, 'Shutter')?.click();
+    await settle(harness);
+    button(harness, 'Save')?.click();
+    http.expectOne(`${API}/dock-tasks/photo`).flush(photoResult());
+    await settle(harness);
 
     for (let reload = 0; reload < 6; reload++) {
       vi.advanceTimersByTime(500);
@@ -294,6 +478,8 @@ describe('DockWork', () => {
 
   it('leaves the rows as they were and shows the error when the scan fails', async () => {
     const harness = await openWork('DOCK_OPERATOR');
+    button(harness, 'Scan')?.click();
+    await settle(harness);
 
     camera.decode('BC-1');
     http
@@ -308,9 +494,8 @@ describe('DockWork', () => {
     expect(element.textContent).toContain(
       '503: RABBITMQ_URL is not set; dock events cannot be published.',
     );
-    const cells = [...element.querySelectorAll('tbody td')].map((cell) => cell.textContent?.trim());
-    expect(cells).toEqual(['SCAN_INBOUND', '2']);
-    expectNothingHidden(harness);
+    expect(buttons(harness, 'Scan')).toHaveLength(2);
+    expect(element.textContent).toContain('BC-1');
 
     // The camera stays closed until Scan again, so the same code is not resent.
     expect(camera.scanBarcodes).toHaveBeenCalledTimes(1);
@@ -321,6 +506,8 @@ describe('DockWork', () => {
 
   it("checks and sends a typed code through the same function after Can't scan", async () => {
     const harness = await openWork('DOCK_OPERATOR');
+    button(harness, 'Bulk scan in')?.click();
+    await settle(harness);
 
     button(harness, "Can't scan")?.click();
     harness.detectChanges();
@@ -345,32 +532,22 @@ describe('DockWork', () => {
     expect((element.querySelector('button[type="submit"]') as HTMLButtonElement).disabled).toBe(
       true,
     );
-    scan.flush({ ...scanResult(), completedTasks: [{ ...scanResult().completedTasks[0], id: TASK_2 }] });
+    scan.flush(scanResult(TASK_2), { status: 201, statusText: 'Created' });
     await settle(harness);
-    expect(element.textContent).toContain('Scanned T-0002-1126.');
-    expectNothingHidden(harness, ['BC-2', 'T-0002-1126']);
-  });
-
-  it('returns to the barcode camera on Skip without creating anything', async () => {
-    const harness = await openWork('DOCK_OPERATOR');
-    await scanBc1(harness);
-
-    button(harness, 'Skip')?.click();
-    await settle(harness);
-
-    expect(camera.scanBarcodes).toHaveBeenCalledTimes(2);
-    expect(camera.showPhotoCamera).not.toHaveBeenCalled();
-    http.expectNone(`${API}/dock-tasks/photo`);
-    expect(root(harness).textContent).not.toContain('Scanned');
+    expect(button(harness, 'Photo')).toBeDefined();
+    expect(button(harness, 'Scan')).toBeDefined();
+    expect(button(harness, 'Shutter')).toBeUndefined();
+    expect(element.textContent).toContain('BC-2');
+    expect(button(harness, 'Skip')).toBeUndefined();
   });
 
   it('takes a photo, keeps the preview when saving fails, and saves it as a JPEG Blob', async () => {
     const harness = await openWork('DOCK_OPERATOR');
     await scanBc1(harness);
+    button(harness, 'Photo')?.click();
+    await settle(harness);
     const element = root(harness);
 
-    button(harness, 'Take photo')?.click();
-    harness.detectChanges();
     expect(camera.showPhotoCamera).toHaveBeenCalledWith(element.querySelector('video'));
     expect(element.querySelector('video')?.hidden).toBe(false);
 
@@ -402,26 +579,78 @@ describe('DockWork', () => {
     const photo = form.get('photo') as File;
     expect(photo).toBeInstanceOf(Blob);
     expect(photo.type).toBe('image/jpeg');
-    saved.flush({ id: '01PHOTO0000000000000000000', type: 'PHOTO', status: 'COMPLETED' });
+    saved.flush(photoResult());
     await settle(harness);
 
     expect(element.querySelector('img')).toBeNull();
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:preview');
-    expect(camera.scanBarcodes).toHaveBeenCalledTimes(2);
-    expectNothingHidden(harness);
+    expect(element.textContent).toContain('Scanned');
+    expect(element.textContent).not.toContain('01NEXTROUTE0000000000000000');
+    expect(buttons(harness, 'Scan')).toHaveLength(1);
+    expect(camera.scanBarcodes).toHaveBeenCalledTimes(1);
+
+    vi.advanceTimersByTime(500);
+    const reload = http.expectOne((req) => req.url === `${API}/docks/${DOCK}/routes`);
+    expect(reload.request.params.get('direction')).toBe('inbound');
+    reload.flush({ items: [dockRow('PROCESSING')], page: 1, limit: 100, total: 1 });
+    harness.detectChanges();
+    expect(element.querySelector('h1 .status')?.textContent).toBe('PROCESSING');
+    vi.advanceTimersByTime(5000);
+    http.expectNone((req) => req.url === `${API}/docks/${DOCK}/routes`);
   });
 
-  it('shows the list but not the camera to a dock manager', async () => {
+  it('shows the tables and Mark missing, but not the camera, to a dock manager', async () => {
     const harness = await openWork('DOCK_MANAGER');
 
     const element = root(harness);
-    const cells = [...element.querySelectorAll('tbody td')].map((cell) => cell.textContent?.trim());
-    expect(cells).toEqual(['SCAN_INBOUND', '2']);
+    expect(element.textContent).toContain('BC-1');
+    expect(element.textContent).toContain('S-0002-1126');
+    expect(button(harness, 'Mark missing')).toBeDefined();
+    expect(button(harness, 'Reprint')).toBeDefined();
+    expect(button(harness, 'Assign and print')).toBeUndefined();
+    expect(element.querySelector('table')).toBeNull();
+    expect(element.querySelector('.card')).not.toBeNull();
+    expect(button(harness, 'Bulk scan in')).toBeUndefined();
     expect(element.querySelector('video')).toBeNull();
     expect(button(harness, "Can't scan")).toBeUndefined();
     expect(camera.scanBarcodes).not.toHaveBeenCalled();
-    expect(element.textContent).toContain('Scanning is done by a SYS_ADMIN or a DOCK_OPERATOR.');
-    expectNothingHidden(harness);
+  });
+
+  it('requires a note, then marks the row missing and reloads the stop', async () => {
+    const harness = await openWork('DOCK_OPERATOR');
+    button(harness, 'Mark missing')?.click();
+    harness.detectChanges();
+    const form = root(harness).querySelector('form.inline') as HTMLFormElement;
+    const note = form.querySelector('input') as HTMLInputElement;
+    note.value = '   ';
+    form.dispatchEvent(new Event('submit'));
+    harness.detectChanges();
+    http.expectNone(`${API}/dock-tasks/missing`);
+
+    note.value = 'Not on the truck';
+    form.dispatchEvent(new Event('submit'));
+    const posted = http.expectOne(`${API}/dock-tasks/missing`);
+    expect(posted.request.body).toEqual({
+      routeId: ROUTE,
+      locationId: DOCK,
+      itemId: ITEM_1,
+      note: 'Not on the truck',
+    });
+    posted.flush({
+      completedTasks: [
+        dockTask({ id: TASK_1, type: 'SCAN_INBOUND', status: 'COMPLETED' }),
+        dockTask({ id: '01EXCEPTION000000000000000', type: 'EXCEPTION', status: 'COMPLETED' }),
+      ],
+      pendingTasks: [],
+    });
+    await settle(harness);
+
+    expect(root(harness).textContent).toContain('Missing');
+    expect(buttons(harness, 'Scan')).toHaveLength(1);
+    vi.advanceTimersByTime(500);
+    http
+      .expectOne((req) => req.url === `${API}/docks/${DOCK}/routes`)
+      .flush({ items: [dockRow('PROCESSING')], page: 1, limit: 100, total: 1 });
   });
 
   it('stops the camera when the page is left', async () => {

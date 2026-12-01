@@ -101,7 +101,7 @@ describe('Routes API (integration)', () => {
   ): Promise<Item> {
     return itemModel.create({
       itemCode,
-      barcode: `BC-${itemCode}`,
+      barcode: itemCode.replace(/^T-/, 'B-'),
       ...(description && { description }),
       itemUnit: ItemUnit.BOX,
       weight: 2.5,
@@ -531,7 +531,7 @@ describe('Routes API (integration)', () => {
         itemId: item.id,
         shipmentId: child.id,
         itemCode: 'T-0001-1126',
-        barcode: 'BC-T-0001-1126',
+        barcode: 'B-0001-1126',
         description: 'A box of tea',
         itemUnit: 'BOX',
         weight: 2.5,

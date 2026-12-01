@@ -17,3 +17,6 @@ export const ROUTE_NUMBER_PATTERN = new RegExp(`^R-${COUNTER}-${MONTH_YEAR}$`);
 
 /** Dock task number, e.g. `1024-1026`. */
 export const TASK_NUMBER_PATTERN = new RegExp(`^${COUNTER}-${MONTH_YEAR}$`);
+
+/** Item barcode, e.g. `B-0001-1026`. Assigned at the first inbound, not at booking. */
+export const BARCODE_PATTERN = new RegExp(`^B-${COUNTER}-${MONTH_YEAR}$`);

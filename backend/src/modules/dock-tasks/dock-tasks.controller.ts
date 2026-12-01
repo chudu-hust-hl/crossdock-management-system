@@ -2,6 +2,8 @@ import {
   Body,
   Controller,
   Get,
+  HttpCode,
+  HttpStatus,
   Post,
   Query,
   UploadedFile,
@@ -32,12 +34,15 @@ import { Roles } from '../auth/roles.decorator';
 import { UserRole } from '../users/enums/user-role.enum';
 import type { AuthenticatedUser } from '../users/users.service';
 import { DockTasksService } from './dock-tasks.service';
+import { AssignBarcodeDto } from './dto/assign-barcode.dto';
 import {
+  BarcodeResponse,
   DockActionResponse,
-  DockTaskResponse,
   DockTaskRowResponse,
+  PhotoActionResponse,
   toDockActionResponse,
-  toDockTaskResponse,
+  toDockTaskRowResponse,
+  toPhotoActionResponse,
 } from './dto/dock-task-response.dto';
 import { ListDockTasksQueryDto } from './dto/list-dock-tasks-query.dto';
 import { MarkMissingDto } from './dto/mark-missing.dto';
@@ -107,16 +112,51 @@ export class DockTasksController {
     );
   }
 
+  @Post('barcode')
+  @HttpCode(HttpStatus.OK)
+  @Roles(UserRole.SYS_ADMIN, UserRole.DOCK_OPERATOR)
+  @ApiOperation({
+    summary: 'Assign a barcode at the first inbound',
+    description:
+      'The item must have a PENDING SCAN_INBOUND at this route and location. ' +
+      'If it has no barcode, one `B-<nnnn>-<MMYY>` is saved on the Item and copied ' +
+      'onto every non-deleted route snapshot row for that item. If it already has ' +
+      'one, that value is returned and nothing is written. The call does not scan, ' +
+      'does not create a task, and does not publish.',
+  })
+  @ApiOkResponse({ type: BarcodeResponse })
+  @ApiBadRequestResponse({
+    type: ErrorResponseDto,
+    description: 'An id is not a ULID, or the body has another field.',
+  })
+  @ApiUnauthorizedResponse(UNAUTHORIZED)
+  @ApiForbiddenResponse({
+    type: ErrorResponseDto,
+    description: 'The caller is neither a SYS_ADMIN nor a DOCK_OPERATOR.',
+  })
+  @ApiNotFoundResponse({
+    type: ErrorResponseDto,
+    description:
+      'No PENDING SCAN_INBOUND for this item at this Location on this route. Nothing was written.',
+  })
+  @ApiConflictResponse({
+    type: ErrorResponseDto,
+    description:
+      'The generated barcode is already registered. The item stays without one.',
+  })
+  async assignBarcode(@Body() dto: AssignBarcodeDto): Promise<BarcodeResponse> {
+    return { barcode: await this.dockTasksService.assignBarcode(dto) };
+  }
+
   @Post('scan')
   @Roles(UserRole.SYS_ADMIN, UserRole.DOCK_OPERATOR)
   @ApiOperation({
-    summary: 'Scan an item in or out at a dock',
+    summary: 'Match a barcode at a dock',
     description:
-      'JSON only; a photo is a separate PHOTO task (`POST /dock-tasks/photo`). The barcode ' +
-      'must match one PENDING SCAN_INBOUND or SCAN_OUTBOUND task of this route at this ' +
-      'Location. Scan-in sets the item AT_DOCK here and creates the scan-out task of the ' +
-      'next leg; scan-out sets it IN_TRANSIT on the outbound leg and, toward a dock, ' +
-      'creates the scan-in task there. Publishes `dock.scan.completed`.',
+      'JSON only. The barcode must match one PENDING SCAN_INBOUND or SCAN_OUTBOUND task of ' +
+      'this route at this Location. Sets `metadata.scannedAt` and leaves the task PENDING. ' +
+      'It does not change the item, create a task, or publish. A second match returns the ' +
+      'same task. The photo (`POST /dock-tasks/photo`) commits the scan.',
   })
   @ApiCreatedResponse({ type: DockActionResponse, description: ACTION_RESULT })
   @ApiBadRequestResponse({
@@ -139,12 +179,8 @@ export class DockTasksController {
     type: ErrorResponseDto,
     description: 'The item was marked missing.',
   })
-  @ApiServiceUnavailableResponse(NOT_PUBLISHED)
-  async scan(
-    @Body() dto: ScanDto,
-    @CurrentUser() user: AuthenticatedUser,
-  ): Promise<DockActionResponse> {
-    return toDockActionResponse(await this.dockTasksService.scan(dto, user));
+  async scan(@Body() dto: ScanDto): Promise<DockActionResponse> {
+    return toDockActionResponse(await this.dockTasksService.scan(dto));
   }
 
   @Post('photo')
@@ -155,16 +191,18 @@ export class DockTasksController {
   @ApiConsumes('multipart/form-data')
   @ApiBody({ type: PhotoFormDto })
   @ApiOperation({
-    summary: 'Add a photo of an item to a completed scan',
+    summary: 'Photograph an item and commit its scan',
     description:
-      'Creates one COMPLETED PHOTO task with the item and legs of the scan task. The file ' +
-      'is saved under POD_DIR as `<photo task id>.jpg|png`; `metadata.podPath` is its path ' +
-      'and `metadata.scanTaskId` the scan. It changes no item, route or shipment status and ' +
-      'publishes nothing. Each call adds another PHOTO task.',
+      'The first photo of a PENDING scan that already has `metadata.scannedAt` commits it: ' +
+      'a COMPLETED PHOTO task is stored, the scan is completed, the item is updated, the ' +
+      'next PENDING task is created, and `dock.scan.completed` is published. A photo of a ' +
+      'scan that is already COMPLETED only adds another PHOTO task and publishes nothing.',
   })
   @ApiCreatedResponse({
-    type: DockTaskResponse,
-    description: 'The new PHOTO task.',
+    type: PhotoActionResponse,
+    description:
+      'The committing photo returns the completed scan, the next tasks, and the PHOTO task. ' +
+      'A later photo returns the PHOTO task and two empty arrays.',
   })
   @ApiBadRequestResponse({
     type: ErrorResponseDto,
@@ -179,24 +217,25 @@ export class DockTasksController {
   @ApiNotFoundResponse({
     type: ErrorResponseDto,
     description:
-      'No COMPLETED SCAN_INBOUND or SCAN_OUTBOUND task with this id at this Location on this route.',
+      'No PENDING scan with `metadata.scannedAt`, and no COMPLETED scan, with this id at this Location on this route.',
   })
   @ApiPayloadTooLargeResponse({
     type: ErrorResponseDto,
     description: 'The photo is larger than 10 MB.',
   })
+  @ApiServiceUnavailableResponse(NOT_PUBLISHED)
   async addPhoto(
     @Body() dto: PhotoDto,
     @UploadedFile() photo: UploadedPhoto | undefined,
     @CurrentUser() user: AuthenticatedUser,
-  ): Promise<DockTaskResponse> {
-    return toDockTaskResponse(
+  ): Promise<PhotoActionResponse> {
+    return toPhotoActionResponse(
       await this.dockTasksService.addPhoto(dto, photo, user),
     );
   }
 
   @Post('missing')
-  @Roles(UserRole.SYS_ADMIN, UserRole.DOCK_MANAGER)
+  @Roles(UserRole.SYS_ADMIN, UserRole.DOCK_MANAGER, UserRole.DOCK_OPERATOR)
   @ApiOperation({
     summary: 'Mark one expected item missing at a stop of a route',
     description:
@@ -212,7 +251,8 @@ export class DockTasksController {
   @ApiUnauthorizedResponse(UNAUTHORIZED)
   @ApiForbiddenResponse({
     type: ErrorResponseDto,
-    description: 'The caller is neither a SYS_ADMIN nor a DOCK_MANAGER.',
+    description:
+      'The caller is not a SYS_ADMIN, a DOCK_MANAGER, or a DOCK_OPERATOR.',
   })
   @ApiNotFoundResponse({
     type: ErrorResponseDto,
@@ -277,8 +317,9 @@ export class DockTasksController {
   @ApiOperation({
     summary: 'List the dock tasks of one route at one Location',
     description:
-      'Non-deleted tasks with the given status (default PENDING), oldest first, each with ' +
-      'the `itemCode` and `barcode` from the route snapshot.',
+      'Non-deleted tasks with the given status (default PENDING), oldest first. Each row ' +
+      'adds the route snapshot (`itemCode`, `barcode`, `description`, `itemUnit`, `weight`, ' +
+      '`weightUnit`), the shipment code, and `scannedAt` (or null).',
   })
   @ApiOkResponse({ type: [DockTaskRowResponse] })
   @ApiBadRequestResponse({
@@ -300,10 +341,6 @@ export class DockTasksController {
     @Query() query: ListDockTasksQueryDto,
   ): Promise<DockTaskRowResponse[]> {
     const rows = await this.dockTasksService.findTasks(query);
-    return rows.map((row) => ({
-      ...toDockTaskResponse(row.task),
-      itemCode: row.itemCode,
-      barcode: row.barcode,
-    }));
+    return rows.map((row) => toDockTaskRowResponse(row));
   }
 }
