@@ -61,9 +61,6 @@ class BookingEndpointResponse {
 }
 
 class BookingItemResponse {
-  @ApiProperty({ example: '8930000000017' })
-  barcode!: string;
-
   @ApiPropertyOptional({ example: 'Rice' })
   description?: string;
 
@@ -106,6 +103,18 @@ export class BookingBatchRowResponse {
   })
   error?: string;
 
+  @ApiPropertyOptional({
+    enum: ['PENDING', 'PLANNED', 'FAILED'],
+    description:
+      'PENDING when the row is BOOKED and not yet planned. PLANNED when planning finishes, including a routing miss. FAILED when the planning message is dead-lettered. Absent when the row never booked.',
+  })
+  planStatus?: 'PENDING' | 'PLANNED' | 'FAILED';
+
+  @ApiPropertyOptional({
+    description: 'The planning error when planStatus is FAILED.',
+  })
+  planError?: string;
+
   @ApiProperty({
     type: StoredBookingResponse,
     description: 'The one-item booking body, without customerName.',
@@ -126,7 +135,7 @@ export class BookingBatchResponse {
   @ApiProperty({
     enum: ['PENDING', 'FINISHED'],
     description:
-      'PENDING while any row is PENDING. FINISHED when every row is BOOKED or FAILED.',
+      'PENDING while a row is still PENDING, or BOOKED with planStatus PENDING. FINISHED when every row is FAILED, or BOOKED with planStatus PLANNED or FAILED.',
   })
   status!: 'PENDING' | 'FINISHED';
 
@@ -154,11 +163,12 @@ function toRow(row: BookingBatchRow): BookingBatchRowResponse {
     shipmentId: row.shipmentId,
     shipmentCode: row.shipmentCode,
     error: row.error,
+    planStatus: row.planStatus,
+    planError: row.planError,
     booking: {
       pickup: booking.pickup,
       dropoff: booking.dropoff,
       items: booking.items.map((item) => ({
-        barcode: item.barcode,
         description: item.description,
         itemUnit: item.itemUnit,
         weight: item.weight,

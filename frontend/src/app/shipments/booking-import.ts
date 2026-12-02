@@ -49,10 +49,11 @@ export class BookingImport {
   );
 }
 
-/** `4 PENDING`, `4 S-0001-1126`, or `4` plus the error. */
+/** `4 PENDING`, `4 S-0001-1126 PENDING`, `4 S-0001-1126 PLANNED`, or `4` plus the error. */
 export function bookingRowLine(row: BookingBatchRow): string {
   if (row.status === 'BOOKED') {
-    return `${row.rowNumber} ${row.shipmentCode ?? ''}`;
+    const plan = row.planStatus ?? 'PENDING';
+    return `${row.rowNumber} ${row.shipmentCode ?? ''} ${plan}`;
   }
   if (row.status === 'FAILED') {
     return `${row.rowNumber} ${row.error ?? ''}`;

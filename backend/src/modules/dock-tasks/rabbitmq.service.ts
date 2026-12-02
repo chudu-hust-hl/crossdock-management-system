@@ -20,6 +20,10 @@ import {
   BOOKING_QUEUE,
   BOOKING_ROUTING_KEY,
   DEAD_LETTER_EXCHANGE,
+  PLANNING_DEAD_LETTER_QUEUE,
+  PLANNING_FAILED_ROUTING_KEY,
+  PLANNING_QUEUE,
+  SHIPMENT_BOOKED_ROUTING_KEY,
   EVENTS_EXCHANGE,
   ROLLUP_DEAD_LETTER_QUEUE,
   ROLLUP_FAILED_ROUTING_KEY,
@@ -43,6 +47,8 @@ export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
   private consumeChannel: Channel | null = null;
   /** Consumes `crossdock.booking` with its own prefetch of 1. */
   private bookingChannel: Channel | null = null;
+  /** Consumes `crossdock.planning` with its own prefetch of 1. */
+  private planningChannel: Channel | null = null;
 
   constructor(configService: ConfigService<AppConfig, true>) {
     this.url = configService.get('rabbitmqUrl', { infer: true });
@@ -67,9 +73,11 @@ export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
       this.publishChannel = await this.connection.createConfirmChannel();
       this.consumeChannel = await this.connection.createChannel();
       this.bookingChannel = await this.connection.createChannel();
+      this.planningChannel = await this.connection.createChannel();
       await this.declareTopology(this.publishChannel);
       await this.consumeChannel.prefetch(1);
       await this.bookingChannel.prefetch(1);
+      await this.planningChannel.prefetch(1);
       this.logger.log('Connected to RabbitMQ (RABBITMQ_URL).');
     } catch (error) {
       this.logger.error(
@@ -155,6 +163,26 @@ export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
     this.bookingChannel?.ack(message);
   }
 
+  /** Starts the consumer of `crossdock.planning`. Returns false when not connected. */
+  async consumePlanning(
+    onMessage: (message: ConsumeMessage) => Promise<void>,
+  ): Promise<boolean> {
+    if (!this.planningChannel) {
+      return false;
+    }
+    await this.planningChannel.consume(PLANNING_QUEUE, (message) => {
+      if (message) {
+        void onMessage(message);
+      }
+    });
+    return true;
+  }
+
+  /** Acknowledges a message taken from `crossdock.planning`. */
+  ackPlanning(message: ConsumeMessage): void {
+    this.planningChannel?.ack(message);
+  }
+
   /** The exchanges, queues and bindings of docs/scanning-flows.md §8, all durable. */
   private async declareTopology(channel: Channel): Promise<void> {
     await channel.assertExchange(EVENTS_EXCHANGE, 'topic', { durable: true });
@@ -191,6 +219,22 @@ export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
       DEAD_LETTER_EXCHANGE,
       BOOKING_FAILED_ROUTING_KEY,
     );
+    await channel.assertQueue(PLANNING_QUEUE, {
+      durable: true,
+      deadLetterExchange: DEAD_LETTER_EXCHANGE,
+      deadLetterRoutingKey: PLANNING_FAILED_ROUTING_KEY,
+    });
+    await channel.bindQueue(
+      PLANNING_QUEUE,
+      EVENTS_EXCHANGE,
+      SHIPMENT_BOOKED_ROUTING_KEY,
+    );
+    await channel.assertQueue(PLANNING_DEAD_LETTER_QUEUE, { durable: true });
+    await channel.bindQueue(
+      PLANNING_DEAD_LETTER_QUEUE,
+      DEAD_LETTER_EXCHANGE,
+      PLANNING_FAILED_ROUTING_KEY,
+    );
   }
 
   private async close(): Promise<void> {
@@ -206,5 +250,6 @@ export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
     this.publishChannel = null;
     this.consumeChannel = null;
     this.bookingChannel = null;
+    this.planningChannel = null;
   }
 }

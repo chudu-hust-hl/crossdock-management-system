@@ -154,7 +154,7 @@ Who may call an endpoint:
 | `GET /locations`, `GET /locations/:id`, `GET /shipments`, `GET /shipments/:id`, `GET /shipments/:id/view` | Anyone, no token, until the frontend has a login screen |
 | `POST /locations` | `SYS_ADMIN` |
 | `POST /shipments/book` and the three booking `PUT`s | `SYS_ADMIN` or `ADMIN` |
-| `GET /shipments/book/template`, `POST /shipments/book/import`, `GET /shipments/book/imports/:id` | `SYS_ADMIN` or `ADMIN`. One Excel file books many one-item shipments for the customer named in that file ([`business-workflows.md` §4.5](./business-workflows.md#45-bulk-booking-from-excel)). |
+| `GET /shipments/book/template`, `POST /shipments/book/import`, `GET /shipments/book/imports/:id` | `SYS_ADMIN` or `ADMIN`. One Excel file books many one-item shipments for the customer named in that file. The file has no barcode. Each booked row is planned on `shipment.booked` ([`business-workflows.md` §4.5](./business-workflows.md#45-bulk-booking-from-excel)). |
 | `POST /users`, `GET /users`, `GET /users/:id`, `PUT /users/:id` | `SYS_ADMIN` |
 | `POST /dock-tasks/pickup`, `POST /dock-tasks/delivery` | `SYS_ADMIN` or `DOCK_MANAGER` |
 | `POST /dock-tasks/missing` | `SYS_ADMIN`, `DOCK_MANAGER`, or `DOCK_OPERATOR` |

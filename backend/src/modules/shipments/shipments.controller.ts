@@ -169,12 +169,13 @@ export class ShipmentsController {
     summary: 'Book many one-item shipments from one Excel file',
     description:
       'Multipart field `file`. The customer is cell B1 and is used for every row. ' +
-      'The whole file is checked first. A wrong sheet, a wrong header, an empty B1, ' +
-      'a missing or bad cell, a repeated barcode, or more than 200 data rows is 400 ' +
-      'and names the cell or the row. Nothing is stored and nothing is published. ' +
-      'When the file is valid, a broker that is down is 503 and stores nothing. ' +
-      'Otherwise one booking_batches document is stored and one message per row is ' +
-      'published. Each row is booked later by ShipmentsService.create().',
+      'The whole file is checked first. A wrong sheet, a wrong header (including a ' +
+      '`barcode` column), an empty B1, a missing or bad cell, or more than 200 data ' +
+      'rows is 400 and names the cell or the row. Nothing is stored and nothing is ' +
+      'published. When the file is valid, a broker that is down is 503 and stores ' +
+      'nothing. Otherwise one booking_batches document is stored and one message per ' +
+      'row is published. Each row is booked by bookRoot only. Planning follows ' +
+      'shipment.booked.',
   })
   @ApiConsumes('multipart/form-data')
   @ApiBody({ type: BookingImportFormDto })
@@ -218,8 +219,9 @@ export class ShipmentsController {
     summary: 'Get one booking batch',
     description:
       'The customer and one entry per data row. A row is PENDING, BOOKED (with the ' +
-      'shipment code), or FAILED (with the error). The batch is FINISHED when every ' +
-      'row is BOOKED or FAILED.',
+      'shipment code, planStatus and planError), or FAILED (with the booking error). ' +
+      'The batch is FINISHED when every row is FAILED, or BOOKED with planStatus ' +
+      'PLANNED or FAILED.',
   })
   @ApiOkResponse({ type: BookingBatchResponse })
   @ApiBadRequestResponse({

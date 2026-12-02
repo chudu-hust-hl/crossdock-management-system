@@ -14,8 +14,10 @@ import {
   EVENTS_EXCHANGE,
   MAX_BOOKING_ATTEMPTS,
   RETRY_HEADER,
+  SHIPMENT_BOOKED_ROUTING_KEY,
 } from '../dock-tasks/dock-events.constants';
 import { RabbitMqService } from '../dock-tasks/rabbitmq.service';
+import { refreshBatchStatus } from './booking-batch.status';
 import { BookingRowBody } from './booking-workbook';
 import { CreateShipmentDto } from './dto/create-shipment.dto';
 import { BookingBatch } from './schemas/booking-batch.schema';
@@ -27,10 +29,10 @@ interface BookingMessage {
 }
 
 /**
- * The one consumer of `crossdock.booking`. Each row calls `ShipmentsService.create()`
- * with the batch customer and that row's one item. A booking error fails that row
- * only. An unexpected error is published again, and after the third goes to the
- * booking dead-letter queue.
+ * The one consumer of `crossdock.booking`. Each row calls `ShipmentsService.bookRoot()`
+ * and then publishes `shipment.booked`. It does not plan the route. A booking error
+ * fails that row only. An unexpected error is published again, and after the third
+ * goes to the booking dead-letter queue.
  */
 @Injectable()
 export class BookingConsumer implements OnApplicationBootstrap {
@@ -43,7 +45,10 @@ export class BookingConsumer implements OnApplicationBootstrap {
     private readonly rabbit: RabbitMqService,
   ) {}
 
-  /** Starts consuming, then publishes again every row still `PENDING`. */
+  /**
+   * Starts consuming, then publishes again every row still `PENDING`, and every
+   * `BOOKED` row whose plan is still `PENDING`.
+   */
   async onApplicationBootstrap(): Promise<void> {
     const started = await this.rabbit.consumeBooking((message) =>
       this.handle(message),
@@ -98,15 +103,25 @@ export class BookingConsumer implements OnApplicationBootstrap {
       );
     }
     if (row.status === 'BOOKED') {
+      const shipmentId = row.shipmentId;
+      if (typeof shipmentId !== 'string') {
+        throw new Error(
+          `Booking batch ${batch.id} row ${row.rowNumber} is BOOKED without a shipment`,
+        );
+      }
+      await this.publishShipmentBooked(batch.id, row.rowNumber, shipmentId);
       return;
     }
+    let shipmentId: string;
     try {
-      const booked = await this.shipments.create(
+      const shipment = await this.shipments.bookRoot(
         toCreateDto(batch.customerName, row.booking),
       );
+      shipmentId = shipment.id;
       row.status = 'BOOKED';
-      row.shipmentId = booked.shipment.id;
-      row.shipmentCode = booked.shipment.code;
+      row.shipmentId = shipmentId;
+      row.shipmentCode = shipment.code;
+      row.planStatus = 'PENDING';
       row.error = undefined;
     } catch (error) {
       if (!isBookingFailure(error)) {
@@ -114,9 +129,34 @@ export class BookingConsumer implements OnApplicationBootstrap {
       }
       row.status = 'FAILED';
       row.error = httpMessage(error);
+      refreshBatchStatus(batch);
+      await batch.save();
+      return;
     }
-    finish(batch);
+    refreshBatchStatus(batch);
     await batch.save();
+    await this.publishShipmentBooked(batch.id, row.rowNumber, shipmentId);
+  }
+
+  private publishShipmentBooked(
+    batchId: unknown,
+    rowNumber: unknown,
+    shipmentId: unknown,
+  ): Promise<void> {
+    if (
+      typeof batchId !== 'string' ||
+      typeof rowNumber !== 'number' ||
+      typeof shipmentId !== 'string'
+    ) {
+      throw new Error(
+        'shipment.booked needs batchId, rowNumber and shipmentId',
+      );
+    }
+    return this.rabbit.publish(
+      EVENTS_EXCHANGE,
+      SHIPMENT_BOOKED_ROUTING_KEY,
+      Buffer.from(JSON.stringify({ batchId, rowNumber, shipmentId })),
+    );
   }
 
   private async retryOrDeadLetter(
@@ -171,7 +211,7 @@ export class BookingConsumer implements OnApplicationBootstrap {
     }
     row.status = 'FAILED';
     row.error = error instanceof Error ? error.message : 'Booking failed';
-    finish(batch);
+    refreshBatchStatus(batch);
     await batch.save();
   }
 
@@ -183,32 +223,30 @@ export class BookingConsumer implements OnApplicationBootstrap {
     let count = 0;
     for (const batch of pending) {
       for (const row of batch.rows) {
-        if (row.status !== 'PENDING') {
+        if (row.status === 'PENDING') {
+          await this.rabbit.publish(
+            EVENTS_EXCHANGE,
+            BOOKING_ROUTING_KEY,
+            Buffer.from(
+              JSON.stringify({ batchId: batch.id, rowNumber: row.rowNumber }),
+            ),
+          );
+          count += 1;
           continue;
         }
-        await this.rabbit.publish(
-          EVENTS_EXCHANGE,
-          BOOKING_ROUTING_KEY,
-          Buffer.from(
-            JSON.stringify({ batchId: batch.id, rowNumber: row.rowNumber }),
-          ),
-        );
-        count += 1;
+        const shipmentId = row.shipmentId;
+        if (
+          row.status === 'BOOKED' &&
+          row.planStatus === 'PENDING' &&
+          typeof shipmentId === 'string'
+        ) {
+          await this.publishShipmentBooked(batch.id, row.rowNumber, shipmentId);
+          count += 1;
+        }
       }
     }
     return count;
   }
-}
-
-function finish(batch: {
-  status: 'PENDING' | 'FINISHED';
-  rows: { status: string }[];
-}): void {
-  batch.status = batch.rows.every(
-    (row) => row.status === 'BOOKED' || row.status === 'FAILED',
-  )
-    ? 'FINISHED'
-    : 'PENDING';
 }
 
 /**
@@ -251,7 +289,7 @@ function parseBookingMessage(message: ConsumeMessage): BookingMessage {
   return { batchId: body.batchId, rowNumber: body.rowNumber };
 }
 
-/** The stored row plus the batch customer. Appointment strings become `Date`s for `create()`. */
+/** The stored row plus the batch customer. Appointment strings become `Date`s for `bookRoot()`. */
 function toCreateDto(
   customerName: string,
   booking: BookingRowBody,

@@ -10,8 +10,21 @@ describe('bookingRowLine', () => {
   it('shows PENDING, the shipment code, or the error', () => {
     expect(bookingRowLine({ rowNumber: 4, status: 'PENDING' })).toBe('4 PENDING');
     expect(
-      bookingRowLine({ rowNumber: 5, status: 'BOOKED', shipmentCode: 'S-0001-1126' }),
-    ).toBe('5 S-0001-1126');
+      bookingRowLine({
+        rowNumber: 5,
+        status: 'BOOKED',
+        shipmentCode: 'S-0001-1126',
+        planStatus: 'PENDING',
+      }),
+    ).toBe('5 S-0001-1126 PENDING');
+    expect(
+      bookingRowLine({
+        rowNumber: 5,
+        status: 'BOOKED',
+        shipmentCode: 'S-0001-1126',
+        planStatus: 'PLANNED',
+      }),
+    ).toBe('5 S-0001-1126 PLANNED');
     expect(
       bookingRowLine({ rowNumber: 6, status: 'FAILED', error: 'Barcodes already registered' }),
     ).toBe('6 Barcodes already registered');
@@ -42,18 +55,32 @@ describe('BookingImport', () => {
       uploadedBy: 'U1',
       status: 'FINISHED',
       rows: [
-        { rowNumber: 4, status: 'BOOKED', shipmentCode: 'S-0001-1126' },
-        { rowNumber: 5, status: 'FAILED', error: 'Barcodes already registered' },
+        {
+          rowNumber: 4,
+          status: 'BOOKED',
+          shipmentCode: 'S-0001-1126',
+          planStatus: 'PLANNED',
+        },
+        { rowNumber: 5, status: 'FAILED', error: 'pickup and dropoff are the same Location' },
         { rowNumber: 6, status: 'PENDING' },
+        {
+          rowNumber: 7,
+          status: 'BOOKED',
+          shipmentCode: 'S-0002-1126',
+          planStatus: 'FAILED',
+          planError: 'routes are down',
+        },
       ],
     });
     harness.detectChanges();
 
     const text = harness.routeNativeElement?.textContent ?? '';
     expect(text).toContain('Acme');
-    expect(text).toContain('4 S-0001-1126');
-    expect(text).toContain('Barcodes already registered');
+    expect(text).toContain('4 S-0001-1126 PLANNED');
+    expect(text).toContain('pickup and dropoff are the same Location');
     expect(text).toContain('6 PENDING');
+    expect(text).toContain('7 S-0002-1126');
+    expect(text).toContain('routes are down');
     http.verify();
   });
 });

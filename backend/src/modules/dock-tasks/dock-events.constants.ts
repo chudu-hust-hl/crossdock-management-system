@@ -12,6 +12,12 @@ export const BOOKING_QUEUE = 'crossdock.booking';
 export const BOOKING_DEAD_LETTER_QUEUE = 'crossdock.booking.dlq';
 export const BOOKING_FAILED_ROUTING_KEY = 'crossdock.booking.failed';
 export const BOOKING_ROUTING_KEY = 'booking.requested';
+export const SHIPMENT_BOOKED_ROUTING_KEY = 'shipment.booked';
+
+/** Route planning for an Excel row. Not read by the rollup or booking consumers. */
+export const PLANNING_QUEUE = 'crossdock.planning';
+export const PLANNING_DEAD_LETTER_QUEUE = 'crossdock.planning.dlq';
+export const PLANNING_FAILED_ROUTING_KEY = 'crossdock.planning.failed';
 
 export const ROUTING_KEYS = {
   pickupConfirmed: 'route.pickup.confirmed',
@@ -35,6 +41,8 @@ export const RETRY_HEADER = 'x-retry';
 export const MAX_ROLLUP_ATTEMPTS = 3;
 /** After this many unexpected booking failures the message goes to `crossdock.booking.dlq`. */
 export const MAX_BOOKING_ATTEMPTS = 3;
+/** After this many planning failures the message goes to `crossdock.planning.dlq`. */
+export const MAX_PLANNING_ATTEMPTS = 3;
 
 /** `errorCode` of the EXCEPTION task written by "mark missing". */
 export const MISSING_ERROR_CODE = 'MISSING';

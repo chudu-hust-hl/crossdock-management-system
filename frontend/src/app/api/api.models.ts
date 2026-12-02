@@ -406,6 +406,8 @@ export interface BookingBatchRow {
   shipmentId?: string;
   shipmentCode?: string;
   error?: string;
+  planStatus?: 'PENDING' | 'PLANNED' | 'FAILED';
+  planError?: string;
 }
 
 export type UserRole = 'SYS_ADMIN' | 'ADMIN' | 'DOCK_MANAGER' | 'DOCK_OPERATOR';

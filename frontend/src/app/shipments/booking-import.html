@@ -14,6 +14,9 @@
       <li>
         @if (row.status === 'FAILED') {
           {{ row.rowNumber }} <span class="error">{{ row.error }}</span>
+        } @else if (row.planStatus === 'FAILED') {
+          {{ row.rowNumber }} {{ row.shipmentCode }}
+          <span class="error">{{ row.planError }}</span>
         } @else {
           {{ bookingRowLine(row) }}
         }

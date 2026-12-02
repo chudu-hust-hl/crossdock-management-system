@@ -27,7 +27,16 @@ export class BookingBatchRow {
   @Prop({ type: String })
   error?: string;
 
-  /** The one-item booking body, without `customerName`. */
+  @Prop({
+    type: String,
+    enum: ['PENDING', 'PLANNED', 'FAILED'],
+  })
+  planStatus?: 'PENDING' | 'PLANNED' | 'FAILED';
+
+  @Prop({ type: String })
+  planError?: string;
+
+  /** The one-item booking body, without `customerName` and without `barcode`. */
   @Prop({ type: MongooseSchema.Types.Mixed, required: true })
   booking!: BookingRowBody;
 }
@@ -36,7 +45,8 @@ const BookingBatchRowSchema = SchemaFactory.createForClass(BookingBatchRow);
 
 /**
  * One accepted Excel upload. The workbook itself is not stored.
- * `PENDING` while any row is `PENDING`; `FINISHED` when every row is `BOOKED` or `FAILED`.
+ * `PENDING` while a row is still `PENDING`, or `BOOKED` with `planStatus` `PENDING`.
+ * `FINISHED` when every row is `FAILED`, or `BOOKED` with `planStatus` `PLANNED` or `FAILED`.
  */
 @Schema({ collection: 'booking_batches', timestamps: true })
 export class BookingBatch {

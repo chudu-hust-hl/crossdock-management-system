@@ -56,16 +56,20 @@ export class ShipmentsService {
   ) {}
 
   /**
-   * Books a root shipment (docs/business-workflows.md §4) and then routes it (§5).
-   * Every item is created by this booking; Items are never reused. MongoDB
-   * transactions are not available on the standalone server, so:
-   * 1. every check that writes nothing runs first;
-   * 2. the writes follow, with the Shipment itself last;
-   * 3. if a write fails, the writes already done by this booking are undone.
-   * Routing, child shipments, and route assignment run after that shipment exists.
-   * They are not part of the undo.
+   * Books a root shipment (docs/business-workflows.md §4.2, steps 1–8) and then
+   * plans it (steps 9–11) in the same request. `POST /shipments/book` uses this.
+   * It does not publish. Excel booking calls `bookRoot` and `plan` separately.
    */
   async create(dto: CreateShipmentDto): Promise<RoutingResult> {
+    const shipment = await this.bookRoot(dto);
+    return this.plan(shipment.id);
+  }
+
+  /**
+   * Steps 1–8: resolve the stores, create the Items, and create the root shipment.
+   * Nothing is routed. A failed write is undone. Items are stored without a barcode.
+   */
+  async bookRoot(dto: CreateShipmentDto): Promise<Shipment> {
     const cost = this.costService.calculate(dto.items);
 
     const shipmentId = generateUlid();
@@ -133,21 +137,36 @@ export class ShipmentsService {
       }
       throw error;
     }
+    return shipment;
+  }
 
-    const routed = await this.routingService.route(shipment);
+  /**
+   * Steps 9–11 for one root shipment. Safe to run twice: a root that already has a
+   * `TRANSIT` point is not routed again, and only missing children are created.
+   * `assignForBooking` skips a child that is already on a non-deleted route.
+   * When the hubs cannot be chosen, the two delivery infos stay and no route is created.
+   */
+  async plan(shipmentId: string): Promise<RoutingResult> {
+    const root = await this.findRootById(shipmentId);
+    const hasTransit = root.deliveryInfos.some(
+      (info) => info.type === DeliveryPointType.TRANSIT,
+    );
+    const routed = hasTransit
+      ? { shipment: root }
+      : await this.routingService.route(root);
     if (routed.routingStoppedReason) {
       return routed;
     }
-    const booked = await this.createChildShipments(routed.shipment);
+    const booked = await this.createMissingChildren(routed.shipment);
     await this.routesService.assignForBooking(booked.shipment, booked.children);
     return { shipment: booked.shipment };
   }
 
   /**
-   * One child shipment per hop of the root's routed path (docs/business-workflows.md §5).
-   * `childrenIds` is written only after every child insert succeeds. Items are not created.
+   * One child shipment per hop that does not already have one.
+   * `childrenIds` lists every hop's child, in path order.
    */
-  private async createChildShipments(root: Shipment): Promise<{
+  private async createMissingChildren(root: Shipment): Promise<{
     shipment: Shipment;
     children: RoutedChild[];
   }> {
@@ -155,22 +174,57 @@ export class ShipmentsService {
     if (hops.length === 0) {
       return { shipment: root, children: [] };
     }
-
-    const codes = await this.metadataService.nextBusinessCodes(
-      BusinessCodeType.SHIPMENT,
-      new Date(),
+    const existing = await this.shipmentModel
+      .find({ parentId: root.id, deletedAt: null })
+      .lean<Shipment[]>()
+      .exec();
+    const used = new Set<string>();
+    const children: Array<RoutedChild & { code?: string }> = new Array(
       hops.length,
     );
-    const children = hops.map(([from, to], index) => ({
-      id: generateUlid(),
-      code: codes[index],
-      parentId: root.id,
-      itemIds: [...root.itemIds],
-      status: ShipmentStatus.CREATED,
-      deliveryInfos: [childPoint(1, from), childPoint(2, to)],
-    }));
+    const missingIndexes: number[] = [];
+    hops.forEach((hop, index) => {
+      const found = existing.find(
+        (child) => !used.has(child.id) && coversHop(child, hop),
+      );
+      if (found) {
+        used.add(found.id);
+        children[index] = found;
+        return;
+      }
+      missingIndexes.push(index);
+    });
 
-    await this.shipmentModel.insertMany(children, { ordered: true });
+    if (missingIndexes.length > 0) {
+      const codes = await this.metadataService.nextBusinessCodes(
+        BusinessCodeType.SHIPMENT,
+        new Date(),
+        missingIndexes.length,
+      );
+      const created = missingIndexes.map((hopIndex, codeIndex) => {
+        const [from, to] = hops[hopIndex];
+        return {
+          id: generateUlid(),
+          code: codes[codeIndex],
+          parentId: root.id,
+          itemIds: [...root.itemIds],
+          status: ShipmentStatus.CREATED,
+          deliveryInfos: [childPoint(1, from), childPoint(2, to)],
+        };
+      });
+      await this.shipmentModel.insertMany(created, { ordered: true });
+      missingIndexes.forEach((hopIndex, codeIndex) => {
+        children[hopIndex] = created[codeIndex];
+      });
+    }
+
+    const ids = children.map((child) => child.id);
+    const sameOrder =
+      root.childrenIds.length === ids.length &&
+      root.childrenIds.every((id, index) => id === ids[index]);
+    if (sameOrder) {
+      return { shipment: root, children };
+    }
 
     const doc = await this.shipmentModel.findOne({
       id: root.id,
@@ -181,7 +235,7 @@ export class ShipmentsService {
         `Shipment ${root.id} was not found when its child shipments were listed`,
       );
     }
-    doc.childrenIds = children.map((child) => child.id);
+    doc.childrenIds = ids;
     await doc.save();
     return { shipment: doc.toObject(), children };
   }
@@ -403,6 +457,20 @@ function deliveryInfo(
 }
 
 /** Consecutive stops, in sequence order. A hop from a location to itself is skipped. */
+function coversHop(
+  child: Shipment,
+  hop: [DeliveryInfo, DeliveryInfo],
+): boolean {
+  const ends = [...child.deliveryInfos].sort(
+    (left, right) => left.sequence - right.sequence,
+  );
+  return (
+    ends.length >= 2 &&
+    ends[0].locationId === hop[0].locationId &&
+    ends[1].locationId === hop[1].locationId
+  );
+}
+
 function hopsInPathOrder(
   deliveryInfos: DeliveryInfo[],
 ): Array<[DeliveryInfo, DeliveryInfo]> {

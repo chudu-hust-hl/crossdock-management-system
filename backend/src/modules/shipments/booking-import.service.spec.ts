@@ -11,7 +11,10 @@ import { BookingBatch } from './schemas/booking-batch.schema';
 
 const UPLOADER = '01M5HJ2FXJ9RYWMT6YT7YX9KH7';
 
-function dataRow(barcode: string, phone = '0900000001', description: string | null = 'Rice'): unknown[] {
+function dataRow(
+  phone = '0900000001',
+  description: string | null = 'Rice',
+): unknown[] {
   const values: Record<string, unknown> = {
     pickupName: 'Store A',
     pickupContactName: 'An',
@@ -29,7 +32,6 @@ function dataRow(barcode: string, phone = '0900000001', description: string | nu
     dropoffPostalCode: '18000',
     dropoffFrom: '2026-10-28T08:00:00+07:00',
     dropoffTo: '2026-10-28T12:00:00+07:00',
-    barcode,
     description,
     itemUnit: 'BOX',
     weight: 2.5,
@@ -77,7 +79,7 @@ describe('BookingImportService', () => {
   it('writes nothing when a header cell is wrong', async () => {
     const file = await workbook({
       headers: ['name', ...BOOKING_HEADERS.slice(1)],
-      rows: [dataRow('8930000000017')],
+      rows: [dataRow()],
     });
 
     await expect(service.import(file, UPLOADER)).rejects.toBeInstanceOf(
@@ -89,19 +91,24 @@ describe('BookingImportService', () => {
     expect(rabbit.assertConnected).not.toHaveBeenCalled();
   });
 
-  it('writes nothing when two rows repeat a barcode', async () => {
+  it('writes nothing when the header still contains barcode', async () => {
     const file = await workbook({
-      rows: [dataRow('8930000000017'), dataRow('8930000000017')],
+      headers: [
+        ...BOOKING_HEADERS.slice(0, BOOKING_HEADERS.indexOf('description')),
+        'barcode',
+        ...BOOKING_HEADERS.slice(BOOKING_HEADERS.indexOf('description')),
+      ],
+      rows: [dataRow()],
     });
 
-    await expect(service.import(file, UPLOADER)).rejects.toThrow(/Row 5/);
+    await expect(service.import(file, UPLOADER)).rejects.toThrow(/barcode/);
     expect(batches.create).not.toHaveBeenCalled();
     expect(rabbit.publish).not.toHaveBeenCalled();
   });
 
   it('writes nothing when an appointment cell is an Excel date', async () => {
     const file = await workbook({
-      rows: [dataRow('8930000000017')],
+      rows: [dataRow()],
       dateCell: true,
     });
 
@@ -115,7 +122,7 @@ describe('BookingImportService', () => {
       throw new ServiceUnavailableException('RabbitMQ is not reachable');
     });
     const file = await workbook({
-      rows: [dataRow('8930000000017'), dataRow('8930000000018', '', null)],
+      rows: [dataRow(), dataRow('', null)],
     });
 
     await expect(service.import(file, UPLOADER)).rejects.toBeInstanceOf(
@@ -127,12 +134,12 @@ describe('BookingImportService', () => {
 
   it('stores one batch and publishes one message per row', async () => {
     rabbit.publish.mockResolvedValue(undefined);
-    batches.create.mockImplementation(async (doc: { rows: unknown[] }) => ({
+    batches.create.mockImplementation((doc: { rows: unknown[] }) => ({
       ...doc,
       id: '01ARZ3NDEKTSV4RRFFQ69G5FAV',
     }));
     const file = await workbook({
-      rows: [dataRow('8930000000017'), dataRow('8930000000018', '', null)],
+      rows: [dataRow(), dataRow('', null)],
     });
 
     await expect(service.import(file, UPLOADER)).resolves.toBe(
@@ -150,7 +157,7 @@ describe('BookingImportService', () => {
         booking: {
           customerName?: string;
           pickup: { location: { contactPhone?: string } };
-          items: { barcode: string; description?: string }[];
+          items: { barcode?: string; description?: string; itemUnit: string }[];
         };
       }[];
     };
@@ -161,8 +168,13 @@ describe('BookingImportService', () => {
     expect(stored.rows.every((row) => row.status === 'PENDING')).toBe(true);
     expect(stored.rows[0].booking.customerName).toBeUndefined();
     expect(stored.rows[0].booking.items).toEqual([
-      expect.objectContaining({ barcode: '8930000000017', description: 'Rice' }),
+      expect.objectContaining({
+        description: 'Rice',
+        itemUnit: 'BOX',
+        weight: 2.5,
+      }),
     ]);
+    expect(stored.rows[0].booking.items[0]).not.toHaveProperty('barcode');
     expect(stored.rows[1].booking.pickup.location.contactPhone).toBeUndefined();
     expect(stored.rows[1].booking.items[0].description).toBeUndefined();
 

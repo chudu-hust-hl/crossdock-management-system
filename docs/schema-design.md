@@ -358,7 +358,7 @@ These rules span documents, or depend on workflow state, so the schemas cannot e
 | `id` | `String` | yes | `generateUlid()` | common `id` convention |
 | `customerName` | `String` | yes | | trimmed. Cell `B1` of the file. Used for every row. |
 | `uploadedBy` | `String` (ULID) → `User` | yes | | the caller |
-| `status` | `String` | yes | `PENDING` | `PENDING` while any row is `PENDING`; `FINISHED` when every row is `BOOKED` or `FAILED` |
+| `status` | `String` | yes | `PENDING` | `PENDING` while a row is still `PENDING`, or `BOOKED` with `planStatus` `PENDING`; `FINISHED` when every row is `FAILED`, or `BOOKED` with `planStatus` `PLANNED` or `FAILED` |
 | `rows` | embedded array | yes | | one entry per data row, in file order |
 | `deletedAt` | `Date` | no | `null` | soft delete, unused by this flow |
 
@@ -370,7 +370,9 @@ These rules span documents, or depend on workflow state, so the schemas cannot e
 | `status` | `String` | yes | `PENDING`, `BOOKED`, or `FAILED` |
 | `shipmentId` | `String` (ULID) | no | set when `BOOKED` |
 | `shipmentCode` | `String` | no | set when `BOOKED` |
-| `error` | `String` | no | the booking error when `FAILED` |
-| `booking` | embedded | yes | the one-item `CreateShipmentDto` body without `customerName`. The consumer adds the batch's `customerName`. |
+| `error` | `String` | no | the booking error when the row is `FAILED` |
+| `planStatus` | `String` | no | `PENDING` when the row becomes `BOOKED`. `PLANNED` after the planning consumer finishes, including when routing stops with no hubs. `FAILED` after the planning message is dead-lettered. Absent on a row that never booked. |
+| `planError` | `String` | no | the planning error when `planStatus` is `FAILED` |
+| `booking` | embedded | yes | the one-item `CreateShipmentDto` body without `customerName` and without `barcode`. The consumer adds the batch's `customerName`. |
 
 **Indexes:** `{ id: 1 }` unique.

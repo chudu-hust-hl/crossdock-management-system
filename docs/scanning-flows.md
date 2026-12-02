@@ -281,7 +281,7 @@ If box 2 had also been delivered, the root at the last row would be `DELIVERED`.
 
 ## 8. RabbitMQ
 
-One exchange. The rollup uses two queues. Pickup, the photo that commits a scan, mark missing, and confirm delivery publish to the same exchange. The barcode match publishes nothing. All four of those messages are consumed by the same rollup queue, so there is one place that updates routes and shipments from a dock action. Excel booking uses a third queue, `crossdock.booking`, on this same exchange. The rollup consumer does not read it ([`business-workflows.md` §4.5](./business-workflows.md#45-bulk-booking-from-excel)).
+One exchange. The rollup uses two queues. Pickup, the photo that commits a scan, mark missing, and confirm delivery publish to the same exchange. The barcode match publishes nothing. All four of those messages are consumed by the same rollup queue, so there is one place that updates routes and shipments from a dock action. Excel booking uses two more queues on this same exchange, `crossdock.booking` and `crossdock.planning`. The rollup consumer does not read them ([`business-workflows.md` §4.5](./business-workflows.md#45-bulk-booking-from-excel)).
 
 | Name | Kind | Durable | What it does |
 | --- | --- | --- | --- |
@@ -328,7 +328,7 @@ Replay: a single function `republishPendingRollups()` publishes again, to the sa
 
 The connection string comes from `RABBITMQ_URL`. There is no default that hides a missing variable: if the variable is absent (or the broker cannot be reached at startup), the process starts and the dock actions that publish answer `503` with a message that names `RABBITMQ_URL`, before they write anything. The barcode match does not publish, so it does not check the broker. A single booking, login, and the read APIs do not need the broker. The Excel upload does, and it answers `503` before it stores a batch when the broker is down. A `PENDING` task that only has `metadata.scannedAt` is not a fact to replay: the item has not changed, and the photo is still required.
 
-The broker is part of local infrastructure: RabbitMQ on `127.0.0.1:5673`, management UI at `http://localhost:15673` (guest / guest). `RABBITMQ_URL` is `amqp://guest:guest@localhost:5673`. When the variable is set, the API connects at startup and declares the exchanges `crossdock.events` and `crossdock.dlx`, the queues `crossdock.rollup` (dead-letter exchange `crossdock.dlx`, dead-letter routing key `crossdock.rollup.failed`) and `crossdock.rollup.dlq`, and the bindings above, all durable. The same service also declares `crossdock.booking` and `crossdock.booking.dlq` when bulk booking is implemented. `RabbitMqService` is the only place that declares them.
+The broker is part of local infrastructure: RabbitMQ on `127.0.0.1:5673`, management UI at `http://localhost:15673` (guest / guest). `RABBITMQ_URL` is `amqp://guest:guest@localhost:5673`. When the variable is set, the API connects at startup and declares the exchanges `crossdock.events` and `crossdock.dlx`, the queues `crossdock.rollup` (dead-letter exchange `crossdock.dlx`, dead-letter routing key `crossdock.rollup.failed`) and `crossdock.rollup.dlq`, and the bindings above, all durable. The same service also declares `crossdock.booking`, `crossdock.booking.dlq`, `crossdock.planning`, and `crossdock.planning.dlq` for bulk booking. `RabbitMqService` is the only place that declares them. A single booking does not publish `shipment.booked`.
 
 ## 9. What this flow does not do
 

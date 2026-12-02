@@ -528,10 +528,14 @@ describe('Swagger document', () => {
       Object.keys(document.paths['/shipments/book'].post!.responses).sort(),
     ).toEqual(['201', '400', '401', '403', '409', '503']);
     expect(
-      Object.keys(document.paths['/shipments/book/template'].get!.responses).sort(),
+      Object.keys(
+        document.paths['/shipments/book/template'].get!.responses,
+      ).sort(),
     ).toEqual(['200', '401', '403']);
     expect(
-      Object.keys(document.paths['/shipments/book/import'].post!.responses).sort(),
+      Object.keys(
+        document.paths['/shipments/book/import'].post!.responses,
+      ).sort(),
     ).toEqual(['201', '400', '401', '403', '413', '503']);
     expect(
       Object.keys(
@@ -545,6 +549,20 @@ describe('Swagger document', () => {
       'uploadedBy',
       'status',
       'rows',
+    ]);
+    expect(schema('BookingBatchRowResponse').properties).toHaveProperty(
+      'planStatus',
+    );
+    expect(schema('BookingBatchRowResponse').properties).toHaveProperty(
+      'planError',
+    );
+    expect(schema('BookingItemResponse').properties).not.toHaveProperty(
+      'barcode',
+    );
+    expect(schema('BookingItemResponse').required).toEqual([
+      'itemUnit',
+      'weight',
+      'weightUnit',
     ]);
   });
 

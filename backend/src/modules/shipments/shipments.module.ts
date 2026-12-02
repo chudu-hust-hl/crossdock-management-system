@@ -9,6 +9,7 @@ import { RoutingModule } from '../routing/routing.module';
 import { UsersModule } from '../users/users.module';
 import { BookingConsumer } from './booking.consumer';
 import { BookingImportService } from './booking-import.service';
+import { PlanningConsumer } from './planning.consumer';
 import {
   BookingBatch,
   BookingBatchSchema,
@@ -41,6 +42,7 @@ import { ShipmentsService } from './shipments.service';
     ShipmentCostService,
     BookingImportService,
     BookingConsumer,
+    PlanningConsumer,
   ],
 })
 export class ShipmentsModule {}

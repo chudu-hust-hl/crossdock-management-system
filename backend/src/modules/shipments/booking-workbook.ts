@@ -24,7 +24,6 @@ export const BOOKING_HEADERS = [
   'dropoffPostalCode',
   'dropoffFrom',
   'dropoffTo',
-  'barcode',
   'description',
   'itemUnit',
   'weight',
@@ -47,7 +46,7 @@ const ISO_WITH_OFFSET =
 const ITEM_UNITS = new Set<string>(Object.values(ItemUnit));
 const WEIGHT_UNITS = new Set<string>(Object.values(WeightUnit));
 
-/** One data row, stored on the batch and passed to `ShipmentsService.create()` with the file's customer. */
+/** One data row, stored on the batch and passed to `ShipmentsService.bookRoot()` with the file's customer. */
 export interface BookingRowBody {
   pickup: BookingEndpoint;
   dropoff: BookingEndpoint;
@@ -79,7 +78,6 @@ interface BookingEndpoint {
 }
 
 interface BookingItem {
-  barcode: string;
   description?: string;
   itemUnit: ItemUnit;
   weight: number;
@@ -177,6 +175,14 @@ function readHeaders(sheet: ExcelJS.Worksheet, errors: string[]): boolean {
       ok = false;
     }
   });
+  // A file from before the barcode was removed still names that column.
+  for (let column = 1; column <= 40; column += 1) {
+    const value = unwrap(sheet.getCell(3, column).value);
+    if (textOf(value) === 'barcode') {
+      errors.push(`${address(column, 3)} must not be barcode`);
+      ok = false;
+    }
+  }
   return ok;
 }
 
@@ -185,7 +191,6 @@ function readDataRows(
   errors: string[],
 ): ParsedBookingRow[] {
   const rows: ParsedBookingRow[] = [];
-  const seen = new Map<string, number>();
   const last = sheet.rowCount;
   for (let rowNumber = 4; rowNumber <= last; rowNumber += 1) {
     const values = BOOKING_HEADERS.map((_, index) =>
@@ -201,15 +206,6 @@ function readDataRows(
       break;
     }
     const booking = readRow(rowNumber, values, errors);
-    const barcode = textOf(values[16]);
-    if (barcode) {
-      const first = seen.get(barcode);
-      if (first !== undefined) {
-        errors.push(`Row ${rowNumber} repeats barcode ${barcode}`);
-      } else {
-        seen.set(barcode, rowNumber);
-      }
-    }
     if (booking) {
       rows.push({ rowNumber, booking });
     }
@@ -255,13 +251,21 @@ function readRow(
 
   const itemUnit = cells.get('itemUnit') ?? '';
   if (itemUnit && !ITEM_UNITS.has(itemUnit)) {
-    errors.push(`${address(19, rowNumber)} must be BOX, PALLET, KEG, or BAG`);
+    errors.push(
+      `${address(columnOf('itemUnit'), rowNumber)} must be BOX, PALLET, KEG, or BAG`,
+    );
   }
   const weightUnit = cells.get('weightUnit') ?? '';
   if (weightUnit && !WEIGHT_UNITS.has(weightUnit)) {
-    errors.push(`${address(21, rowNumber)} must be KG or LB`);
+    errors.push(
+      `${address(columnOf('weightUnit'), rowNumber)} must be KG or LB`,
+    );
   }
-  const weight = readWeight(rowNumber, values[19], errors);
+  const weight = readWeight(
+    rowNumber,
+    values[BOOKING_HEADERS.indexOf('weight')],
+    errors,
+  );
   if (errors.length > before || weight === null || !itemUnit || !weightUnit) {
     return null;
   }
@@ -293,7 +297,6 @@ function readRow(
     ),
     items: [
       {
-        barcode: cells.get('barcode') ?? '',
         description: optional('description'),
         itemUnit: itemUnit as ItemUnit,
         weight,
@@ -356,7 +359,7 @@ function readWeight(
   value: unknown,
   errors: string[],
 ): number | null {
-  const cell = address(20, rowNumber);
+  const cell = address(columnOf('weight'), rowNumber);
   const weight =
     typeof value === 'number'
       ? value
@@ -386,6 +389,10 @@ function checkWindow(
       `${toColumn}${rowNumber} is earlier than ${fromColumn}${rowNumber}`,
     );
   }
+}
+
+function columnOf(header: Header): number {
+  return BOOKING_HEADERS.indexOf(header) + 1;
 }
 
 function address(column: number, row: number): string {
