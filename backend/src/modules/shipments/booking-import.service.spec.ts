@@ -4,7 +4,7 @@ import {
 } from '@nestjs/common';
 import ExcelJS from 'exceljs';
 import { Model } from 'mongoose';
-import { RabbitMqService } from '../dock-tasks/rabbitmq.service';
+import { RabbitMqService } from '../messaging/rabbitmq.service';
 import { BookingImportService } from './booking-import.service';
 import { BOOKING_HEADERS } from './booking-workbook';
 import { BookingBatch } from './schemas/booking-batch.schema';

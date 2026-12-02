@@ -211,6 +211,7 @@ export type DockTaskType = (typeof DOCK_TASK_TYPES)[number];
 export interface DockTaskRow {
   id: string;
   type: DockTaskType;
+  status: 'PENDING' | 'COMPLETED';
   itemId: string;
   itemCode: string | null;
   barcode: string | null;
@@ -219,8 +220,6 @@ export interface DockTaskRow {
   itemUnit: string | null;
   weight: number | null;
   weightUnit: string | null;
-  /** Set once the barcode is matched. Null until then. */
-  scannedAt: string | null;
 }
 
 /** `DockTaskResponse`: the fields the work page reads. */
@@ -232,25 +231,21 @@ export interface DockTask {
   itemId: string;
   routeId: string;
   locationId: string;
-  metadata?: { scannedAt?: string; podPath?: string; scanTaskId?: string };
+  metadata?: { podPath?: string; reason?: string };
 }
 
-/** `DockActionResponse`: the answer of a dock action other than the photo. */
+/**
+ * `DockActionResponse`: the answer of every dock action. `pendingTasks` is always
+ * empty: a queue creates the next scan and photo tasks after the action is done.
+ */
 export interface DockActionResult {
   completedTasks: DockTask[];
   pendingTasks: DockTask[];
 }
 
-/** `PhotoActionResponse`: the answer of `POST /dock-tasks/photo`. */
-export interface PhotoActionResult extends DockActionResult {
-  photo: DockTask;
-}
-
-/** Body of `POST /dock-tasks/barcode`. */
+/** Body of `POST /dock-tasks/barcode`: the pending scan-in task of the item. */
 export interface AssignBarcodeRequest {
-  routeId: string;
-  locationId: string;
-  itemId: string;
+  taskId: string;
 }
 
 /** Answer of `POST /dock-tasks/barcode`. */
@@ -266,18 +261,15 @@ export interface MarkMissingRequest {
   note: string;
 }
 
-/** Body of `POST /dock-tasks/scan`. */
+/** Body of `POST /dock-tasks/scan`: the scan task and the barcode read for it. */
 export interface ScanRequest {
-  routeId: string;
-  locationId: string;
+  taskId: string;
   barcode: string;
 }
 
-/** Text fields of `POST /dock-tasks/photo`; the photo itself is a JPEG `Blob`. */
+/** Text field of `POST /dock-tasks/photo`: the PHOTO task. The photo itself is a JPEG `Blob`. */
 export interface PhotoRequest {
-  routeId: string;
-  locationId: string;
-  scanTaskId: string;
+  taskId: string;
 }
 
 /** `RouteSummaryResponse`: one row of `GET /routes`. */

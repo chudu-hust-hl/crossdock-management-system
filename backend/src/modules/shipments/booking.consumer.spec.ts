@@ -1,7 +1,7 @@
 import { ConflictException, ServiceUnavailableException } from '@nestjs/common';
 import { ConsumeMessage } from 'amqplib';
 import { Model } from 'mongoose';
-import { RabbitMqService } from '../dock-tasks/rabbitmq.service';
+import { RabbitMqService } from '../messaging/rabbitmq.service';
 import { BookingRowBody } from './booking-workbook';
 import { BookingConsumer } from './booking.consumer';
 import { BookingBatch } from './schemas/booking-batch.schema';

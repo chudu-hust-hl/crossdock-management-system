@@ -1,6 +1,6 @@
 import { ConsumeMessage } from 'amqplib';
 import { Model } from 'mongoose';
-import { RabbitMqService } from '../dock-tasks/rabbitmq.service';
+import { RabbitMqService } from '../messaging/rabbitmq.service';
 import { PlanningConsumer } from './planning.consumer';
 import { BookingBatch } from './schemas/booking-batch.schema';
 import { ShipmentsService } from './shipments.service';

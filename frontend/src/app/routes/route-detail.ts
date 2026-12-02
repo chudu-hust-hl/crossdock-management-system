@@ -234,7 +234,7 @@ export class RouteDetail {
   }
 
   /**
-   * The rollup runs after the action returns, so the route is reloaded at once
+   * The queue chain runs after the action returns, so the route is reloaded at once
    * and then until its status changes. The page never sets a status itself.
    */
   private reloadUntilStatusChanges(before: RouteStatus): void {

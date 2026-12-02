@@ -71,8 +71,7 @@ export class DockTaskResponse {
     type: 'object',
     additionalProperties: true,
     description:
-      '`reason` (MANUAL_PICKUP, MANUAL_DELIVERY, MISSING); `scannedAt` on a matched scan ' +
-      'that is still PENDING; on a PHOTO task, `podPath` of the file and `scanTaskId` of the scan.',
+      '`reason` (MISSING) on a task closed or written by mark-missing; on a PHOTO task, `podPath` of the file.',
   })
   metadata?: Record<string, unknown>;
 
@@ -111,28 +110,12 @@ export class DockTaskRowResponse extends DockTaskResponse {
 
   @ApiProperty({ type: String, nullable: true, example: 'KG' })
   weightUnit!: string | null;
-
-  @ApiProperty({
-    type: Date,
-    nullable: true,
-    description: 'When the barcode was matched. Null until then.',
-  })
-  scannedAt!: Date | null;
 }
 
-/** The answer of `POST /dock-tasks/photo`. */
-export class PhotoActionResponse {
-  @ApiProperty({ type: [DockTaskResponse] })
-  completedTasks!: DockTaskResponse[];
-
-  @ApiProperty({ type: [DockTaskResponse] })
-  pendingTasks!: DockTaskResponse[];
-
-  @ApiProperty({ type: DockTaskResponse })
-  photo!: DockTaskResponse;
-}
-
-/** What a dock action wrote: the tasks it completed and the next PENDING tasks. */
+/**
+ * What a dock action wrote: the tasks it completed. `pendingTasks` holds the scan and
+ * photo tasks a pickup created; after a scan and photo pair the queue creates the next pair.
+ */
 export class DockActionResponse {
   @ApiProperty({ type: [DockTaskResponse] })
   completedTasks!: DockTaskResponse[];
@@ -173,14 +156,6 @@ export function toDockActionResponse(result: {
   };
 }
 
-export function toPhotoActionResponse(result: {
-  completed: DockTask[];
-  pending: DockTask[];
-  photo: DockTask;
-}): PhotoActionResponse {
-  return { ...toDockActionResponse(result), photo: toDockTaskResponse(result.photo) };
-}
-
 export function toDockTaskRowResponse(row: DockTaskRow): DockTaskRowResponse {
   return {
     ...toDockTaskResponse(row.task),
@@ -191,6 +166,5 @@ export function toDockTaskRowResponse(row: DockTaskRow): DockTaskRowResponse {
     itemUnit: row.itemUnit,
     weight: row.weight,
     weightUnit: row.weightUnit,
-    scannedAt: row.scannedAt,
   };
 }

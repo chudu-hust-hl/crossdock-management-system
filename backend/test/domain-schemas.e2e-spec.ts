@@ -191,6 +191,11 @@ describe('Domain schemas (integration)', () => {
         { key: { itemId: 1, createdAt: -1 }, unique: false },
         { key: { routeId: 1, locationId: 1, status: 1 }, unique: false },
         { key: { shipmentId: 1, type: 1, status: 1 }, unique: false },
+        { key: { status: 1, committedAt: 1 }, unique: false },
+        {
+          key: { itemId: 1, routeId: 1, locationId: 1, type: 1 },
+          unique: false,
+        },
       ],
     ],
   ])(

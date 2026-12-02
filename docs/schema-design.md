@@ -204,7 +204,7 @@ No shipment history is stored on the Item. History comes from DockTask records.
 | `id` | `String` | yes | `generateUlid()` | common `id` convention |
 | `routeNumber` | `String` | yes | | unique, trimmed, `R-<nnnn>-MMYY` |
 | `shipmentIds` | `String[]` (ULIDs) → `Shipment` | no | `[]` | shipment segments carried by the route |
-| `items` | `RouteItem[]` (embedded) | no | `[]` | scan snapshot copied at assignment; no `status` or `currentLocationId` |
+| `items` | `RouteItem[]` (embedded) | no | `[]` | snapshot copied at assignment; no `status` or `currentLocationId`. Only `RoutesService` writes it (barcode, and the marks below) |
 | `stops` | `RouteStop[]` (embedded) | no | `[]` | sequences must be unique; no RouteStop collection |
 | `fromLocationId` | `String` (ULID) → `Location` | yes | | first stop; with `toLocationId`, `serviceDate`, and `slot` it identifies a dock–dock route |
 | `toLocationId` | `String` (ULID) → `Location` | yes | | second stop |
@@ -218,7 +218,7 @@ No shipment history is stored on the Item. History comes from DockTask records.
 | `createdBy` | `String` (ULID) → `User` | yes | | Placeholder until users exist: `01ARZ3NDEKTSV4RRFFQ69G5FAV`. |
 | `metadata` | `Mixed` | no | | |
 
-`RouteItem` (`_id: false`): `itemId`, `shipmentId` (the child shipment), `itemCode`, `barcode` (absent until the first inbound copies it), optional `description`, `itemUnit`, `weight`, `weightUnit`. Copied from the Item documents at assignment. A scan does not change it. Assigning a barcode writes that one field onto every non-deleted route snapshot row for the item. A booking correction of the Item (`PUT /shipments/:id/items/:itemId`, [`business-workflows.md` §7.2](./business-workflows.md#72-correcting-a-booking)) rewrites `description`, `itemUnit`, `weight` and `weightUnit`; `itemCode` and `barcode` never change.
+`RouteItem` (`_id: false`): `itemId`, `shipmentId` (the child shipment), `itemCode`, `barcode` (absent until the first inbound copies it), optional `description`, `itemUnit`, `weight`, `weightUnit`, and three optional marks written by the Routes consumer after a dock action (never by a scan request): `leftAt` (`Date`, the item left the origin stop), `arrivedAt` (`Date`, the item arrived at the destination stop), and `missingLocationId` (ULID `String` → `Location`, the stop at which the item was marked missing). Copied from the Item documents at assignment; the marks are absent until set. A scan request does not change the row. Assigning a barcode writes that one field onto every non-deleted route snapshot row for the item. A booking correction of the Item (`PUT /shipments/:id/items/:itemId`, [`business-workflows.md` §7.2](./business-workflows.md#72-correcting-a-booking)) rewrites `description`, `itemUnit`, `weight` and `weightUnit`; `itemCode` and `barcode` never change.
 
 No `plannedStartAt` / `plannedEndAt` / `actualStartAt` / `actualEndAt`.
 
@@ -244,7 +244,7 @@ No `plannedStartAt` / `plannedEndAt` / `actualStartAt` / `actualEndAt`.
 | --- | --- | --- | --- | --- |
 | `id` | `String` | yes | `generateUlid()` | common `id` convention |
 | `taskNumber` | `String` | yes | | unique, trimmed, `<nnnn>-MMYY` |
-| `itemId` | `String` (ULID) → `Item` | yes | | exactly one item per task |
+| `itemId` | `String` (ULID) → `Item` | yes | | exactly one item per task. With `routeId` and `locationId` it is the key of a scan task and its `PHOTO` task (the pair): one pair per key |
 | `shipmentId` | `String` (ULID) → `Shipment` | yes | | |
 | `routeId` | `String` (ULID) → `Route` | yes | | |
 | `locationId` | `String` (ULID) → `Location` | yes | | where the action happens |
@@ -254,11 +254,12 @@ No `plannedStartAt` / `plannedEndAt` / `actualStartAt` / `actualEndAt`.
 | `status` | `DockTaskStatus` | yes | `PENDING` | `PENDING`, `IN_PROGRESS`, `COMPLETED`, `FAILED`, `CANCELLED` |
 | `performedBy` | `String` (ULID) → `User` | no | `null` | |
 | `completedAt` | `Date` | no | `null` | |
-| `metadata` | `Mixed` | no | | `scannedAt` on a pending scan that still needs its photo; `reason` on pickup, delivery, and missing; `podPath` and `scanTaskId` on a `PHOTO` task ([`scanning-flows.md`](./scanning-flows.md)) |
+| `committedAt` | `Date` | no | `null` | set on every task of a dock action after its handler published `dock.item.handled`. A `COMPLETED` task with `null` is an action that has not gone out, or one waiting for the other task of its pair ([`scanning-flows.md` §8](./scanning-flows.md#8-rabbitmq)). |
+| `metadata` | `Mixed` | no | | `reason` on the tasks of mark-missing; `podPath` on a `PHOTO` task ([`scanning-flows.md`](./scanning-flows.md)) |
 | `errorCode` | `String` | no | | trimmed |
 | `errorMessage` | `String` | no | | trimmed |
 
-**Indexes:** `{ id: 1 }`, `{ taskNumber: 1 }` unique; `{ itemId: 1, createdAt: -1 }` (item history, newest first); `{ routeId: 1, locationId: 1, status: 1 }` (work queue at a stop); `{ shipmentId: 1, type: 1, status: 1 }` (tasks of a shipment by type and state).
+**Indexes:** `{ id: 1 }`, `{ taskNumber: 1 }` unique; `{ itemId: 1, createdAt: -1 }` (item history, newest first); `{ routeId: 1, locationId: 1, status: 1 }` (work queue at a stop); `{ shipmentId: 1, type: 1, status: 1 }` (tasks of a shipment by type and state); `{ status: 1, committedAt: 1 }` (the startup check for `COMPLETED` tasks that have not gone out). The pair of one item at one stop is found with `{ itemId, routeId, locationId }`; the first index above covers `routeId` and `locationId`.
 
 ## 9. Integrity rules for the service layer
 
@@ -292,7 +293,7 @@ These rules span documents, or depend on workflow state, so the schemas cannot e
 
 - At booking, `currentLocationId` is the pickup Location and `currentShipmentId` the new root shipment.
 - Afterwards, `currentLocationId` / `currentShipmentId` are updated by operational processing (dock tasks).
-- `barcode` is unique across Items that have one, including soft-deleted ones. Many Items have none. Booking does not accept or check a barcode. The first inbound assigns one and copies it onto route snapshots. A later call does not replace it.
+- `barcode` is unique across Items that have one, including soft-deleted ones. Many Items have none. Booking does not accept or check a barcode. The first inbound assigns one (`ItemsService`) and `RoutesService` copies it onto route snapshots. A later call does not replace it.
 - `currentShipmentId` refers to a shipment whose `itemIds` contains the item.
 
 **Route**

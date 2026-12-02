@@ -10,14 +10,18 @@ import { SortOrder } from '../../common/enums/sort-order.enum';
 import { DeliveryPointStatus } from '../../common/enums/delivery-point-status.enum';
 import { DeliveryPointType } from '../../common/enums/delivery-point-type.enum';
 import { isDuplicateKeyError } from '../../common/utils/mongo-error.util';
+import { raisePoint } from '../../common/utils/delivery-point.util';
 import { buildSort, findPage } from '../../common/utils/pagination.util';
 import { containsIgnoringCase } from '../../common/utils/text-filter.util';
 import { DockTaskStatus } from '../dock-tasks/enums/dock-task-status.enum';
 import { DockTask } from '../dock-tasks/schemas/dock-task.schema';
+import { ItemStatus } from '../items/enums/item-status.enum';
 import { ItemsService } from '../items/items.service';
 import { Item } from '../items/schemas/item.schema';
 import { LocationType } from '../locations/enums/location-type.enum';
 import { LocationsService } from '../locations/locations.service';
+import { DockEventType } from '../messaging/dock-event-type.enum';
+import { ItemActionEvent } from '../messaging/dock-events';
 import { MetadataService } from '../metadata/metadata.service';
 import { ShipmentStatus } from '../shipments/enums/shipment-status.enum';
 import { DeliveryInfo } from '../shipments/schemas/delivery-info.schema';
@@ -51,6 +55,7 @@ import {
 import { RouteItem } from './schemas/route-item.schema';
 import { Route, RouteDocument } from './schemas/route.schema';
 import { RouteStop } from './schemas/route-stop.schema';
+import { routeEnds } from './route-ends';
 import * as trunkSlot from './trunk-slot';
 
 /** A child shipment, as `createChildShipments` returns it. */
@@ -61,6 +66,13 @@ export type RoutedChild = Pick<
 
 /** How far to walk when each slot already holds a route that has left `PLANNED`. */
 const MAX_SLOT_ATTEMPTS = 48;
+
+const ROUTE_RANK: Record<RouteStatus, number> = {
+  [RouteStatus.PLANNED]: 0,
+  [RouteStatus.IN_PROGRESS]: 1,
+  [RouteStatus.COMPLETED]: 2,
+  [RouteStatus.CANCELLED]: 3,
+};
 
 @Injectable()
 export class RoutesService {
@@ -107,6 +119,111 @@ export class RoutesService {
       .sort({ createdAt: 1, id: 1 })
       .lean<Route[]>()
       .exec();
+  }
+
+  /** The non-deleted route with this public id; `404` when there is none. */
+  async findById(id: string): Promise<Route> {
+    const route = await this.routeModel
+      .findOne({ id, deletedAt: null })
+      .lean<Route>()
+      .exec();
+    if (!route) {
+      throw new NotFoundException(`Route ${id} not found`);
+    }
+    return route;
+  }
+
+  /** Copies a newly assigned barcode onto every non-deleted route row of the item. */
+  async setItemBarcode(itemId: string, barcode: string): Promise<void> {
+    await this.routeModel
+      .updateMany(
+        { deletedAt: null, 'items.itemId': itemId },
+        { $set: { 'items.$[row].barcode': barcode } },
+        { arrayFilters: [{ 'row.itemId': itemId }] },
+      )
+      .exec();
+  }
+
+  /**
+   * The route half of a handled dock action (docs/scanning-flows.md §4): it marks the
+   * item's row (`leftAt`, `arrivedAt` or `missingLocationId`), then recomputes the two
+   * stops and the route status from the rows. Statuses only move forward, so running it
+   * twice writes the same values.
+   */
+  async applyHandled(event: ItemActionEvent): Promise<void> {
+    const route = await this.routeModel.findOne({
+      id: event.routeId,
+      deletedAt: null,
+    });
+    if (!route) {
+      throw new NotFoundException(`Route ${event.routeId} not found`);
+    }
+    const row = route.items.find(
+      (entry) =>
+        entry.itemId === event.itemId && entry.shipmentId === event.legId,
+    );
+    if (!row) {
+      throw new Error(
+        `Item ${event.itemId} on leg ${event.legId} is not on route ${route.id}`,
+      );
+    }
+    const now = new Date();
+    if (
+      event.action === DockEventType.MANUAL_PICKUP ||
+      event.action === DockEventType.SCAN_OUTBOUND
+    ) {
+      row.leftAt ??= now;
+    } else if (
+      event.action === DockEventType.SCAN_INBOUND ||
+      event.action === DockEventType.MANUAL_DELIVERY
+    ) {
+      row.arrivedAt ??= now;
+    } else {
+      row.missingLocationId = event.locationId;
+    }
+
+    const items = await this.itemsService.findByIds(
+      route.items.map((entry) => entry.itemId),
+    );
+    const isException = new Set(
+      items
+        .filter((item) => item.status === ItemStatus.EXCEPTION)
+        .map((item) => item.id),
+    );
+    const expected = route.items.filter(
+      (entry) => !isException.has(entry.itemId),
+    );
+    const { origin, destination } = routeEnds(route);
+    raisePoint(
+      origin,
+      stopStatus(route.items, expected, origin, (entry) => !!entry.leftAt),
+      now,
+    );
+    raisePoint(
+      destination,
+      stopStatus(
+        route.items,
+        expected,
+        destination,
+        (entry) => !!entry.arrivedAt,
+      ),
+      now,
+    );
+
+    let target: RouteStatus | null = null;
+    if (destination.status === DeliveryPointStatus.COMPLETED) {
+      target = RouteStatus.COMPLETED;
+    } else if (route.items.some((entry) => entry.leftAt || entry.arrivedAt)) {
+      target = RouteStatus.IN_PROGRESS;
+    }
+    if (target && ROUTE_RANK[target] > ROUTE_RANK[route.status]) {
+      route.status = target;
+      route.actualWindow.from ??= now;
+      if (target === RouteStatus.COMPLETED) {
+        route.actualWindow.to ??= now;
+      }
+    }
+    await route.save();
   }
 
   /**
@@ -849,4 +966,25 @@ function assertStopsInsideRoute(route: {
   if (outside) {
     throw new Error('A stop lists a shipment that is not on the route');
   }
+}
+
+/**
+ * A stop is PENDING until an item is handled there (or marked missing there),
+ * COMPLETED when every expected item is handled, PROCESSING in between.
+ */
+function stopStatus(
+  rows: RouteItem[],
+  expected: RouteItem[],
+  stop: RouteStop,
+  handled: (row: RouteItem) => boolean,
+): DeliveryPointStatus {
+  const touched =
+    rows.some(handled) ||
+    rows.some((row) => row.missingLocationId === stop.locationId);
+  if (!touched) {
+    return DeliveryPointStatus.PENDING;
+  }
+  return expected.every(handled)
+    ? DeliveryPointStatus.COMPLETED
+    : DeliveryPointStatus.PROCESSING;
 }

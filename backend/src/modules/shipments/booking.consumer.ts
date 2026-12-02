@@ -15,8 +15,8 @@ import {
   MAX_BOOKING_ATTEMPTS,
   RETRY_HEADER,
   SHIPMENT_BOOKED_ROUTING_KEY,
-} from '../dock-tasks/dock-events.constants';
-import { RabbitMqService } from '../dock-tasks/rabbitmq.service';
+} from '../messaging/messaging.constants';
+import { RabbitMqService } from '../messaging/rabbitmq.service';
 import { refreshBatchStatus } from './booking-batch.status';
 import { BookingRowBody } from './booking-workbook';
 import { CreateShipmentDto } from './dto/create-shipment.dto';

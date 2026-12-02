@@ -9,8 +9,8 @@ import {
   PLANNING_FAILED_ROUTING_KEY,
   RETRY_HEADER,
   SHIPMENT_BOOKED_ROUTING_KEY,
-} from '../dock-tasks/dock-events.constants';
-import { RabbitMqService } from '../dock-tasks/rabbitmq.service';
+} from '../messaging/messaging.constants';
+import { RabbitMqService } from '../messaging/rabbitmq.service';
 import { refreshBatchStatus } from './booking-batch.status';
 import { BookingBatch } from './schemas/booking-batch.schema';
 import { ShipmentsService } from './shipments.service';

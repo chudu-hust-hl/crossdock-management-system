@@ -374,6 +374,7 @@ describe('Swagger document', () => {
       '403',
       '404',
       '409',
+      '503',
     ]);
     expect(responses('/dock-tasks/photo', 'post')).toEqual([
       '201',
@@ -381,6 +382,7 @@ describe('Swagger document', () => {
       '401',
       '403',
       '404',
+      '409',
       '413',
       '503',
     ]);
@@ -391,7 +393,7 @@ describe('Swagger document', () => {
       '403',
       '404',
     ]);
-    for (const action of ['pickup', 'scan', 'missing', 'delivery']) {
+    for (const action of ['pickup', 'scan', 'photo', 'missing', 'delivery']) {
       const created = document.paths[`/dock-tasks/${action}`].post!.responses[
         '201'
       ] as {
@@ -407,18 +409,6 @@ describe('Swagger document', () => {
       items: { $ref: '#/components/schemas/DockTaskRowResponse' },
     });
 
-    const photoCreated = document.paths['/dock-tasks/photo'].post!.responses[
-      '201'
-    ] as { content: Record<string, { schema: unknown }> };
-    expect(photoCreated.content['application/json'].schema).toEqual({
-      $ref: '#/components/schemas/PhotoActionResponse',
-    });
-    expect(schema('PhotoActionResponse').required).toEqual([
-      'completedTasks',
-      'pendingTasks',
-      'photo',
-    ]);
-
     const body = (path: string) =>
       document.paths[path].post!.requestBody as {
         content: Record<string, { schema: unknown }>;
@@ -428,11 +418,7 @@ describe('Swagger document', () => {
         schema: { $ref: '#/components/schemas/AssignBarcodeDto' },
       },
     });
-    expect(schema('AssignBarcodeDto').required).toEqual([
-      'routeId',
-      'locationId',
-      'itemId',
-    ]);
+    expect(schema('AssignBarcodeDto').required).toEqual(['taskId']);
     expect(schema('BarcodeResponse').required).toEqual(['barcode']);
     const barcodeOk = document.paths['/dock-tasks/barcode'].post!.responses[
       '200'
@@ -447,23 +433,14 @@ describe('Swagger document', () => {
         schema: { $ref: '#/components/schemas/ScanDto' },
       },
     });
-    expect(schema('ScanDto').required).toEqual([
-      'routeId',
-      'locationId',
-      'barcode',
-    ]);
+    expect(schema('ScanDto').required).toEqual(['taskId', 'barcode']);
     expect(Object.keys(schema('ScanDto').properties!)).not.toContain('photo');
     expect(body('/dock-tasks/photo').content).toEqual({
       'multipart/form-data': {
         schema: { $ref: '#/components/schemas/PhotoFormDto' },
       },
     });
-    expect(schema('PhotoFormDto').required).toEqual([
-      'routeId',
-      'locationId',
-      'scanTaskId',
-      'photo',
-    ]);
+    expect(schema('PhotoFormDto').required).toEqual(['taskId', 'photo']);
     expect(schema('PhotoFormDto').properties!.photo).toMatchObject({
       type: 'string',
       format: 'binary',
@@ -490,7 +467,6 @@ describe('Swagger document', () => {
         'itemUnit',
         'weight',
         'weightUnit',
-        'scannedAt',
       ]),
     );
 

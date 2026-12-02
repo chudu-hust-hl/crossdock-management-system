@@ -1,45 +1,37 @@
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
-import { Item, ItemSchema } from '../items/schemas/item.schema';
+import { ItemsModule } from '../items/items.module';
 import { LocationsModule } from '../locations/locations.module';
+import { MessagingModule } from '../messaging/messaging.module';
 import { MetadataModule } from '../metadata/metadata.module';
-import { Route, RouteSchema } from '../routes/schemas/route.schema';
-import { Shipment, ShipmentSchema } from '../shipments/schemas/shipment.schema';
+import { RoutesModule } from '../routes/routes.module';
+import { ShipmentsModule } from '../shipments/shipments.module';
 import { UsersModule } from '../users/users.module';
-import { DockEventsPublisher } from './dock-events.publisher';
+import { DockTaskConsumer } from './dock-task.consumer';
 import { DockTasksController } from './dock-tasks.controller';
 import { DockTasksService } from './dock-tasks.service';
-import { RabbitMqService } from './rabbitmq.service';
-import { RollupConsumer } from './rollup.consumer';
 import { DockTask, DockTaskSchema } from './schemas/dock-task.schema';
-import { StatusRollupService } from './status-rollup.service';
 
 /**
- * The dock actions, the RabbitMQ publisher and the rollup consumer. Besides its own
- * `dock_tasks`, it registers Item, Route and Shipment: the actions write items and the
- * rollup writes routes and shipments, each from one service (docs/scanning-flows.md §10).
+ * The dock actions and the consumer of `dock.task.completed`. It owns `dock_tasks` and
+ * registers no other model: items, routes and shipments are read and written through
+ * their own services and their own consumers (docs/architecture.md §3).
  */
 @Module({
   imports: [
     MongooseModule.forFeature([
       { name: DockTask.name, schema: DockTaskSchema },
-      { name: Item.name, schema: ItemSchema },
-      { name: Route.name, schema: RouteSchema },
-      { name: Shipment.name, schema: ShipmentSchema },
     ]),
+    ItemsModule,
     LocationsModule,
+    MessagingModule,
     MetadataModule,
+    RoutesModule,
+    ShipmentsModule,
     // For AuthGuard on every dock endpoint.
     UsersModule,
   ],
   controllers: [DockTasksController],
-  providers: [
-    DockTasksService,
-    StatusRollupService,
-    RabbitMqService,
-    DockEventsPublisher,
-    RollupConsumer,
-  ],
-  exports: [RabbitMqService],
+  providers: [DockTasksService, DockTaskConsumer],
 })
 export class DockTasksModule {}

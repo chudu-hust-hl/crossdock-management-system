@@ -29,9 +29,7 @@ import {
   DockActionResult,
   DockDirection,
   DockRoute,
-  DockTask,
   DockTaskRow,
-  PhotoActionResult,
   RouteView,
   UserRole,
 } from '../api/api.models';
@@ -49,7 +47,7 @@ const CAN_SCAN: readonly UserRole[] = ['SYS_ADMIN', 'DOCK_OPERATOR'];
 
 /** The same decoded code within this many milliseconds is ignored. */
 const REPEAT_MS = 1000;
-/** After a committed photo or a missing mark, the dock list is reloaded this often. */
+/** After the last task of an item or a missing mark, the dock list and the tasks are reloaded this often. */
 const RELOAD_MS = 500;
 const RELOAD_TIMES = 6;
 
@@ -66,10 +64,20 @@ interface DockWorkView {
   view: RouteView;
 }
 
-/** One identity row in Waiting or Not arrived. */
+/** The scan task and the PHOTO task of one item at this dock: the two tasks of one scan-in or scan-out. */
+interface TaskPair {
+  scan: DockTaskRow;
+  photo: DockTaskRow | null;
+  missing: boolean;
+}
+
+/** One identity row in Waiting or Not arrived. `key` is the scan task id. */
 interface WaitingRow {
   key: string;
   itemId: string;
+  scanTaskId: string;
+  /** The PHOTO task of the same item; null when the row is not arrived. */
+  photoTaskId: string | null;
   itemCode: string | null;
   shipmentCode: string | null;
   description: string | null;
@@ -172,21 +180,32 @@ export class DockWork {
     { initialValue: null },
   );
 
-  private readonly pending = linkedSignal<DockTaskRow[]>(() => {
+  /** Every task of this route at this dock: scan, PHOTO and EXCEPTION, pending and completed. */
+  private readonly rows = linkedSignal<DockTaskRow[]>(() => {
     const state = this.tasks();
-    return state?.status === 'loaded' ? state.data.pending : [];
+    return state?.status === 'loaded' ? [...state.data.pending, ...state.data.completed] : [];
   });
 
-  private readonly completed = linkedSignal<DockTaskRow[]>(() => {
-    const state = this.tasks();
-    return state?.status === 'loaded' ? state.data.completed : [];
-  });
-
-  /** Pending scan tasks. Next is Label, then Scan, then Photo. */
-  protected readonly waiting = computed<WaitingRow[]>(() =>
-    this.pending()
+  /** One pair per scan task, with the PHOTO task of the same item. */
+  private readonly pairs = computed<TaskPair[]>(() => {
+    const all = this.rows();
+    const missing = new Set(
+      all.filter((row) => row.type === 'EXCEPTION').map((row) => row.itemId),
+    );
+    return all
       .filter((row) => row.type === 'SCAN_INBOUND' || row.type === 'SCAN_OUTBOUND')
-      .map((row) => this.waitingFromTask(row)),
+      .map((scan) => ({
+        scan,
+        photo: all.find((row) => row.type === 'PHOTO' && row.itemId === scan.itemId) ?? null,
+        missing: missing.has(scan.itemId),
+      }));
+  });
+
+  /** Pairs with a task still to do. Next is Label, then Scan, then Photo. */
+  protected readonly waiting = computed<WaitingRow[]>(() =>
+    this.pairs()
+      .filter((pair) => !pair.missing && !isFinished(pair))
+      .map((pair) => this.waitingFromPair(pair)),
   );
 
   /**
@@ -201,7 +220,7 @@ export class DockWork {
     if (!current || current.status !== 'loaded') {
       return [];
     }
-    const known = [...this.pending(), ...this.completed()];
+    const known = this.rows();
     const departed = new Set(
       known.filter((row) => row.type === 'SCAN_OUTBOUND').map((row) => row.itemId),
     );
@@ -216,6 +235,8 @@ export class DockWork {
       .map((item) => ({
         key: item.itemId,
         itemId: item.itemId,
+        scanTaskId: '',
+        photoTaskId: null as string | null,
         itemCode: item.itemCode,
         shipmentCode: codeOf.get(item.shipmentId) ?? null,
         description: item.description ?? null,
@@ -227,29 +248,30 @@ export class DockWork {
       }));
   });
 
-  /** Completed scans, and missing marks. A missing item is not also "Scanned". */
+  /** Finished pairs, and missing marks. A missing item is not also "Scanned". */
   protected readonly done = computed((): {
     key: string;
     itemCode: string | null;
     shipmentCode: string | null;
     result: 'Scanned' | 'Missing';
   }[] => {
-    const missing = new Set(
-      this.completed().filter((row) => row.type === 'EXCEPTION').map((row) => row.itemId),
-    );
-    return this.completed()
-      .filter(
-        (row) =>
-          row.type === 'EXCEPTION' ||
-          ((row.type === 'SCAN_INBOUND' || row.type === 'SCAN_OUTBOUND') &&
-            !missing.has(row.itemId)),
-      )
+    const scanned = this.pairs()
+      .filter((pair) => !pair.missing && isFinished(pair))
+      .map((pair) => ({
+        key: pair.scan.id,
+        itemCode: pair.scan.itemCode,
+        shipmentCode: pair.scan.shipmentCode,
+        result: 'Scanned' as const,
+      }));
+    const missing = this.rows()
+      .filter((row) => row.type === 'EXCEPTION')
       .map((row) => ({
         key: row.id,
         itemCode: row.itemCode,
         shipmentCode: row.shipmentCode,
-        result: row.type === 'EXCEPTION' ? 'Missing' : 'Scanned',
+        result: 'Missing' as const,
       }));
+    return [...scanned, ...missing];
   });
 
   /** One card per shipment that has work, a not-arrived item, or a finished item here. */
@@ -323,7 +345,7 @@ export class DockWork {
   protected readonly noteFor = signal<string | null>(null);
 
   private readonly video = viewChild<ElementRef<HTMLVideoElement>>('camera');
-  /** The scan task the photo camera is committing. */
+  /** The PHOTO task the photo camera is completing. */
   private readonly photoTaskId = signal<string | null>(null);
   /** Set while a single row's Scan is open. Null during bulk scan. */
   private readonly scanItemId = signal<string | null>(null);
@@ -402,15 +424,11 @@ export class DockWork {
     this.busy.set(true);
     this.error.set(null);
     this.api
-      .assignBarcode({
-        routeId: this.routeId(),
-        locationId: this.locationId(),
-        itemId: row.itemId,
-      })
+      .assignBarcode({ taskId: row.scanTaskId })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
-          this.pending.update((rows) =>
+          this.rows.update((rows) =>
             rows.map((entry) =>
               entry.itemId === row.itemId ? { ...entry, barcode: result.barcode } : entry,
             ),
@@ -455,15 +473,15 @@ export class DockWork {
     this.beginBarcode();
   }
 
-  /** Opens the photo camera for one item that is already matched. */
+  /** Opens the photo camera for one item that is ready for its photo. */
   protected openPhoto(row: WaitingRow): void {
-    if (!this.canScan() || row.next !== 'Photo' || this.busy()) {
+    if (!this.canScan() || row.next !== 'Photo' || !row.photoTaskId || this.busy()) {
       return;
     }
     this.camera.stop();
     this.bulk.set(false);
     this.scanItemId.set(null);
-    this.photoTaskId.set(row.key);
+    this.photoTaskId.set(row.photoTaskId);
     this.miss.set(false);
     this.error.set(null);
     this.clearPreview();
@@ -514,12 +532,13 @@ export class DockWork {
     this.miss.set(false);
     this.error.set(null);
     this.busy.set(true);
+    const stopStatus = this.row()?.stopStatus;
     this.api
-      .scan({ routeId: this.routeId(), locationId: this.locationId(), barcode: code })
+      .scan({ taskId: task.scanTaskId, barcode: code })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
-          this.markMatched(task.key, result);
+          this.applyCompleted(task.itemId, result, stopStatus);
           this.busy.set(false);
           if (!leaveOpen) {
             this.scanItemId.set(null);
@@ -583,25 +602,26 @@ export class DockWork {
 
   protected savePhoto(): void {
     const photo = this.photo;
-    const scanTaskId = this.photoTaskId();
-    if (!photo || !scanTaskId || this.busy()) {
+    const photoTaskId = this.photoTaskId();
+    if (!photo || !photoTaskId || this.busy()) {
       return;
     }
+    const itemId = this.rows().find((row) => row.id === photoTaskId)?.itemId;
     this.error.set(null);
     this.busy.set(true);
     const stopStatus = this.row()?.stopStatus;
     this.api
-      .addPhoto(
-        { routeId: this.routeId(), locationId: this.locationId(), scanTaskId },
-        photo,
-      )
+      .addPhoto({ taskId: photoTaskId }, photo)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
-          this.applyPhoto(scanTaskId, result);
+          this.applyCompleted(itemId, result, stopStatus);
+          this.photoTaskId.set(null);
+          this.cameraWanted.set(null);
+          this.bulk.set(false);
+          this.stage.set('closed');
           this.clearPreview();
           this.busy.set(false);
-          this.reloadStopStatus(stopStatus);
         },
         error: (error: unknown) => {
           this.error.set(errorMessage(error));
@@ -640,7 +660,7 @@ export class DockWork {
           this.applyMissing(itemId, result);
           this.noteFor.set(null);
           this.busy.set(false);
-          this.reloadStopStatus(stopStatus);
+          this.reloadAfterAction(stopStatus);
         },
         error: (error: unknown) => {
           this.error.set(errorMessage(error));
@@ -649,55 +669,41 @@ export class DockWork {
       });
   }
 
-  private markMatched(taskId: string, result: DockActionResult): void {
-    const returned = result.pendingTasks.find((task) => task.id === taskId);
-    const scannedAt = returned?.metadata?.scannedAt ?? new Date().toISOString();
-    this.pending.update((rows) =>
-      rows.map((row) => (row.id === taskId ? { ...row, scannedAt } : row)),
+  /**
+   * Marks the tasks the answer completed. When that finishes both tasks of the
+   * item, a queue creates the next tasks and updates the statuses, so the page
+   * reloads the tasks and the stop until the stop changes.
+   */
+  private applyCompleted(
+    itemId: string | undefined,
+    result: DockActionResult,
+    stopStatus: string | undefined,
+  ): void {
+    const ids = new Set(result.completedTasks.map((task) => task.id));
+    this.rows.update((rows) =>
+      rows.map((row) => (ids.has(row.id) ? { ...row, status: 'COMPLETED' as const } : row)),
     );
-  }
-
-  /** Moves the committed scan to Done and keeps a next task only at this dock and route. */
-  private applyPhoto(scanTaskId: string, result: PhotoActionResult): void {
-    const current = this.pending().find((row) => row.id === scanTaskId);
-    this.pending.update((rows) => rows.filter((row) => row.id !== scanTaskId));
-    if (current) {
-      this.completed.update((rows) => [
-        ...rows,
-        { ...current, type: current.type, scannedAt: current.scannedAt },
-      ]);
+    const pair = this.pairs().find((entry) => entry.scan.itemId === itemId);
+    if (pair && isFinished(pair)) {
+      this.reloadAfterAction(stopStatus);
     }
-    const added = result.pendingTasks
-      .filter(
-        (task) =>
-          task.routeId === this.routeId() &&
-          task.locationId === this.locationId() &&
-          (task.type === 'SCAN_INBOUND' || task.type === 'SCAN_OUTBOUND'),
-      )
-      .map((task) => this.rowFromTask(task));
-    if (added.length > 0) {
-      this.pending.update((rows) => [
-        ...rows,
-        ...added.filter((row) => !rows.some((existing) => existing.id === row.id)),
-      ]);
-    }
-    this.photoTaskId.set(null);
-    this.cameraWanted.set(null);
-    this.bulk.set(false);
-    this.stage.set('closed');
   }
 
   private applyMissing(itemId: string, result: DockActionResult): void {
     const source =
-      this.pending().find((row) => row.itemId === itemId) ??
-      this.notArrivedRow(itemId);
-    this.pending.update((rows) => rows.filter((row) => row.itemId !== itemId));
+      this.rows().find((row) => row.itemId === itemId) ?? this.notArrivedRow(itemId);
     const exception = result.completedTasks.find((task) => task.type === 'EXCEPTION');
-    this.completed.update((rows) => [
-      ...rows.filter((row) => row.itemId !== itemId || row.type === 'EXCEPTION'),
+    const closesPhoto = this.rows().some(
+      (row) => row.id === this.photoTaskId() && row.itemId === itemId,
+    );
+    this.rows.update((rows) => [
+      ...rows.map((row) =>
+        row.itemId === itemId ? { ...row, status: 'COMPLETED' as const } : row,
+      ),
       {
         id: exception?.id ?? itemId,
         type: 'EXCEPTION',
+        status: 'COMPLETED',
         itemId,
         itemCode: source?.itemCode ?? null,
         barcode: null,
@@ -706,11 +712,9 @@ export class DockWork {
         itemUnit: null,
         weight: null,
         weightUnit: null,
-        scannedAt: null,
       },
     ]);
-    const taskId = source && 'id' in source ? source.id : undefined;
-    if (taskId && this.photoTaskId() === taskId) {
+    if (closesPhoto) {
       this.camera.stop();
       this.cameraWanted.set(null);
       this.photoTaskId.set(null);
@@ -723,11 +727,11 @@ export class DockWork {
   }
 
   /** Label only on an inbound row that has no barcode yet. Outbound is never Label. */
-  private nextOf(row: DockTaskRow): WaitingRow['next'] {
-    if (row.scannedAt) {
+  private nextOf(pair: TaskPair): WaitingRow['next'] {
+    if (pair.scan.status === 'COMPLETED') {
       return 'Photo';
     }
-    if (row.type === 'SCAN_OUTBOUND' || row.barcode) {
+    if (pair.scan.type === 'SCAN_OUTBOUND' || pair.scan.barcode) {
       return 'Scan';
     }
     return 'Label';
@@ -750,10 +754,13 @@ export class DockWork {
     printLabels(labels);
   }
 
-  private waitingFromTask(row: DockTaskRow): WaitingRow {
+  private waitingFromPair(pair: TaskPair): WaitingRow {
+    const row = pair.scan;
     return {
       key: row.id,
       itemId: row.itemId,
+      scanTaskId: row.id,
+      photoTaskId: pair.photo?.id ?? null,
       itemCode: row.itemCode,
       shipmentCode: row.shipmentCode,
       description: row.description,
@@ -761,23 +768,7 @@ export class DockWork {
       weight: row.weight,
       weightUnit: row.weightUnit,
       barcode: row.barcode,
-      next: this.nextOf(row),
-    };
-  }
-
-  private rowFromTask(task: DockTask): DockTaskRow {
-    return {
-      id: task.id,
-      type: task.type,
-      itemId: task.itemId,
-      itemCode: null,
-      barcode: null,
-      shipmentCode: null,
-      description: null,
-      itemUnit: null,
-      weight: null,
-      weightUnit: null,
-      scannedAt: task.metadata?.scannedAt ?? null,
+      next: this.nextOf(pair),
     };
   }
 
@@ -806,29 +797,44 @@ export class DockWork {
   }
 
   /**
-   * The rollup runs after the photo or the missing mark, so the stop status
-   * is reloaded until it changes. The page never sets a status itself.
+   * The statuses and the next tasks come from queues, so the stop status and the
+   * tasks are reloaded until the stop changes. The page never sets a status itself.
    */
-  private reloadStopStatus(before: string | undefined): void {
+  private reloadAfterAction(before: string | undefined): void {
     this.reload?.unsubscribe();
+    const locationId = this.locationId();
+    const routeId = this.routeId();
     this.reload = timer(RELOAD_MS, RELOAD_MS)
       .pipe(
         take(RELOAD_TIMES),
         concatMap(() =>
-          this.api.getDockRoutes(this.locationId(), {
-            direction: this.direction(),
-            page: 1,
-            limit: 100,
+          forkJoin({
+            page: this.api.getDockRoutes(locationId, {
+              direction: this.direction(),
+              page: 1,
+              limit: 100,
+            }),
+            pending: this.api.getDockTasks({ locationId, routeId, status: 'PENDING' }),
+            completed: this.api.getDockTasks({ locationId, routeId, status: 'COMPLETED' }),
           }),
         ),
-        map((page) => page.items.find((item) => item.id === this.routeId()) ?? null),
-        takeWhile((row) => row !== null && row.stopStatus === before, true),
+        takeWhile(
+          ({ page }) => {
+            const row = page.items.find((item) => item.id === routeId) ?? null;
+            return row !== null && row.stopStatus === before;
+          },
+          true,
+        ),
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe({
-        next: (row) => {
+        next: ({ page, pending, completed }) => {
+          const row = page.items.find((item) => item.id === routeId) ?? null;
           if (row) {
             this.reloadedRow.set(row);
+          }
+          if (!this.busy()) {
+            this.rows.set([...pending, ...completed]);
           }
         },
         error: (error: unknown) => this.error.set(errorMessage(error)),
@@ -848,6 +854,13 @@ export class DockWork {
     const roles = this.session.user()?.roles ?? [];
     return roles.some((role) => allowed.includes(role));
   }
+}
+
+/** Both tasks of the item are COMPLETED. A pair with no PHOTO task is finished with its scan. */
+function isFinished(pair: TaskPair): boolean {
+  return (
+    pair.scan.status === 'COMPLETED' && (pair.photo === null || pair.photo.status === 'COMPLETED')
+  );
 }
 
 function cameraError(error: unknown): string {

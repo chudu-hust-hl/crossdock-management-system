@@ -3,20 +3,9 @@ import { IsUlid } from '../../../common/decorators/is-ulid.decorator';
 
 /** The text fields of `POST /dock-tasks/photo` (multipart/form-data). */
 export class PhotoDto {
-  @ApiProperty({ description: 'ULID of the route of the scan.' })
+  @ApiProperty({ description: 'ULID of the PENDING PHOTO task.' })
   @IsUlid()
-  routeId!: string;
-
-  @ApiProperty({ description: 'ULID of the dock Location of the scan.' })
-  @IsUlid()
-  locationId!: string;
-
-  @ApiProperty({
-    description:
-      'ULID of the COMPLETED SCAN_INBOUND or SCAN_OUTBOUND task this photo illustrates.',
-  })
-  @IsUlid()
-  scanTaskId!: string;
+  taskId!: string;
 }
 
 /** The whole form, for Swagger only: the photo is read by the file interceptor. */

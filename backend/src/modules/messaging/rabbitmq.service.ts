@@ -13,6 +13,7 @@ import {
   connect,
   ConsumeMessage,
 } from 'amqplib';
+import { generateUlid } from '../../common/utils/ulid.util';
 import { AppConfig } from '../../config/configuration';
 import {
   BOOKING_DEAD_LETTER_QUEUE,
@@ -20,21 +21,27 @@ import {
   BOOKING_QUEUE,
   BOOKING_ROUTING_KEY,
   DEAD_LETTER_EXCHANGE,
+  DOCK_CHAIN_QUEUES,
+  EVENTS_EXCHANGE,
+  MAX_CHAIN_ATTEMPTS,
   PLANNING_DEAD_LETTER_QUEUE,
   PLANNING_FAILED_ROUTING_KEY,
   PLANNING_QUEUE,
+  RETRY_HEADER,
   SHIPMENT_BOOKED_ROUTING_KEY,
-  EVENTS_EXCHANGE,
-  ROLLUP_DEAD_LETTER_QUEUE,
-  ROLLUP_FAILED_ROUTING_KEY,
-  ROLLUP_QUEUE,
-  ROUTING_KEYS,
-} from './dock-events.constants';
+} from './messaging.constants';
+
+/** A queue of the dock chain (`crossdock.dock-tasks`, `crossdock.items`, ...). */
+export type DockChainQueue = keyof typeof DOCK_CHAIN_QUEUES;
 
 /**
  * The only class that uses amqplib. When RABBITMQ_URL is set it connects once at
  * startup and declares the topology of docs/scanning-flows.md §8. Without the URL,
  * or when the broker cannot be reached, the API still runs and `publish()` answers 503.
+ *
+ * `consume()` is the one place that retries a failed dock-chain message and moves it to
+ * the queue's dead-letter queue after the third failure. The booking and planning
+ * consumers keep their own handling.
  */
 @Injectable()
 export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
@@ -43,8 +50,6 @@ export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
   private connection: ChannelModel | null = null;
   /** Publishes and waits for the broker to confirm each message. */
   private publishChannel: ConfirmChannel | null = null;
-  /** Consumes `crossdock.rollup` with prefetch 1. */
-  private consumeChannel: Channel | null = null;
   /** Consumes `crossdock.booking` with its own prefetch of 1. */
   private bookingChannel: Channel | null = null;
   /** Consumes `crossdock.planning` with its own prefetch of 1. */
@@ -71,11 +76,9 @@ export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
         this.forgetConnection();
       });
       this.publishChannel = await this.connection.createConfirmChannel();
-      this.consumeChannel = await this.connection.createChannel();
       this.bookingChannel = await this.connection.createChannel();
       this.planningChannel = await this.connection.createChannel();
       await this.declareTopology(this.publishChannel);
-      await this.consumeChannel.prefetch(1);
       await this.bookingChannel.prefetch(1);
       await this.planningChannel.prefetch(1);
       this.logger.log('Connected to RabbitMQ (RABBITMQ_URL).');
@@ -123,24 +126,100 @@ export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
     await this.publishChannel!.waitForConfirms();
   }
 
-  /** Starts the consumer of a queue. Returns false when not connected. */
+  /**
+   * Publishes one dock-chain event to `crossdock.events`. `eventId` (a new ULID, for
+   * the log line only) and `occurredAt` are added to the fields.
+   */
+  async publishEvent(
+    routingKey: string,
+    fields: Record<string, unknown>,
+  ): Promise<void> {
+    const event = {
+      eventId: generateUlid(),
+      occurredAt: new Date().toISOString(),
+      ...fields,
+    };
+    await this.publish(
+      EVENTS_EXCHANGE,
+      routingKey,
+      Buffer.from(JSON.stringify(event)),
+    );
+  }
+
+  /**
+   * Starts the consumer of a dock-chain queue (prefetch 1, its own channel). The message
+   * is acked after `handle` succeeded, or after it was handed on: published again with
+   * `x-retry` increased by 1, or, after the third failure, to the dead-letter exchange.
+   * Returns false when not connected.
+   */
   async consume(
-    queue: string,
-    onMessage: (message: ConsumeMessage) => Promise<void>,
+    queue: DockChainQueue,
+    handle: (content: Buffer) => Promise<void>,
   ): Promise<boolean> {
-    if (!this.consumeChannel) {
+    if (!this.connection) {
       return false;
     }
-    await this.consumeChannel.consume(queue, (message) => {
+    const channel = await this.connection.createChannel();
+    await channel.prefetch(1);
+    await channel.consume(queue, (message) => {
       if (message) {
-        void onMessage(message);
+        void this.handleChainMessage(channel, queue, message, handle);
       }
     });
     return true;
   }
 
-  ack(message: ConsumeMessage): void {
-    this.consumeChannel?.ack(message);
+  private async handleChainMessage(
+    channel: Channel,
+    queue: DockChainQueue,
+    message: ConsumeMessage,
+    handle: (content: Buffer) => Promise<void>,
+  ): Promise<void> {
+    try {
+      await handle(message.content);
+    } catch (error) {
+      try {
+        await this.retryOrDeadLetter(queue, message, error as Error);
+      } catch (publishError) {
+        // Not acked: the broker delivers it again once the channel is back.
+        this.logger.error(
+          `Could not hand on a failed ${queue} message: ${(publishError as Error).message}`,
+        );
+        return;
+      }
+    }
+    try {
+      channel.ack(message);
+    } catch (ackError) {
+      this.logger.error(
+        `Could not ack a ${queue} message: ${(ackError as Error).message}`,
+      );
+    }
+  }
+
+  private async retryOrDeadLetter(
+    queue: DockChainQueue,
+    message: ConsumeMessage,
+    error: Error,
+  ): Promise<void> {
+    const { routingKey, failedRoutingKey } = DOCK_CHAIN_QUEUES[queue];
+    const failures =
+      Number(message.properties.headers?.[RETRY_HEADER] ?? 0) + 1;
+    const headers = { [RETRY_HEADER]: failures };
+    if (failures >= MAX_CHAIN_ATTEMPTS) {
+      this.logger.error(
+        `${queue} failed ${failures} times, moved to its dead-letter queue: ${error.message}`,
+      );
+      await this.publish(
+        DEAD_LETTER_EXCHANGE,
+        failedRoutingKey,
+        message.content,
+        headers,
+      );
+      return;
+    }
+    this.logger.warn(`${queue} failed (attempt ${failures}): ${error.message}`);
+    await this.publish(EVENTS_EXCHANGE, routingKey, message.content, headers);
   }
 
   /** Starts the consumer of `crossdock.booking`. Returns false when not connected. */
@@ -189,20 +268,22 @@ export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
     await channel.assertExchange(DEAD_LETTER_EXCHANGE, 'direct', {
       durable: true,
     });
-    await channel.assertQueue(ROLLUP_QUEUE, {
-      durable: true,
-      deadLetterExchange: DEAD_LETTER_EXCHANGE,
-      deadLetterRoutingKey: ROLLUP_FAILED_ROUTING_KEY,
-    });
-    for (const routingKey of Object.values(ROUTING_KEYS)) {
-      await channel.bindQueue(ROLLUP_QUEUE, EVENTS_EXCHANGE, routingKey);
+    for (const [queue, { routingKey, failedRoutingKey }] of Object.entries(
+      DOCK_CHAIN_QUEUES,
+    )) {
+      await channel.assertQueue(queue, {
+        durable: true,
+        deadLetterExchange: DEAD_LETTER_EXCHANGE,
+        deadLetterRoutingKey: failedRoutingKey,
+      });
+      await channel.bindQueue(queue, EVENTS_EXCHANGE, routingKey);
+      await channel.assertQueue(`${queue}.dlq`, { durable: true });
+      await channel.bindQueue(
+        `${queue}.dlq`,
+        DEAD_LETTER_EXCHANGE,
+        failedRoutingKey,
+      );
     }
-    await channel.assertQueue(ROLLUP_DEAD_LETTER_QUEUE, { durable: true });
-    await channel.bindQueue(
-      ROLLUP_DEAD_LETTER_QUEUE,
-      DEAD_LETTER_EXCHANGE,
-      ROLLUP_FAILED_ROUTING_KEY,
-    );
     await channel.assertQueue(BOOKING_QUEUE, {
       durable: true,
       deadLetterExchange: DEAD_LETTER_EXCHANGE,
@@ -248,7 +329,6 @@ export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
   private forgetConnection(): void {
     this.connection = null;
     this.publishChannel = null;
-    this.consumeChannel = null;
     this.bookingChannel = null;
     this.planningChannel = null;
   }

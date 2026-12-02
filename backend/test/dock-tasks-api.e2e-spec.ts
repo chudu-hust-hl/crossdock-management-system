@@ -1,4 +1,8 @@
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import {
+  INestApplication,
+  ServiceUnavailableException,
+  ValidationPipe,
+} from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { getModelToken } from '@nestjs/mongoose';
 import { Test, TestingModule } from '@nestjs/testing';
@@ -12,17 +16,19 @@ import { App } from 'supertest/types';
 import { generateUlid } from '../src/common/utils/ulid.util';
 import { validationPipeOptions } from '../src/config/validation.config';
 import { AuthModule } from '../src/modules/auth/auth.module';
-import { DockEventFields } from '../src/modules/dock-tasks/dock-event.message';
-import { DockEventsPublisher } from '../src/modules/dock-tasks/dock-events.publisher';
+import { DockTaskConsumer } from '../src/modules/dock-tasks/dock-task.consumer';
 import { DockTasksModule } from '../src/modules/dock-tasks/dock-tasks.module';
+import { DockTasksService } from '../src/modules/dock-tasks/dock-tasks.service';
 import {
   DockActionResponse,
   DockTaskRowResponse,
-  PhotoActionResponse,
 } from '../src/modules/dock-tasks/dto/dock-task-response.dto';
+import { DockTaskType } from '../src/modules/dock-tasks/enums/dock-task-type.enum';
 import { DockTask } from '../src/modules/dock-tasks/schemas/dock-task.schema';
-import { StatusRollupService } from '../src/modules/dock-tasks/status-rollup.service';
+import { ItemsConsumer } from '../src/modules/items/items.consumer';
 import { Item } from '../src/modules/items/schemas/item.schema';
+import { RabbitMqService } from '../src/modules/messaging/rabbitmq.service';
+import { RoutesConsumer } from '../src/modules/routes/routes.consumer';
 import { LocationType } from '../src/modules/locations/enums/location-type.enum';
 import { Location } from '../src/modules/locations/schemas/location.schema';
 import { Metadata } from '../src/modules/metadata/schemas/metadata.schema';
@@ -31,13 +37,15 @@ import * as trunkSlot from '../src/modules/routes/trunk-slot';
 import { Province } from '../src/modules/routing/schemas/province.schema';
 import { ShipmentResponse } from '../src/modules/shipments/dto/shipment-response.dto';
 import { Shipment } from '../src/modules/shipments/schemas/shipment.schema';
+import { ShipmentStatusConsumer } from '../src/modules/shipments/shipment-status.consumer';
 import { ShipmentsModule } from '../src/modules/shipments/shipments.module';
 import { UserRole } from '../src/modules/users/enums/user-role.enum';
 import { bearer, tokenFor } from './utils/test-auth';
 import { testDatabaseImports } from './utils/test-database';
 
-// Integration test: requires MongoDB at MONGODB_URI, but no RabbitMQ. The publisher
-// is mocked and each test runs the rollup itself with the message it would have sent.
+// Integration test: requires MongoDB at MONGODB_URI, but no RabbitMQ. `RabbitMqService`
+// is a fake that records the events; `drain()` hands each one to the consumer of its
+// queue, in order, until nothing is left, as the real queues would.
 const TEST_DB_NAME = 'cross_dock_management_test_dock_tasks_api';
 const POD_DIR = join(tmpdir(), `cross-dock-pod-${generateUlid()}`);
 
@@ -60,7 +68,7 @@ function store(name: string, postalCode: string, province: string) {
 }
 
 /** Store A (Hanoi) → Store B (Ho Chi Minh City): three legs, the middle one shared. */
-function booking(_barcodePrefix: string) {
+function booking() {
   return {
     customerName: 'Cong ty TNHH ABC',
     pickup: {
@@ -85,10 +93,39 @@ function booking(_barcodePrefix: string) {
   };
 }
 
-describe('Dock actions and status rollup (integration)', () => {
+/** An event the fake broker recorded, waiting for its consumer. */
+interface RecordedEvent {
+  key: string;
+  fields: Record<string, unknown>;
+}
+
+/** Records `publishEvent` calls instead of sending them; `down` makes every publish a 503. */
+class FakeRabbit {
+  down = false;
+  queue: RecordedEvent[] = [];
+  assertConnected = jest.fn(() => {
+    if (this.down) {
+      throw new ServiceUnavailableException('RabbitMQ is not reachable');
+    }
+  });
+  publishEvent = jest.fn(
+    (key: string, fields: Record<string, unknown>): Promise<void> => {
+      if (this.down) {
+        return Promise.reject(new Error('broker down'));
+      }
+      this.queue.push({ key, fields });
+      return Promise.resolve();
+    },
+  );
+  publish = jest.fn().mockResolvedValue(undefined);
+  consume = jest.fn().mockResolvedValue(false);
+  consumeBooking = jest.fn().mockResolvedValue(false);
+  consumePlanning = jest.fn().mockResolvedValue(false);
+}
+
+describe('Dock actions and the queue chain (integration)', () => {
   let app: INestApplication<App>;
   let moduleRef: TestingModule;
-  let rollup: StatusRollupService;
   let shipmentModel: Model<Shipment>;
   let routeModel: Model<Route>;
   let itemModel: Model<Item>;
@@ -101,11 +138,15 @@ describe('Dock actions and status rollup (integration)', () => {
   let adminToken: string;
   let managerToken: string;
   let operatorToken: string;
-  const publisher = {
-    assertAvailable: jest.fn(),
-    publish: jest.fn<Promise<void>, [DockEventFields]>(),
-    republishPendingRollups: jest.fn(),
+  let operatorId: string;
+  let dockTasks: DockTasksService;
+  let consumers: {
+    task: DockTaskConsumer;
+    item: ItemsConsumer;
+    route: RoutesConsumer;
+    shipment: ShipmentStatusConsumer;
   };
+  const rabbit = new FakeRabbit();
 
   beforeAll(async () => {
     moduleRef = await Test.createTestingModule({
@@ -116,15 +157,23 @@ describe('Dock actions and status rollup (integration)', () => {
         DockTasksModule,
       ],
     })
-      .overrideProvider(DockEventsPublisher)
-      .useValue(publisher)
+      .overrideProvider(RabbitMqService)
+      .useValue(rabbit)
       .compile();
 
     app = moduleRef.createNestApplication();
     app.useGlobalPipes(new ValidationPipe(validationPipeOptions));
     await app.init();
 
-    rollup = moduleRef.get(StatusRollupService);
+    const get = <T>(type: new (...args: never[]) => T) =>
+      moduleRef.get(type, { strict: false });
+    dockTasks = get(DockTasksService);
+    consumers = {
+      task: get(DockTaskConsumer),
+      item: get(ItemsConsumer),
+      route: get(RoutesConsumer),
+      shipment: get(ShipmentStatusConsumer),
+    };
     shipmentModel = moduleRef.get(getModelToken(Shipment.name));
     routeModel = moduleRef.get(getModelToken(Route.name));
     itemModel = moduleRef.get(getModelToken(Item.name));
@@ -144,12 +193,17 @@ describe('Dock actions and status rollup (integration)', () => {
     adminToken = await tokenFor(moduleRef, UserRole.ADMIN);
     managerToken = await tokenFor(moduleRef, UserRole.DOCK_MANAGER);
     operatorToken = await tokenFor(moduleRef, UserRole.DOCK_OPERATOR);
+    operatorId = moduleRef
+      .get(JwtService)
+      .decode<{ sub: string }>(operatorToken).sub;
   });
 
   beforeEach(async () => {
     await Promise.all(models.map((model) => model.deleteMany({})));
     await rm(POD_DIR, { recursive: true, force: true });
-    publisher.publish.mockReset().mockResolvedValue(undefined);
+    rabbit.down = false;
+    rabbit.queue = [];
+    rabbit.publishEvent.mockClear();
     jest
       .spyOn(trunkSlot, 'bookingNow')
       .mockReturnValue(new Date('2026-11-07T02:00:00.000Z'));
@@ -190,13 +244,43 @@ describe('Dock actions and status rollup (integration)', () => {
 
   const http = () => request(app.getHttpServer());
 
+  /** Hands each recorded event to the consumer of its queue until none is left. */
+  async function drain(): Promise<void> {
+    for (let round = 0; rabbit.queue.length > 0; round += 1) {
+      if (round > 500) {
+        throw new Error('The event chain does not end');
+      }
+      const { key, fields } = rabbit.queue.shift()!;
+      const content = Buffer.from(
+        JSON.stringify({
+          eventId: generateUlid(),
+          occurredAt: new Date().toISOString(),
+          ...fields,
+        }),
+      );
+      if (key === 'dock.task.completed') {
+        await consumers.task.handle(content);
+      } else if (key === 'dock.item.handled') {
+        await consumers.item.handle(content);
+      } else if (key === 'item.status.changed') {
+        await consumers.route.handle(content);
+      } else if (key === 'route.status.changed') {
+        await consumers.shipment.handle(content);
+      } else {
+        throw new Error(`Unexpected routing key ${key}`);
+      }
+    }
+  }
+
+  const keysQueued = () => rabbit.queue.map((event) => event.key);
+
   /** Books Store A → Store B and returns the root, its items and its three routes. */
-  async function book(barcodePrefix: string) {
+  async function book() {
     const booked = (
       await http()
         .post('/shipments/book')
         .set('Authorization', bearer(adminToken))
-        .send(booking(barcodePrefix))
+        .send(booking())
         .expect(201)
     ).body as ShipmentResponse;
     const [leg1, leg2, leg3] = booked.childrenIds;
@@ -213,40 +297,23 @@ describe('Dock actions and status rollup (integration)', () => {
       dropoffRoute: await routeOf(leg3),
     };
   }
+  type Booked = Awaited<ReturnType<typeof book>>;
 
   function post(path: string, token: string, body: object) {
     return http().post(path).set('Authorization', bearer(token)).send(body);
   }
 
-  function assign(routeId: string, locationId: string, itemId: string) {
-    return post('/dock-tasks/barcode', operatorToken, {
-      routeId,
-      locationId,
-      itemId,
-    });
-  }
+  const assign = (taskId: string, token = operatorToken) =>
+    post('/dock-tasks/barcode', token, { taskId });
 
-  function scan(
-    routeId: string,
-    locationId: string,
-    barcode: string,
-    token = operatorToken,
-  ) {
-    return post('/dock-tasks/scan', token, { routeId, locationId, barcode });
-  }
+  const scan = (taskId: string, barcode: string, token = operatorToken) =>
+    post('/dock-tasks/scan', token, { taskId, barcode });
 
-  function photo(
-    routeId: string,
-    locationId: string,
-    scanTaskId: string,
-    file: Buffer | null = PHOTO,
-  ) {
+  function photo(taskId: string, file: Buffer | null = PHOTO) {
     const form = http()
       .post('/dock-tasks/photo')
       .set('Authorization', bearer(operatorToken))
-      .field('routeId', routeId)
-      .field('locationId', locationId)
-      .field('scanTaskId', scanTaskId);
+      .field('taskId', taskId);
     return file
       ? form.attach('photo', file, {
           filename: 'item.jpg',
@@ -255,36 +322,58 @@ describe('Dock actions and status rollup (integration)', () => {
       : form;
   }
 
-  /** Picks up route 1, assigns box 1 a barcode, and matches it at dock A'. */
-  async function scannedIn(barcodePrefix: string) {
-    const b = await book(barcodePrefix);
+  /** The scan task and the photo task of one item at one stop. */
+  async function pair(itemId: string, routeId: string, locationId: string) {
+    const tasks = await dockTaskModel
+      .find({ itemId, routeId, locationId, deletedAt: null })
+      .lean<DockTask[]>();
+    return {
+      scan: tasks.find((task) => task.type !== DockTaskType.PHOTO)!,
+      photo: tasks.find((task) => task.type === DockTaskType.PHOTO)!,
+      count: tasks.length,
+    };
+  }
+
+  /** Picks up route 1 and runs the chain: the scan-in pairs now wait at dock A'. */
+  async function pickedUp(b: Booked) {
     await post('/dock-tasks/pickup', managerToken, {
       routeId: b.pickupRoute.id,
     }).expect(201);
-    const barcode = (
-      await assign(b.pickupRoute.id, hanoiDockId, b.box1).expect(200)
-    ).body as { barcode: string };
-    const scanIn = (
-      await scan(b.pickupRoute.id, hanoiDockId, barcode.barcode).expect(201)
-    ).body as DockActionResponse;
-    return { b, scanTask: scanIn.pendingTasks[0], barcode: barcode.barcode };
+    await drain();
   }
 
-  /** Matches a barcode and commits that scan with its photo. */
-  async function commitScan(routeId: string, locationId: string, barcode: string) {
-    const matched = (await scan(routeId, locationId, barcode).expect(201))
-      .body as DockActionResponse;
-    return (
-      await photo(routeId, locationId, matched.pendingTasks[0].id).expect(201)
-    ).body as PhotoActionResponse;
+  /** Assigns the item its barcode once its scan-in task exists. */
+  async function labeled(
+    itemId: string,
+    routeId: string,
+    locationId: string,
+  ): Promise<string> {
+    const { scan: task } = await pair(itemId, routeId, locationId);
+    return (await assign(task.id).expect(200)).body.barcode as string;
   }
 
-  const lastMessage = (): DockEventFields => {
-    const calls = publisher.publish.mock.calls;
-    return calls[calls.length - 1][0];
-  };
-  /** What the consumer does with the message the last action published. */
-  const rollUp = () => rollup.apply(lastMessage());
+  /** Scan, then photo; runs the chain after the second call. */
+  async function handle(
+    itemId: string,
+    routeId: string,
+    locationId: string,
+    barcode: string,
+    order: 'scan-first' | 'photo-first' = 'scan-first',
+  ) {
+    const { scan: scanTask, photo: photoTask } = await pair(
+      itemId,
+      routeId,
+      locationId,
+    );
+    if (order === 'scan-first') {
+      await scan(scanTask.id, barcode).expect(201);
+      await photo(photoTask.id).expect(201);
+    } else {
+      await photo(photoTask.id).expect(201);
+      await scan(scanTask.id, barcode).expect(201);
+    }
+    await drain();
+  }
 
   const routeNow = async (id: string) =>
     (await routeModel.findOne({ id }).lean<Route>())!;
@@ -295,37 +384,48 @@ describe('Dock actions and status rollup (integration)', () => {
   const stopStatuses = (route: Route) => route.stops.map((stop) => stop.status);
 
   it('follows the worked example: one item does not finish a shared route; a missing item does', async () => {
-    const b = await book('W');
-    const operatorId = moduleRef
-      .get(JwtService)
-      .decode<{ sub: string }>(operatorToken).sub;
+    const b = await book();
 
-    // Confirm pickup at store A: both boxes leave on leg 1.
+    // Confirm pickup at store A: leaving the store writes no task for the pickup itself.
+    // The request creates the scan and photo pair of each item at dock A'.
     const pickup = (
       await post('/dock-tasks/pickup', managerToken, {
         routeId: b.pickupRoute.id,
       }).expect(201)
     ).body as DockActionResponse;
-    expect(pickup.completedTasks).toHaveLength(2);
-    expect(pickup.pendingTasks).toEqual([
-      expect.objectContaining({
+    expect(pickup.completedTasks).toEqual([]);
+    expect(pickup.pendingTasks.map((task) => task.type).sort()).toEqual([
+      'PHOTO',
+      'PHOTO',
+      'SCAN_INBOUND',
+      'SCAN_INBOUND',
+    ]);
+    expect(
+      pickup.pendingTasks.every((task) => task.locationId === hanoiDockId),
+    ).toBe(true);
+    expect(await dockTaskModel.countDocuments()).toBe(4);
+    expect(await dockTaskModel.countDocuments({ status: 'COMPLETED' })).toBe(0);
+    expect(keysQueued()).toEqual(['dock.item.handled', 'dock.item.handled']);
+    expect((await itemNow(b.box1)).status).toBe('CREATED');
+    expect((await routeNow(b.pickupRoute.id)).status).toBe('PLANNED');
+
+    await drain();
+    // The queue updated item, route, legs and root.
+    for (const box of [b.box1, b.box2]) {
+      const inbound = await pair(box, b.pickupRoute.id, hanoiDockId);
+      expect(inbound.scan).toMatchObject({
         type: 'SCAN_INBOUND',
         status: 'PENDING',
-        locationId: hanoiDockId,
         inboundLegId: b.legs.leg1,
-      }),
-      expect.objectContaining({ type: 'SCAN_INBOUND', status: 'PENDING' }),
-    ]);
-    expect(lastMessage()).toEqual({
-      type: 'MANUAL_PICKUP',
-      routeId: b.pickupRoute.id,
-      locationId: b.storeAId,
-      itemIds: [b.box1, b.box2],
-      taskIds: pickup.completedTasks.map((task) => task.id),
-    });
-    // The request writes the items, not the route.
-    expect((await routeNow(b.pickupRoute.id)).status).toBe('PLANNED');
-    await rollUp();
+        outboundLegId: null,
+      });
+      expect(inbound.photo).toMatchObject({
+        type: 'PHOTO',
+        status: 'PENDING',
+        inboundLegId: b.legs.leg1,
+      });
+      expect((await itemNow(box)).status).toBe('IN_TRANSIT');
+    }
     expect(await routeNow(b.pickupRoute.id)).toMatchObject({
       status: 'IN_PROGRESS',
       stops: [
@@ -333,67 +433,112 @@ describe('Dock actions and status rollup (integration)', () => {
         expect.objectContaining({ status: 'PENDING' }),
       ],
     });
+    expect((await shipmentNow(b.legs.leg1)).status).toBe('IN_TRANSIT');
     expect((await shipmentNow(b.root.id)).status).toBe('IN_TRANSIT');
 
-    const barcode1 = (
-      await assign(b.pickupRoute.id, hanoiDockId, b.box1).expect(200)
-    ).body.barcode as string;
-    const barcode2 = (
-      await assign(b.pickupRoute.id, hanoiDockId, b.box2).expect(200)
-    ).body.barcode as string;
+    const barcode1 = await labeled(b.box1, b.pickupRoute.id, hanoiDockId);
+    const barcode2 = await labeled(b.box2, b.pickupRoute.id, hanoiDockId);
 
-    // The photo commits scan-in of box 1 at dock A'. The route is not finished yet.
-    const scanIn = await commitScan(b.pickupRoute.id, hanoiDockId, barcode1);
-    expect(scanIn.completedTasks[0].performedBy).toBe(operatorId);
-    expect(scanIn.pendingTasks).toEqual([
-      expect.objectContaining({
+    // Box 1: scan, and the item does not change until the photo is done too.
+    const in1 = await pair(b.box1, b.pickupRoute.id, hanoiDockId);
+    const scanned = (await scan(in1.scan.id, barcode1).expect(201))
+      .body as DockActionResponse;
+    expect(scanned.completedTasks[0]).toMatchObject({
+      id: in1.scan.id,
+      status: 'COMPLETED',
+      performedBy: operatorId,
+    });
+    await drain();
+    expect((await itemNow(b.box1)).status).toBe('IN_TRANSIT');
+    expect(
+      await dockTaskModel.countDocuments({
         type: 'SCAN_OUTBOUND',
-        routeId: b.trunkRoute.id,
-        locationId: hanoiDockId,
-        outboundLegId: b.legs.leg2,
+        status: 'PENDING',
       }),
-    ]);
-    await rollUp();
+    ).toBe(0);
+    expect(keysQueued()).toEqual([]);
+    const stored = (await photo(in1.photo.id).expect(201))
+      .body as DockActionResponse;
+    expect(stored.completedTasks[0]).toMatchObject({
+      id: in1.photo.id,
+      type: 'PHOTO',
+      status: 'COMPLETED',
+      performedBy: operatorId,
+      metadata: { podPath: join(POD_DIR, `${in1.photo.id}.jpg`) },
+    });
+    expect(existsSync(join(POD_DIR, `${in1.photo.id}.jpg`))).toBe(true);
+    expect(stored.pendingTasks).toEqual([]);
+    await drain();
+    expect(await itemNow(b.box1)).toMatchObject({
+      status: 'AT_DOCK',
+      currentLocationId: hanoiDockId,
+      currentShipmentId: b.root.id,
+    });
+    // The next pair, on the route of the next leg, from this dock.
+    const out1 = await pair(b.box1, b.trunkRoute.id, hanoiDockId);
+    expect(out1.scan).toMatchObject({
+      type: 'SCAN_OUTBOUND',
+      status: 'PENDING',
+      outboundLegId: b.legs.leg2,
+    });
+    expect(out1.photo).toMatchObject({ type: 'PHOTO', status: 'PENDING' });
     const halfScanned = await routeNow(b.pickupRoute.id);
     expect(halfScanned.status).toBe('IN_PROGRESS');
     expect(stopStatuses(halfScanned)).toEqual(['COMPLETED', 'PROCESSING']);
     expect((await shipmentNow(b.legs.leg1)).status).toBe('IN_TRANSIT');
 
-    // Scan in box 2: the route is COMPLETED, leg 1 and the root are AT_DOCK.
-    await commitScan(b.pickupRoute.id, hanoiDockId, barcode2);
-    await rollUp();
+    // Box 2, the other order: photo first, then the scan commits.
+    await handle(
+      b.box2,
+      b.pickupRoute.id,
+      hanoiDockId,
+      barcode2,
+      'photo-first',
+    );
+    expect((await itemNow(b.box2)).status).toBe('AT_DOCK');
     expect((await routeNow(b.pickupRoute.id)).status).toBe('COMPLETED');
     expect((await shipmentNow(b.legs.leg1)).status).toBe('AT_DOCK');
     expect((await shipmentNow(b.root.id)).status).toBe('AT_DOCK');
 
-    const atDock = (
+    const waiting = (
       await http()
         .get(`/dock-tasks?locationId=${hanoiDockId}&routeId=${b.trunkRoute.id}`)
         .set('Authorization', bearer(operatorToken))
         .expect(200)
     ).body as DockTaskRowResponse[];
-    expect(atDock.map((row) => [row.type, row.itemCode, row.barcode])).toEqual([
-      ['SCAN_OUTBOUND', expect.any(String), barcode1],
-      ['SCAN_OUTBOUND', expect.any(String), barcode2],
+    expect(waiting.map((row) => [row.type, row.status, row.barcode])).toEqual([
+      ['SCAN_OUTBOUND', 'PENDING', barcode1],
+      ['PHOTO', 'PENDING', barcode1],
+      ['SCAN_OUTBOUND', 'PENDING', barcode2],
+      ['PHOTO', 'PENDING', barcode2],
     ]);
+    expect(waiting[0]).not.toHaveProperty('scannedAt');
 
     // Scan out box 1 at A' onto the shared route.
-    await commitScan(b.trunkRoute.id, hanoiDockId, barcode1);
-    await rollUp();
+    await handle(b.box1, b.trunkRoute.id, hanoiDockId, barcode1);
+    expect(await itemNow(b.box1)).toMatchObject({
+      status: 'IN_TRANSIT',
+      currentShipmentId: b.legs.leg2,
+    });
     const loading = await routeNow(b.trunkRoute.id);
     expect(loading.status).toBe('IN_PROGRESS');
     expect(stopStatuses(loading)).toEqual(['PROCESSING', 'PENDING']);
     expect((await shipmentNow(b.legs.leg2)).status).toBe('IN_TRANSIT');
     expect((await shipmentNow(b.root.id)).status).toBe('IN_TRANSIT');
+    const in1b = await pair(b.box1, b.trunkRoute.id, hcmcDockId);
+    expect(in1b.scan).toMatchObject({
+      type: 'SCAN_INBOUND',
+      status: 'PENDING',
+      inboundLegId: b.legs.leg2,
+    });
 
-    // Scan in box 1 at B': one committed scan-in does not finish the shared route.
-    await commitScan(b.trunkRoute.id, hcmcDockId, barcode1);
-    await rollUp();
+    // Scan in box 1 at B': one handled item does not finish the shared route.
+    await handle(b.box1, b.trunkRoute.id, hcmcDockId, barcode1);
     const oneIn = await routeNow(b.trunkRoute.id);
     expect(oneIn.status).toBe('IN_PROGRESS');
     expect(stopStatuses(oneIn)).toEqual(['PROCESSING', 'PROCESSING']);
 
-    // Mark box 2 missing at A': its open scan-out closes and an EXCEPTION task is written.
+    // Mark box 2 missing at A': its open scan and photo close, an EXCEPTION task is written.
     const missing = (
       await post('/dock-tasks/missing', managerToken, {
         routeId: b.trunkRoute.id,
@@ -402,19 +547,23 @@ describe('Dock actions and status rollup (integration)', () => {
         note: 'Not found on the dock',
       }).expect(201)
     ).body as DockActionResponse;
-    expect(missing.completedTasks.map((task) => task.type)).toEqual([
-      'SCAN_OUTBOUND',
+    expect(missing.completedTasks.map((task) => task.type).sort()).toEqual([
       'EXCEPTION',
+      'PHOTO',
+      'SCAN_OUTBOUND',
     ]);
-    expect(missing.completedTasks[1]).toMatchObject({
+    expect(
+      missing.completedTasks.find(
+        (task) => task.type === DockTaskType.EXCEPTION,
+      ),
+    ).toMatchObject({
       errorCode: 'MISSING',
       errorMessage: 'Not found on the dock',
       outboundLegId: b.legs.leg2,
     });
     expect(missing.pendingTasks).toEqual([]);
-    const missingMessage = lastMessage();
-    expect(missingMessage.type).toBe('MISSING');
-    await rollup.apply(missingMessage);
+    expect(keysQueued()).toEqual(['dock.task.completed']);
+    await drain();
 
     const finished = await routeNow(b.trunkRoute.id);
     expect(stopStatuses(finished)).toEqual(['COMPLETED', 'COMPLETED']);
@@ -435,244 +584,305 @@ describe('Dock actions and status rollup (integration)', () => {
       'COMPLETED',
       'COMPLETED',
     ]);
-    expect(leg2.deliveryInfos[1].actualWindow.to).toEqual(
-      finished.stops[1].actualWindow.to,
-    );
 
-    // The same message again creates no task and moves nothing backwards.
+    // Scan out box 1 at B': no next pair, because the destination is a store.
+    const tasksBefore = await dockTaskModel.countDocuments();
+    await handle(b.box1, b.dropoffRoute.id, hcmcDockId, barcode1);
+    expect(await dockTaskModel.countDocuments()).toBe(tasksBefore);
+    expect(await dockTaskModel.countDocuments({ status: 'PENDING' })).toBe(0);
+    expect(await itemNow(b.box1)).toMatchObject({
+      status: 'IN_TRANSIT',
+      currentShipmentId: b.legs.leg3,
+    });
+    expect((await routeNow(b.dropoffRoute.id)).status).toBe('IN_PROGRESS');
+    expect((await shipmentNow(b.legs.leg3)).status).toBe('IN_TRANSIT');
+
+    // Confirm delivery at store B.
+    await post('/dock-tasks/delivery', managerToken, {
+      routeId: b.dropoffRoute.id,
+    }).expect(201);
+    await drain();
+    expect(await itemNow(b.box1)).toMatchObject({
+      status: 'DELIVERED',
+      currentShipmentId: b.root.id,
+    });
+    expect((await routeNow(b.dropoffRoute.id)).status).toBe('COMPLETED');
+    expect((await shipmentNow(b.legs.leg3)).status).toBe('DELIVERED');
+    expect((await shipmentNow(b.root.id)).status).toBe('EXCEPTION');
+
+    // Delivering again is refused: nothing is left to deliver.
+    await post('/dock-tasks/delivery', managerToken, {
+      routeId: b.dropoffRoute.id,
+    }).expect(409);
+
+    // The same message again changes nothing: a committed task is skipped.
+    const snapshot = async () => ({
+      tasks: await dockTaskModel.countDocuments(),
+      routes: await routeModel.find().sort({ id: 1 }).lean<Route[]>(),
+      shipments: await shipmentModel.find().sort({ id: 1 }).lean<Shipment[]>(),
+      items: await itemModel.find().sort({ id: 1 }).lean<Item[]>(),
+    });
+    const before = await snapshot();
+    const tasks = await dockTaskModel.find().lean<DockTask[]>();
+    for (const task of tasks) {
+      await dockTasks.handleCompleted(task.id).catch(() => undefined);
+    }
+    await drain();
+    expect(await snapshot()).toEqual(before);
+  }, 60_000);
+
+  it('does not create a second pair, nor move a status back, when a message is handled twice', async () => {
+    const b = await book();
+    await pickedUp(b);
+    const barcode = await labeled(b.box1, b.pickupRoute.id, hanoiDockId);
+    await handle(b.box1, b.pickupRoute.id, hanoiDockId, barcode);
+    // The next pair on the trunk route is scanned out, so it is moved on further.
+    const outBarcode = barcode;
+    await handle(b.box1, b.trunkRoute.id, hanoiDockId, outBarcode);
+    expect((await itemNow(b.box1)).status).toBe('IN_TRANSIT');
+
+    // Forget that the scan-in at A' was committed, and handle its photo message again.
+    const inbound = await pair(b.box1, b.pickupRoute.id, hanoiDockId);
+    await dockTaskModel.updateMany(
+      { id: { $in: [inbound.scan.id, inbound.photo.id] } },
+      { $set: { committedAt: null } },
+    );
     const before = {
       tasks: await dockTaskModel.countDocuments(),
-      route: await routeNow(b.trunkRoute.id),
-      leg: await shipmentNow(b.legs.leg2),
-      root: await shipmentNow(b.root.id),
+      item: await itemNow(b.box1),
+      leg1: await shipmentNow(b.legs.leg1),
+      trunk: await routeNow(b.trunkRoute.id),
     };
-    await rollup.apply(missingMessage);
+    await dockTasks.handleCompleted(inbound.photo.id);
+    // The next pair already exists (and was even completed): none is created again.
     expect(await dockTaskModel.countDocuments()).toBe(before.tasks);
-    expect(await routeNow(b.trunkRoute.id)).toEqual(before.route);
-    expect(await shipmentNow(b.legs.leg2)).toEqual(before.leg);
-    expect(await shipmentNow(b.root.id)).toEqual(before.root);
+    expect(keysQueued()).toEqual(['dock.item.handled']);
+    expect(
+      (await dockTaskModel.findOne({ id: inbound.scan.id }).lean<DockTask>())!
+        .committedAt,
+    ).not.toBeNull();
+    await drain();
+    // The item moved on to leg 2: the old scan-in message does not set it back to AT_DOCK,
+    // and the legs and the routes never go back either.
+    expect(await itemNow(b.box1)).toMatchObject({
+      status: 'IN_TRANSIT',
+      currentShipmentId: b.legs.leg2,
+    });
+    expect((await shipmentNow(b.legs.leg1)).status).toBe(before.leg1.status);
+    expect((await routeNow(b.trunkRoute.id)).status).toBe(before.trunk.status);
+    expect(await dockTaskModel.countDocuments()).toBe(before.tasks);
+  }, 60_000);
+
+  it('does not commit a scan whose photo was closed by "missing"', async () => {
+    const b = await book();
+    await pickedUp(b);
+    const barcode = await labeled(b.box1, b.pickupRoute.id, hanoiDockId);
+    const inbound = await pair(b.box1, b.pickupRoute.id, hanoiDockId);
+    await scan(inbound.scan.id, barcode).expect(201);
+
+    const missing = (
+      await post('/dock-tasks/missing', operatorToken, {
+        routeId: b.pickupRoute.id,
+        locationId: hanoiDockId,
+        itemId: b.box1,
+        note: 'Not on the dock',
+      }).expect(201)
+    ).body as DockActionResponse;
+    // The scan was already COMPLETED; only the photo was still open.
+    expect(missing.completedTasks.map((task) => task.type).sort()).toEqual([
+      'EXCEPTION',
+      'PHOTO',
+    ]);
+    await drain();
+    expect((await itemNow(b.box1)).status).toBe('EXCEPTION');
+    expect((await itemNow(b.box2)).status).toBe('IN_TRANSIT');
+    expect((await shipmentNow(b.root.id)).status).toBe('EXCEPTION');
+    expect(
+      await dockTaskModel.countDocuments({
+        itemId: b.box1,
+        routeId: b.trunkRoute.id,
+      }),
+    ).toBe(0);
   }, 30_000);
 
-  it('lets only a SYS_ADMIN or a DOCK_OPERATOR scan', async () => {
-    const b = await book('R');
+  it('lets only the right roles act', async () => {
+    const b = await book();
     await http()
       .post('/dock-tasks/scan')
-      .send({ routeId: b.pickupRoute.id })
+      .send({ taskId: generateUlid(), barcode: 'X' })
       .expect(401);
-    const response = await scan(
-      b.pickupRoute.id,
-      hanoiDockId,
-      'R-1',
-      managerToken,
-    ).expect(403);
-    expect((response.body as { message: string }).message).toBe(
-      'Requires one of the roles: SYS_ADMIN, DOCK_OPERATOR',
-    );
-    expect(publisher.publish).not.toHaveBeenCalled();
-  });
-
-  it('assigns a barcode once, and a taken code leaves the item empty', async () => {
-    const b = await book('A');
-    await post('/dock-tasks/pickup', managerToken, {
-      routeId: b.pickupRoute.id,
-    }).expect(201);
-    publisher.publish.mockClear();
-
-    await scan(b.pickupRoute.id, hanoiDockId, 'B-0001-1126').expect(404);
-    const denied = await post('/dock-tasks/barcode', managerToken, {
-      routeId: b.pickupRoute.id,
-      locationId: hanoiDockId,
-      itemId: b.box1,
-    }).expect(403);
+    const denied = await scan(generateUlid(), 'X', managerToken).expect(403);
     expect((denied.body as { message: string }).message).toBe(
       'Requires one of the roles: SYS_ADMIN, DOCK_OPERATOR',
     );
+    await post('/dock-tasks/pickup', operatorToken, {
+      routeId: b.pickupRoute.id,
+    }).expect(403);
+    await assign(generateUlid(), managerToken).expect(403);
+    expect(rabbit.publishEvent).not.toHaveBeenCalled();
+    expect(await dockTaskModel.countDocuments()).toBe(0);
+  });
 
-    const first = (
-      await assign(b.pickupRoute.id, hanoiDockId, b.box1).expect(200)
-    ).body as { barcode: string };
+  it('refuses a scan with the wrong barcode, an unknown task, or the wrong task type', async () => {
+    const b = await book();
+    await pickedUp(b);
+    const barcode = await labeled(b.box1, b.pickupRoute.id, hanoiDockId);
+    const inbound = await pair(b.box1, b.pickupRoute.id, hanoiDockId);
+    const other = await pair(b.box2, b.pickupRoute.id, hanoiDockId);
+
+    const wrong = await scan(inbound.scan.id, 'B-9999-0000').expect(409);
+    expect((wrong.body as { message: string }).message).toContain(
+      'is not the barcode of item',
+    );
+    // The label of box 1 does not belong to the task of box 2, which has no barcode.
+    await scan(other.scan.id, barcode).expect(404);
+    await scan(generateUlid(), barcode).expect(404);
+    await scan(inbound.photo.id, barcode).expect(404);
+    await photo(inbound.scan.id).expect(404);
+    await photo(generateUlid()).expect(404);
+    expect(
+      await dockTaskModel.countDocuments({
+        type: { $ne: 'SCAN_OUTBOUND' },
+        status: 'COMPLETED',
+      }),
+    ).toBe(0);
+    expect(keysQueued()).toEqual([]);
+
+    // Once completed, a task is not completed again.
+    await scan(inbound.scan.id, barcode).expect(201);
+    await scan(inbound.scan.id, barcode).expect(409);
+    await photo(inbound.photo.id).expect(201);
+    const again = await photo(inbound.photo.id).expect(409);
+    expect((again.body as { message: string }).message).toContain(
+      'already COMPLETED',
+    );
+    expect(await dockTaskModel.countDocuments({ type: 'PHOTO' })).toBe(2);
+  }, 30_000);
+
+  it('assigns a barcode once through the scan-in task, and a taken code leaves the item empty', async () => {
+    const b = await book();
+    await pickedUp(b);
+    const inbound = await pair(b.box1, b.pickupRoute.id, hanoiDockId);
+    const inbound2 = await pair(b.box2, b.pickupRoute.id, hanoiDockId);
+    rabbit.publishEvent.mockClear();
+
+    await assign(inbound.photo.id).expect(404);
+    await assign(generateUlid()).expect(404);
+    const first = (await assign(inbound.scan.id).expect(200)).body as {
+      barcode: string;
+    };
     expect(first.barcode).toMatch(/^B-\d{4,}-\d{4}$/);
-    const again = (
-      await assign(b.pickupRoute.id, hanoiDockId, b.box1).expect(200)
-    ).body as { barcode: string };
+    const again = (await assign(inbound.scan.id).expect(200)).body as {
+      barcode: string;
+    };
     expect(again.barcode).toBe(first.barcode);
     const routes = await routeModel
       .find({ deletedAt: null, 'items.itemId': b.box1 })
       .lean<Route[]>();
     expect(routes.length).toBeGreaterThan(0);
     for (const route of routes) {
-      for (const row of route.items.filter((entry) => entry.itemId === b.box1)) {
+      for (const row of route.items.filter(
+        (entry) => entry.itemId === b.box1,
+      )) {
         expect(row.barcode).toBe(first.barcode);
       }
     }
     expect((await itemNow(b.box1)).barcode).toBe(first.barcode);
     expect((await itemNow(b.box2)).barcode).toBeUndefined();
-    expect(publisher.publish).not.toHaveBeenCalled();
+    expect(rabbit.publishEvent).not.toHaveBeenCalled();
 
-    const nextCode = first.barcode.replace(/^B-(\d+)-/, (_match, counter: string) => {
-      return `B-${String(Number(counter) + 1).padStart(counter.length, '0')}-`;
-    });
+    const nextCode = first.barcode.replace(
+      /^B-(\d+)-/,
+      (_match, counter: string) =>
+        `B-${String(Number(counter) + 1).padStart(counter.length, '0')}-`,
+    );
     await itemModel.create({
       itemCode: 'T-9000-1126',
       barcode: nextCode,
       itemUnit: 'BOX',
     });
-    const conflict = await assign(
-      b.pickupRoute.id,
-      hanoiDockId,
-      b.box2,
-    ).expect(409);
+    const conflict = await assign(inbound2.scan.id).expect(409);
     expect((conflict.body as { message: string }).message).toContain(
       'already registered',
     );
     expect((await itemNow(b.box2)).barcode).toBeUndefined();
 
-    await assign(b.trunkRoute.id, hanoiDockId, b.box1).expect(404);
-  });
-
-  it('answers 404 for a barcode without a PENDING scan task there', async () => {
-    const b = await book('N');
-    // Not picked up yet, so nothing waits for a scan-in at the dock.
-    await scan(b.pickupRoute.id, hanoiDockId, 'N-1').expect(404);
-    await scan(b.pickupRoute.id, hanoiDockId, 'UNKNOWN').expect(404);
-    expect(await dockTaskModel.countDocuments()).toBe(0);
-    expect(publisher.publish).not.toHaveBeenCalled();
-  });
-
-  it('records the barcode match and leaves a second match unchanged', async () => {
-    const b = await book('J');
-    await post('/dock-tasks/pickup', managerToken, {
-      routeId: b.pickupRoute.id,
-    }).expect(201);
-    const barcode = (
-      await assign(b.pickupRoute.id, hanoiDockId, b.box1).expect(200)
-    ).body.barcode as string;
-    const before = {
-      item: await itemNow(b.box1),
-      route: await routeNow(b.pickupRoute.id),
-    };
-    publisher.publish.mockClear();
-
-    const first = (
-      await scan(b.pickupRoute.id, hanoiDockId, barcode).expect(201)
-    ).body as DockActionResponse;
-    expect(first.completedTasks).toEqual([]);
-    expect(first.pendingTasks[0]).toMatchObject({
-      type: 'SCAN_INBOUND',
-      status: 'PENDING',
-    });
-    const scannedAt = first.pendingTasks[0].metadata?.scannedAt;
-    expect(scannedAt).toEqual(expect.any(String));
-    expect(await itemNow(b.box1)).toEqual(before.item);
-    expect(await routeNow(b.pickupRoute.id)).toEqual(before.route);
-    expect(publisher.publish).not.toHaveBeenCalled();
-    expect(existsSync(POD_DIR)).toBe(false);
-
-    const second = (
-      await scan(b.pickupRoute.id, hanoiDockId, barcode).expect(201)
-    ).body as DockActionResponse;
-    expect(second.pendingTasks[0].metadata?.scannedAt).toEqual(scannedAt);
-    expect(second.pendingTasks[0].updatedAt).toEqual(first.pendingTasks[0].updatedAt);
-  });
-
-  it('commits the scan on the first photo and ignores a second photo', async () => {
-    const { b, scanTask } = await scannedIn('P');
-    const operatorId = moduleRef
-      .get(JwtService)
-      .decode<{ sub: string }>(operatorToken).sub;
-    expect((await itemNow(b.box1)).status).toBe('IN_TRANSIT');
-    const routeBefore = await routeNow(b.pickupRoute.id);
-    publisher.publish.mockClear();
-
-    const first = (
-      await photo(b.pickupRoute.id, hanoiDockId, scanTask.id).expect(201)
-    ).body as PhotoActionResponse;
-    expect(first.photo).toMatchObject({
-      type: 'PHOTO',
-      status: 'COMPLETED',
-      itemId: scanTask.itemId,
-      shipmentId: scanTask.shipmentId,
-      routeId: b.pickupRoute.id,
-      locationId: hanoiDockId,
-      inboundLegId: scanTask.inboundLegId,
-      outboundLegId: scanTask.outboundLegId,
-      performedBy: operatorId,
-      metadata: {
-        podPath: join(POD_DIR, `${first.photo.id}.jpg`),
-        scanTaskId: scanTask.id,
-      },
-    });
-    expect(existsSync(first.photo.metadata!.podPath as string)).toBe(true);
-    expect(first.completedTasks[0]).toMatchObject({
-      id: scanTask.id,
-      status: 'COMPLETED',
-    });
-    expect(first.completedTasks[0].metadata?.podPath).toBeUndefined();
-    expect(first.pendingTasks).toEqual([
-      expect.objectContaining({
-        type: 'SCAN_OUTBOUND',
-        routeId: b.trunkRoute.id,
-        locationId: hanoiDockId,
-      }),
-    ]);
-    expect((await itemNow(b.box1)).status).toBe('AT_DOCK');
-    expect(await routeNow(b.pickupRoute.id)).toEqual(routeBefore);
-    expect(publisher.publish).toHaveBeenCalledTimes(1);
-    expect(lastMessage().type).toBe('SCAN_INBOUND');
-
-    publisher.publish.mockClear();
-    const again = (
-      await photo(b.pickupRoute.id, hanoiDockId, scanTask.id).expect(201)
-    ).body as PhotoActionResponse;
-    expect(again.completedTasks).toEqual([]);
-    expect(again.pendingTasks).toEqual([]);
-    expect(again.photo.type).toBe('PHOTO');
-    expect(await dockTaskModel.countDocuments({ type: 'PHOTO' })).toBe(2);
-    expect(
-      await dockTaskModel.countDocuments({
-        type: 'SCAN_OUTBOUND',
-        itemId: b.box1,
-        status: 'PENDING',
-      }),
-    ).toBe(1);
-    expect(publisher.publish).not.toHaveBeenCalled();
-  });
-
-  it('answers 404 for a photo before the barcode is matched', async () => {
-    const b = await book('Q');
-    const pickup = (
-      await post('/dock-tasks/pickup', managerToken, {
-        routeId: b.pickupRoute.id,
-      }).expect(201)
-    ).body as DockActionResponse;
-    const pending = pickup.pendingTasks[0];
-    expect(pending.status).toBe('PENDING');
-
-    await photo(b.pickupRoute.id, hanoiDockId, pending.id).expect(404);
-    expect(await dockTaskModel.countDocuments({ type: 'PHOTO' })).toBe(0);
-    expect(existsSync(POD_DIR)).toBe(false);
-  });
+    // A scan-out task never assigns.
+    await handle(b.box1, b.pickupRoute.id, hanoiDockId, first.barcode);
+    const outbound = await pair(b.box1, b.trunkRoute.id, hanoiDockId);
+    await assign(outbound.scan.id).expect(404);
+  }, 30_000);
 
   it('answers 400 for a photo request without a file', async () => {
-    const { b, scanTask } = await scannedIn('F');
-    const response = await photo(
-      b.pickupRoute.id,
-      hanoiDockId,
-      scanTask.id,
-      null,
-    ).expect(400);
+    const b = await book();
+    await pickedUp(b);
+    const inbound = await pair(b.box1, b.pickupRoute.id, hanoiDockId);
+    const response = await photo(inbound.photo.id, null).expect(400);
     expect((response.body as { message: string }).message).toBe(
       'photo is required: an image/jpeg or image/png file',
     );
-    expect(await dockTaskModel.countDocuments({ type: 'PHOTO' })).toBe(0);
+    expect(
+      await dockTaskModel.countDocuments({
+        type: 'PHOTO',
+        status: 'COMPLETED',
+      }),
+    ).toBe(0);
   });
 
-  it('answers 409 when delivery is confirmed before the items were scanned out', async () => {
-    const b = await book('D');
-    await post('/dock-tasks/pickup', managerToken, {
+  it('answers 503 before it writes anything when the broker is down', async () => {
+    const b = await book();
+    await pickedUp(b);
+    const barcode = await labeled(b.box1, b.pickupRoute.id, hanoiDockId);
+    const inbound = await pair(b.box1, b.pickupRoute.id, hanoiDockId);
+    rabbit.down = true;
+
+    await scan(inbound.scan.id, barcode).expect(503);
+    await photo(inbound.photo.id).expect(503);
+    await post('/dock-tasks/missing', operatorToken, {
       routeId: b.pickupRoute.id,
-    }).expect(201);
-    publisher.publish.mockClear();
+      locationId: hanoiDockId,
+      itemId: b.box1,
+      note: 'Not on the dock',
+    }).expect(503);
+    expect(
+      await dockTaskModel.countDocuments({
+        status: 'COMPLETED',
+        type: { $ne: 'SCAN_OUTBOUND' },
+      }),
+    ).toBe(0);
+    expect(existsSync(POD_DIR)).toBe(false);
+    expect((await itemNow(b.box1)).status).toBe('IN_TRANSIT');
+
+    const b2 = await book();
+    await post('/dock-tasks/pickup', managerToken, {
+      routeId: b2.pickupRoute.id,
+    }).expect(503);
+    expect(
+      await dockTaskModel.countDocuments({ routeId: b2.pickupRoute.id }),
+    ).toBe(0);
+  }, 30_000);
+
+  it('publishes again the completed tasks that no handler has committed', async () => {
+    const b = await book();
+    await pickedUp(b);
+    // A pickup writes no task, so nothing is waiting to be published again.
+    expect(await dockTasks.republishUncommitted()).toBe(0);
+
+    // A scan task that only waits for its photo stays uncommitted and is published again.
+    const barcode = await labeled(b.box1, b.pickupRoute.id, hanoiDockId);
+    const inbound = await pair(b.box1, b.pickupRoute.id, hanoiDockId);
+    await scan(inbound.scan.id, barcode).expect(201);
+    await drain();
+    rabbit.queue = [];
+    expect(await dockTasks.republishUncommitted()).toBe(1);
+    await drain();
+    expect((await itemNow(b.box1)).status).toBe('IN_TRANSIT');
+  }, 30_000);
+
+  it('answers 409 when delivery is confirmed before the items were scanned out', async () => {
+    const b = await book();
+    await pickedUp(b);
+    rabbit.publishEvent.mockClear();
 
     const response = await post('/dock-tasks/delivery', managerToken, {
       routeId: b.dropoffRoute.id,
@@ -683,30 +893,25 @@ describe('Dock actions and status rollup (integration)', () => {
     expect(
       await dockTaskModel.countDocuments({ routeId: b.dropoffRoute.id }),
     ).toBe(0);
-    expect(publisher.publish).not.toHaveBeenCalled();
+    expect(rabbit.publishEvent).not.toHaveBeenCalled();
   });
 
-  it('lets a dock operator mark a matched item missing', async () => {
-    const { b, scanTask } = await scannedIn('M');
-    expect(scanTask.metadata?.scannedAt).toEqual(expect.any(String));
-    publisher.publish.mockClear();
-
-    const missing = (
-      await post('/dock-tasks/missing', operatorToken, {
-        routeId: b.pickupRoute.id,
-        locationId: hanoiDockId,
-        itemId: b.box1,
-        note: 'Not on the dock',
-      }).expect(201)
-    ).body as DockActionResponse;
-    expect(missing.completedTasks.map((task) => task.type)).toEqual([
-      'SCAN_INBOUND',
-      'EXCEPTION',
-    ]);
-    expect((await itemNow(b.box1)).status).toBe('EXCEPTION');
-    expect((await itemNow(b.box2)).status).toBe('IN_TRANSIT');
-    expect(lastMessage().type).toBe('MISSING');
-    await rollUp();
-    expect((await shipmentNow(b.root.id)).status).toBe('EXCEPTION');
+  it('does not duplicate anything when a pickup is repeated, and refuses it once handled', async () => {
+    const b = await book();
+    await post('/dock-tasks/pickup', managerToken, {
+      routeId: b.pickupRoute.id,
+    }).expect(201);
+    // Before the queue ran, the items are still CREATED: the repeat publishes again
+    // but creates no second pair.
+    await post('/dock-tasks/pickup', managerToken, {
+      routeId: b.pickupRoute.id,
+    }).expect(201);
+    expect(await dockTaskModel.countDocuments()).toBe(4);
+    await drain();
+    expect((await itemNow(b.box1)).status).toBe('IN_TRANSIT');
+    expect(await dockTaskModel.countDocuments()).toBe(4);
+    await post('/dock-tasks/pickup', managerToken, {
+      routeId: b.pickupRoute.id,
+    }).expect(409);
   });
 });

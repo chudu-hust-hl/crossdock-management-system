@@ -14,7 +14,7 @@ Why:
 
 Not in the initial design: microservices, caches (e.g. Redis), cloud SDKs, hardware/RFID/IoT integrations, AI/ML.
 
-Scanning is the one approved use of a message broker. Queue names, events, and the status rules are in [`scanning-flows.md`](./scanning-flows.md). The backend implements it with `amqplib` and no messaging framework. Only the dock actions publish, and only the rollup consumer consumes. Booking, routing, login, and the read APIs do not publish or consume messages.
+Scanning is the one approved use of a message broker. Queue names, events, and the status rules are in [`scanning-flows.md`](./scanning-flows.md). The backend implements it with `amqplib` and no messaging framework. The dock actions publish `dock.task.completed`, and a chain of consumers, one in each of `dock-tasks`, `items`, `routes`, and `shipments`, updates the data that module owns, one hop per message. The Excel booking (`booking.requested`, `shipment.booked`) uses the same broker. A single booking, routing, login, and the read APIs do not publish or consume messages.
 
 ## 2. Project structure
 
@@ -68,14 +68,18 @@ backend/src/
     ├── auth/                   # POST /auth/login, the JWT config, AuthGuard, @Roles(), @CurrentUser()
     ├── locations/
     ├── users/                  # user management by SYS_ADMIN (/users), startup seed of the first SYS_ADMIN
-    ├── items/                  # Item schema, CreateItemDto, UpdateItemDto, ItemsService (used by booking)
+    ├── items/                  # Item schema, CreateItemDto, UpdateItemDto, ItemsService (booking, barcode, applyHandled),
+    │                           #   ItemsConsumer (dock.item.handled)
     ├── shipments/              # booking (POST /shipments/book), the Excel batch (§ business-workflows 4.5),
     │                           #   list, detail, view; ShipmentCostService;
-    │                           #   ShipmentEditsService (the three booking-correction PUTs)
+    │                           #   ShipmentEditsService (the three booking-correction PUTs);
+    │                           #   ShipmentStatusService and ShipmentStatusConsumer (route.status.changed)
     ├── routing/                # hub selection after booking; reads provinces, updates deliveryInfos
-    ├── routes/
-    ├── dock-tasks/             # the dock actions and GET /dock-tasks (DockTasksService);
-    │                           #   RabbitMqService, DockEventsPublisher, RollupConsumer, StatusRollupService
+    ├── routes/                 # route assignment, route API, RoutesService (also applyHandled), RoutesConsumer (item.status.changed)
+    ├── dock-tasks/             # the dock actions, GET /dock-tasks, and the one handler of every action
+    │                           #   (DockTasksService.handleCompleted); DockTaskConsumer (dock.task.completed)
+    ├── messaging/              # RabbitMqService (the only amqplib user, retry and dead letter), queue and
+    │                           #   routing-key names, event types
     └── metadata/               # `metadata` collection: business-code counters
 ```
 
@@ -95,7 +99,7 @@ Controllers, services, and DTOs are created when a feature needs them, not as em
 
 ## 3. Modules
 
-One NestJS feature module per domain collection. `RoutingModule` is the booking routing rule, and `AuthModule` is login; neither owns a domain collection.
+One NestJS feature module per domain collection. `RoutingModule` is the booking routing rule, `AuthModule` is login, and `MessagingModule` is RabbitMQ; none of them owns a domain collection.
 
 | Module | Collection |
 | --- | --- |
@@ -107,12 +111,13 @@ One NestJS feature module per domain collection. `RoutingModule` is the booking 
 | `DockTasksModule` | `dock_tasks` |
 | `MetadataModule` | `metadata` (supporting collection: counters and changeable rules) |
 | `RoutingModule` | no domain collection of its own. Reads the existing `provinces` reference data and updates a booked shipment's `deliveryInfos` |
+| `MessagingModule` | no collection. `RabbitMqService` (connection, topology, publish, and the one consumer helper with retry and dead letter), the queue and routing-key names, and the event types. Imported by every module that publishes or consumes. It exists so that `ShipmentsModule` and `DockTasksModule` do not import each other. |
 | `AuthModule` | no domain collection of its own. `POST /auth/login`; registers `JwtModule` once, as global, so `AuthGuard` can verify tokens anywhere |
 
 Guidelines:
 
 - A module registers its own Mongoose models with `MongooseModule.forFeature(...)`.
-- Another module that needs this data imports the owning module and uses its **exported service**, rather than registering the same model again. `RoutingModule` also registers the `Shipment` model so it can save `deliveryInfos` without importing `ShipmentsModule` (that import would be a cycle). Both use the same schema on the one application connection. Cross-docks are loaded through the exported `LocationsService`. `DockTasksModule` follows the same precedent: besides `DockTask` it registers the `Item`, `Route`, and `Shipment` models, because the dock actions write items and the rollup writes route stops, routes, legs, and roots ([`scanning-flows.md` §3](./scanning-flows.md#3-what-the-request-writes-and-what-the-queue-writes)). Importing `ShipmentsModule` would pull in booking, and none of those services expose these writes.
+- Another module that needs this data imports the owning module and uses its **exported service**, rather than registering the same model again. Each module writes only its own collection: `DockTasksModule` writes `dock_tasks`, `ItemsModule` writes `items`, `RoutesModule` writes `routes` (stops, route status, row marks, barcode snapshot), and `ShipmentsModule` writes `shipments` (legs, roots, delivery points). `DockTasksModule` registers only `DockTask`; it reads and changes items, routes, shipments, and locations through `ItemsService`, `RoutesService`, `ShipmentsService`, and `LocationsService`. A status change after a dock action is made by the consumer of the module that owns the data, in the chain of [`scanning-flows.md` §3 and §8](./scanning-flows.md#3-what-the-request-writes-and-what-each-modules-queue-writes). Import cycles are avoided by event (a consumer, not a call) and by `MessagingModule`. Cross-docks are loaded through the exported `LocationsService`. `RoutingModule` still registers the `Shipment` model so it can save `deliveryInfos` at booking without importing `ShipmentsModule`; it is the one earlier exception and does not belong to the scan flow.
 - There is exactly one MongoDB connection, configured once at application level.
 
 ## 4. Layer responsibilities
@@ -212,8 +217,8 @@ See [`domain-model.md` §2](./domain-model.md#2-identifiers).
 - `backend/.env.example` documents the variables; `backend/.env` is local only and ignored by Git. `MONGODB_URI` is required; the app fails at startup with a clear message if it is missing.
 - Local infrastructure is the root `docker-compose.yml`. MongoDB (`mongo:8.0`) is on `127.0.0.1:27018` (to avoid clashing with a local MongoDB on `27017`), with the named volume `cross-dock-management-mongodb-data`. RabbitMQ (`rabbitmq:4-management`) is on `127.0.0.1:5673` (AMQP) and the management UI is at <http://localhost:15673> (guest / guest), with the named volume `cross-dock-management-rabbitmq-data`. Both ports are bound to `127.0.0.1` only.
 - Default local MongoDB URI: `mongodb://localhost:27018/cross_dock_management`.
-- `RABBITMQ_URL` (`amqp://guest:guest@localhost:5673`) is documented in `backend/.env.example` and read in `configuration.ts`. It is optional: without it, or when the broker is unreachable at startup, the app starts with a warning and the dock actions and the Excel upload answer `503`. With it, `RabbitMqService` connects at startup and declares `crossdock.events`, `crossdock.dlx`, `crossdock.rollup`, `crossdock.rollup.dlq`, `crossdock.booking`, `crossdock.booking.dlq`, `crossdock.planning`, and `crossdock.planning.dlq` ([`scanning-flows.md` §8](./scanning-flows.md#8-rabbitmq), [`business-workflows.md` §4.5](./business-workflows.md#45-bulk-booking-from-excel)).
-- `POD_DIR` (default `uploads/pod`, relative to `backend/`) is where a `PHOTO` task's file is saved. The barcode match does not write there. The photo is what commits the scan ([`scanning-flows.md` §4.6](./scanning-flows.md#46-photograph-an-item)). `backend/uploads/pod/` is ignored by Git.
+- `RABBITMQ_URL` (`amqp://guest:guest@localhost:5673`) is documented in `backend/.env.example` and read in `configuration.ts`. It is optional: without it, or when the broker is unreachable at startup, the app starts with a warning and the dock actions and the Excel upload answer `503`. With it, `RabbitMqService` connects at startup and declares `crossdock.events`, `crossdock.dlx`, `crossdock.dock-tasks`, `crossdock.items`, `crossdock.routes`, `crossdock.shipment-status`, `crossdock.booking`, `crossdock.planning`, and a `.dlq` queue for each of the six queues ([`scanning-flows.md` §8](./scanning-flows.md#8-rabbitmq), [`business-workflows.md` §4.5](./business-workflows.md#45-bulk-booking-from-excel)).
+- `POD_DIR` (default `uploads/pod`, relative to `backend/`) is where a `PHOTO` task's file is saved. The barcode scan does not write there. The photo task, together with its scan task, commits the item ([`scanning-flows.md` §4.6](./scanning-flows.md#46-photograph-an-item)). `backend/uploads/pod/` is ignored by Git.
 - A `GET /health` endpoint reports that the API process is running. It does not claim that MongoDB is healthy; a database health check may be added later.
 - Authentication is implemented: a JWT bearer token signed with `@nestjs/jwt` and passwords hashed with `bcryptjs`. There are no sessions, no refresh tokens, no Passport, and no public registration. Roles and the endpoint table are in [`domain-model.md` §4.2](./domain-model.md#42-user).
   - `JWT_SECRET` is required. The app fails at startup with a message naming it when it is missing or empty.
@@ -235,7 +240,7 @@ Schemas and relationships are designed deliberately, one entity at a time, befor
 7. Implement the DockTask schema. *(done)*
 8. Add DTO validation, services, APIs, and tests incrementally. *(in progress: validation setup, the Location service and API, shipment booking with items and cost (`POST /shipments/book`), routing of that shipment's delivery infos, list/detail endpoints for Locations and Shipments, the booking view, and the three booking-correction `PUT`s are done)*
 9. Add authentication (token login, user management by `SYS_ADMIN`, guards on the writes in [`domain-model.md` §4.2](./domain-model.md#42-user)). *(done, including the frontend login screen)*
-10. Add the dock actions, the RabbitMQ topology, and the status rollup ([`scanning-flows.md`](./scanning-flows.md)). *(backend done for the first cut; the scan still finishes and publishes before the photo. The commit-on-photo rule, the waiting list, and operator mark-missing are specified and not yet in the code.)*
+10. Add the dock actions, the RabbitMQ topology, and the per-module status consumers ([`scanning-flows.md`](./scanning-flows.md)). *(done: a scan task and a `PHOTO` task per item and stop, one handler, and the chain `dock-tasks` → `items` → `routes` → `shipments`, each hop in the module that owns the collection.)*
 11. Bulk-book one customer from an Excel file ([`business-workflows.md` §4.5](./business-workflows.md#45-bulk-booking-from-excel)). *(done)*
 
 Each step should build, lint, and (where tests exist) pass tests before moving to the next.

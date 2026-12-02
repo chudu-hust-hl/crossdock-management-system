@@ -1,4 +1,4 @@
-import { RouteStop } from '../routes/schemas/route-stop.schema';
+import { RouteStop } from './schemas/route-stop.schema';
 
 /** Stop 1 and stop 2 of a route, by `sequence`. A route in the dock flow has two stops. */
 export function routeEnds<T extends Pick<RouteStop, 'sequence'>>(route: {

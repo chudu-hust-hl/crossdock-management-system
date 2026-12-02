@@ -4,6 +4,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
@@ -11,41 +12,37 @@ import { mkdir, rm, writeFile } from 'fs/promises';
 import { Model } from 'mongoose';
 import { join } from 'path';
 import { BusinessCodeType } from '../../common/enums/business-code-type.enum';
-import { isDuplicateKeyError } from '../../common/utils/mongo-error.util';
-import { generateUlid } from '../../common/utils/ulid.util';
 import { AppConfig } from '../../config/configuration';
 import { ItemStatus } from '../items/enums/item-status.enum';
-import { Item } from '../items/schemas/item.schema';
+import { ItemsService } from '../items/items.service';
 import { LocationType } from '../locations/enums/location-type.enum';
 import { LocationsService } from '../locations/locations.service';
+import { DockEventType } from '../messaging/dock-event-type.enum';
+import {
+  MISSING_ERROR_CODE,
+  ROUTING_KEYS,
+} from '../messaging/messaging.constants';
+import { RabbitMqService } from '../messaging/rabbitmq.service';
 import { MetadataService } from '../metadata/metadata.service';
 import { RouteStatus } from '../routes/enums/route-status.enum';
-import { Route } from '../routes/schemas/route.schema';
-import { Shipment } from '../shipments/schemas/shipment.schema';
+import { routeEnds } from '../routes/route-ends';
+import { RoutesService } from '../routes/routes.service';
+import { ShipmentsService } from '../shipments/shipments.service';
 import { AuthenticatedUser } from '../users/users.service';
-import { MISSING_ERROR_CODE } from './dock-events.constants';
-import { DockEventsPublisher } from './dock-events.publisher';
 import { AssignBarcodeDto } from './dto/assign-barcode.dto';
 import { ListDockTasksQueryDto } from './dto/list-dock-tasks-query.dto';
 import { MarkMissingDto } from './dto/mark-missing.dto';
-import { RouteActionDto } from './dto/route-action.dto';
 import { PhotoDto, UploadedPhoto } from './dto/photo.dto';
+import { RouteActionDto } from './dto/route-action.dto';
 import { ScanDto } from './dto/scan.dto';
-import { DockEventType } from './enums/dock-event-type.enum';
 import { DockTaskStatus } from './enums/dock-task-status.enum';
 import { DockTaskType } from './enums/dock-task-type.enum';
-import { routeEnds } from './route-ends';
 import { DockTask } from './schemas/dock-task.schema';
 
-/** The tasks a dock action completed and the next PENDING tasks it created. */
+/** The tasks a dock action completed. `pending` stays empty: the queue creates the next tasks. */
 export interface DockActionResult {
   completed: DockTask[];
   pending: DockTask[];
-}
-
-/** A photo, plus the scan it committed when this was the first photo. */
-export interface PhotoActionResult extends DockActionResult {
-  photo: DockTask;
 }
 
 /** A task of the dock screen, with the item as the route snapshot shows it. */
@@ -58,7 +55,6 @@ export interface DockTaskRow {
   itemUnit: string | null;
   weight: number | null;
   weightUnit: string | null;
-  scannedAt: Date | null;
 }
 
 /** The fields of a task that a dock action decides; the rest has schema defaults. */
@@ -79,11 +75,26 @@ type NewTask = Pick<
       | 'status'
       | 'performedBy'
       | 'completedAt'
+      | 'committedAt'
       | 'metadata'
       | 'errorCode'
       | 'errorMessage'
     >
   >;
+
+/** A dock action that is complete: what happened to which item at which stop. */
+interface CompleteAction {
+  action: DockEventType;
+  itemId: string;
+  routeId: string;
+  locationId: string;
+  /** The leg (child shipment) the item was on for this action. */
+  legId: string;
+  /** The task that decides the action (the scan of a pair, or the EXCEPTION task); `null` for pickup and delivery. */
+  taskId: string | null;
+  /** The tasks to mark committed once the event is published. */
+  tasks: DockTask[];
+}
 
 /** Accepted photo types: the file extension and the first bytes of such a file. */
 const PHOTO_TYPES: Record<string, { extension: string; signature: number[] }> =
@@ -95,11 +106,11 @@ const PHOTO_TYPES: Record<string, { extension: string; signature: number[] }> =
 const SCAN_TYPES = [DockTaskType.SCAN_INBOUND, DockTaskType.SCAN_OUTBOUND];
 
 /**
- * The four dock actions of docs/scanning-flows.md §4. Each request stores the
- * physical fact (COMPLETED tasks, items, the next PENDING task, §5), then publishes
- * one message. It never updates a route stop, a route, a leg or a root: that is
- * `StatusRollupService`, run by the consumer. The barcode match only records
- * `metadata.scannedAt`. The photo (§4.6) is what commits that scan.
+ * The dock actions of docs/scanning-flows.md §4. A request only completes tasks (or, for
+ * the manual actions, writes COMPLETED ones) and publishes `dock.task.completed`. The one
+ * handler `handleCompleted()` then decides whether the action is complete, creates the
+ * next scan and photo tasks, and publishes `dock.item.handled`. The item, the route and
+ * the shipments are updated by their own modules, further down the queue chain.
  */
 @Injectable()
 export class DockTasksService {
@@ -109,39 +120,36 @@ export class DockTasksService {
   constructor(
     @InjectModel(DockTask.name)
     private readonly dockTaskModel: Model<DockTask>,
-    @InjectModel(Item.name)
-    private readonly itemModel: Model<Item>,
-    @InjectModel(Route.name)
-    private readonly routeModel: Model<Route>,
-    @InjectModel(Shipment.name)
-    private readonly shipmentModel: Model<Shipment>,
+    private readonly itemsService: ItemsService,
+    private readonly routesService: RoutesService,
+    private readonly shipmentsService: ShipmentsService,
     private readonly locationsService: LocationsService,
     private readonly metadataService: MetadataService,
-    private readonly publisher: DockEventsPublisher,
+    private readonly rabbit: RabbitMqService,
     configService: ConfigService<AppConfig, true>,
   ) {
     this.podDir = configService.get('podDir', { infer: true });
   }
 
   /** §4.1: the truck has taken every expected item of a PLANNED store–dock route. */
-  async confirmPickup(
-    dto: RouteActionDto,
-    user: AuthenticatedUser,
-  ): Promise<DockActionResult> {
-    const route = await this.findRoute(dto.routeId);
+  async confirmPickup(dto: RouteActionDto): Promise<DockActionResult> {
+    const route = await this.routesService.findById(dto.routeId);
     if (route.status !== RouteStatus.PLANNED) {
       throw new ConflictException(
         `Route ${route.routeNumber} is ${route.status}; only a PLANNED route can be picked up`,
       );
     }
-    const { origin, destination } = routeEnds(route);
+    const { origin } = routeEnds(route);
     await this.assertLocationType(
       origin.locationId,
       LocationType.STORE,
       `Route ${route.routeNumber} does not start at a store; pickup is confirmed on a store–dock route`,
     );
-    const items = await this.itemsOf(route);
-    // A retried pickup skips the items it already took.
+    const items = new Map(
+      (
+        await this.itemsService.findByIds(route.items.map((row) => row.itemId))
+      ).map((item) => [item.id, item]),
+    );
     const rows = route.items.filter(
       (row) => items.get(row.itemId)?.status === ItemStatus.CREATED,
     );
@@ -150,214 +158,111 @@ export class DockTasksService {
         `Route ${route.routeNumber} has no item left to pick up`,
       );
     }
-    this.publisher.assertAvailable();
+    this.rabbit.assertConnected();
 
-    const now = new Date();
+    // Leaving the store is not a scan: no task is written for it. The action is complete
+    // at once, so the next pair (scan-in and photo at the dock) is created here.
     const result: DockActionResult = { completed: [], pending: [] };
     for (const row of rows) {
-      result.completed.push(
-        await this.createTask({
-          type: DockTaskType.SCAN_OUTBOUND,
-          status: DockTaskStatus.COMPLETED,
+      result.pending.push(
+        ...(await this.commitAction({
+          action: DockEventType.MANUAL_PICKUP,
           itemId: row.itemId,
-          shipmentId: row.shipmentId,
           routeId: route.id,
           locationId: origin.locationId,
-          inboundLegId: null,
-          outboundLegId: row.shipmentId,
-          performedBy: user.id,
-          completedAt: now,
-          metadata: { reason: DockEventType.MANUAL_PICKUP },
-        }),
+          legId: row.shipmentId,
+          taskId: null,
+          tasks: [],
+        })),
       );
-      await this.updateItem(row.itemId, {
-        status: ItemStatus.IN_TRANSIT,
-        currentShipmentId: row.shipmentId,
-      });
-      await this.addPending(result, {
-        type: DockTaskType.SCAN_INBOUND,
-        itemId: row.itemId,
-        shipmentId: row.shipmentId,
-        routeId: route.id,
-        locationId: destination.locationId,
-        inboundLegId: row.shipmentId,
-        outboundLegId: null,
-      });
     }
-    await this.publish(
-      DockEventType.MANUAL_PICKUP,
-      route.id,
-      origin.locationId,
-      result,
-    );
     return result;
   }
 
   /**
-   * §4.2: the first inbound assigns `B-<nnnn>-<MMYY>` once. A later call returns
-   * the same code and writes nothing. Outbound and a later inbound do not assign.
+   * §4.2: the first inbound assigns `B-<nnnn>-<MMYY>` once. A later call returns the
+   * same code and writes nothing. Outbound and a later inbound do not assign.
    */
   async assignBarcode(dto: AssignBarcodeDto): Promise<string> {
-    const task = await this.dockTaskModel
-      .findOne({
-        itemId: dto.itemId,
-        routeId: dto.routeId,
-        locationId: dto.locationId,
-        type: DockTaskType.SCAN_INBOUND,
-        status: DockTaskStatus.PENDING,
-        deletedAt: null,
-      })
-      .lean<DockTask>();
-    const item = await this.itemModel
-      .findOne({ id: dto.itemId, deletedAt: null })
-      .lean<Item>();
-    if (!task || !item) {
-      throw new NotFoundException(
-        `No PENDING scan-in for item ${dto.itemId} at Location ${dto.locationId} on route ${dto.routeId}`,
-      );
+    const task = await this.findTask(dto.taskId, [DockTaskType.SCAN_INBOUND]);
+    if (task.status !== DockTaskStatus.PENDING) {
+      throw new NotFoundException(`No PENDING SCAN_INBOUND task ${dto.taskId}`);
     }
+    const item = await this.itemsService.findById(task.itemId);
     if (item.barcode) {
       return item.barcode;
     }
-
-    const barcode = await this.metadataService.nextBusinessCode(
-      BusinessCodeType.BARCODE,
-      new Date(),
-    );
-    let saved: Item | null;
-    try {
-      saved = await this.itemModel
-        .findOneAndUpdate(
-          { id: item.id, deletedAt: null, barcode: { $exists: false } },
-          { $set: { barcode } },
-          { new: true, runValidators: true },
-        )
-        .lean<Item>();
-    } catch (error) {
-      if (isDuplicateKeyError(error)) {
-        throw new ConflictException(
-          `Barcode ${barcode} is already registered`,
-        );
-      }
-      throw error;
-    }
-    if (!saved) {
-      const current = await this.itemModel
-        .findOne({ id: item.id, deletedAt: null })
-        .lean<Item>();
-      if (current?.barcode) {
-        return current.barcode;
-      }
-      throw new ConflictException(`Barcode ${barcode} is already registered`);
-    }
-
-    await this.routeModel.updateMany(
-      { deletedAt: null, 'items.itemId': item.id },
-      { $set: { 'items.$[row].barcode': barcode } },
-      { arrayFilters: [{ 'row.itemId': item.id }] },
-    );
+    const barcode = await this.itemsService.assignBarcode(item.id);
+    await this.routesService.setItemBarcode(item.id, barcode);
     return barcode;
   }
 
   /**
-   * §4.2 and §4.3: a barcode match records `metadata.scannedAt` and stops.
-   * The photo commits the scan. A second match returns the same task.
-   * An item with no barcode cannot be scanned.
+   * §4.2 and §4.3: the scan task is completed with the barcode of its own item. The
+   * item changes only when the photo task of the same item is completed too.
    */
-  async scan(dto: ScanDto): Promise<DockActionResult> {
-    const notFound = new NotFoundException(
-      `No PENDING scan task for barcode ${dto.barcode} at Location ${dto.locationId} on route ${dto.routeId}`,
-    );
-    const item = await this.itemModel
-      .findOne({ barcode: dto.barcode, deletedAt: null })
-      .lean<Item>();
-    const task =
-      item &&
-      (await this.dockTaskModel
-        .findOne({
-          itemId: item.id,
-          routeId: dto.routeId,
-          locationId: dto.locationId,
-          type: { $in: SCAN_TYPES },
-          status: DockTaskStatus.PENDING,
-          deletedAt: null,
-        })
-        .lean<DockTask>());
-    if (!item || !task) {
-      throw notFound;
-    }
+  async scan(dto: ScanDto, user: AuthenticatedUser): Promise<DockActionResult> {
+    const task = await this.findPendingTask(dto.taskId, SCAN_TYPES);
+    const item = await this.itemsService.findById(task.itemId);
     if (item.status === ItemStatus.EXCEPTION) {
       throw new ConflictException(
         `Item ${item.itemCode} was marked missing and cannot be scanned`,
       );
     }
-    if (task.metadata?.scannedAt) {
-      return { completed: [], pending: [task] };
+    if (!item.barcode) {
+      throw new NotFoundException(
+        `Item ${item.itemCode} has no barcode yet; assign one before scanning`,
+      );
     }
-    const stamped = await this.dockTaskModel
-      .findOneAndUpdate(
-        {
-          id: task.id,
-          status: DockTaskStatus.PENDING,
-          deletedAt: null,
-          'metadata.scannedAt': { $exists: false },
-        },
-        { $set: { 'metadata.scannedAt': new Date() } },
-        { new: true },
-      )
-      .lean<DockTask>();
-    if (stamped) {
-      return { completed: [], pending: [stamped] };
+    if (item.barcode !== dto.barcode) {
+      throw new ConflictException(
+        `Barcode ${dto.barcode} is not the barcode of item ${item.itemCode}`,
+      );
     }
-    const current = await this.dockTaskModel
-      .findOne({ id: task.id, deletedAt: null })
-      .lean<DockTask>();
-    return { completed: [], pending: [current ?? task] };
+    this.rabbit.assertConnected();
+
+    const completed = await this.completePending(task.id, {
+      performedBy: user.id,
+      completedAt: new Date(),
+    });
+    if (!completed) {
+      throw new ConflictException(`Task ${task.id} is already completed`);
+    }
+    await this.publishCompleted([completed]);
+    return { completed: [completed], pending: [] };
   }
 
   /**
-   * §4.6: the first photo of a matched scan commits it. A later photo of a
-   * completed scan only adds another PHOTO task.
+   * §4.6: the photo task is completed with its file. The item changes only when the
+   * scan task of the same item is completed too.
    */
   async addPhoto(
     dto: PhotoDto,
     photo: UploadedPhoto | undefined,
     user: AuthenticatedUser,
-  ): Promise<PhotoActionResult> {
+  ): Promise<DockActionResult> {
     const extension = photoExtension(photo);
-    const scanTask = await this.dockTaskModel
-      .findOne({
-        id: dto.scanTaskId,
-        routeId: dto.routeId,
-        locationId: dto.locationId,
-        type: { $in: SCAN_TYPES },
-        deletedAt: null,
-      })
-      .lean<DockTask>();
-    if (
-      !scanTask ||
-      (scanTask.status === DockTaskStatus.PENDING && !scanTask.metadata?.scannedAt)
-    ) {
-      throw new NotFoundException(
-        `No matched scan task ${dto.scanTaskId} at Location ${dto.locationId} on route ${dto.routeId}`,
-      );
-    }
-    if (scanTask.status === DockTaskStatus.COMPLETED) {
-      return {
-        completed: [],
-        pending: [],
-        photo: await this.storePhoto(scanTask, extension, photo!, user),
-      };
-    }
-    if (scanTask.status !== DockTaskStatus.PENDING) {
-      throw new NotFoundException(
-        `No matched scan task ${dto.scanTaskId} at Location ${dto.locationId} on route ${dto.routeId}`,
-      );
-    }
-    this.publisher.assertAvailable();
+    const task = await this.findPendingTask(dto.taskId, [DockTaskType.PHOTO]);
+    this.rabbit.assertConnected();
 
-    const stored = await this.storePhoto(scanTask, extension, photo!, user);
-    return this.commitScan(scanTask, dto.locationId, stored, user);
+    const podPath = await this.savePhoto(task.id, extension, photo!.buffer);
+    let completed: DockTask | null;
+    try {
+      completed = await this.completePending(task.id, {
+        performedBy: user.id,
+        completedAt: new Date(),
+        'metadata.podPath': podPath,
+      });
+    } catch (error) {
+      await rm(podPath, { force: true });
+      throw error;
+    }
+    if (!completed) {
+      await rm(podPath, { force: true });
+      throw new ConflictException(`Task ${task.id} is already completed`);
+    }
+    await this.publishCompleted([completed]);
+    return { completed: [completed], pending: [] };
   }
 
   /** §4.4: one expected item is missing at one stop, so the others can go on. */
@@ -365,21 +270,19 @@ export class DockTasksService {
     dto: MarkMissingDto,
     user: AuthenticatedUser,
   ): Promise<DockActionResult> {
-    const route = await this.findRoute(dto.routeId);
+    const route = await this.routesService.findById(dto.routeId);
     if (!route.stops.some((stop) => stop.locationId === dto.locationId)) {
       throw new NotFoundException(
         `Location ${dto.locationId} is not a stop of route ${route.routeNumber}`,
       );
     }
     const row = route.items.find((entry) => entry.itemId === dto.itemId);
-    const item = await this.itemModel
-      .findOne({ id: dto.itemId, deletedAt: null })
-      .lean<Item>();
-    if (!row || !item) {
+    if (!row) {
       throw new NotFoundException(
         `Item ${dto.itemId} is not on route ${route.routeNumber}`,
       );
     }
+    const item = await this.itemsService.findById(dto.itemId);
     if (
       item.status === ItemStatus.EXCEPTION ||
       item.status === ItemStatus.DELIVERED
@@ -389,71 +292,77 @@ export class DockTasksService {
       );
     }
     const open = await this.dockTaskModel
-      .findOne({
+      .find({
         itemId: item.id,
         routeId: route.id,
         locationId: dto.locationId,
-        type: { $in: SCAN_TYPES },
+        type: { $in: [...SCAN_TYPES, DockTaskType.PHOTO] },
         status: DockTaskStatus.PENDING,
         deletedAt: null,
       })
-      .lean<DockTask>();
-    // Without an open task, the stop decides which way the item was going.
+      .lean<DockTask[]>();
+    const openScan = open.find((task) => task.type !== DockTaskType.PHOTO);
+    // Without an open scan task, the stop decides which way the item was going.
     const atDestination =
       routeEnds(route).destination.locationId === dto.locationId;
-    const legIds = open
-      ? { inboundLegId: open.inboundLegId, outboundLegId: open.outboundLegId }
+    const legIds = openScan
+      ? {
+          inboundLegId: openScan.inboundLegId,
+          outboundLegId: openScan.outboundLegId,
+        }
       : {
           inboundLegId: atDestination ? row.shipmentId : null,
           outboundLegId: atDestination ? null : row.shipmentId,
         };
-    this.publisher.assertAvailable();
+    this.rabbit.assertConnected();
 
     const now = new Date();
     const result: DockActionResult = { completed: [], pending: [] };
-    const closed =
-      open &&
-      (await this.completePending(open.id, {
+    // The open pair is closed here and counts as handled: it must not commit later.
+    for (const task of open) {
+      const closed = await this.completePending(task.id, {
         performedBy: user.id,
         completedAt: now,
-      }));
-    if (closed) {
-      result.completed.push(closed);
+        committedAt: now,
+        'metadata.reason': DockEventType.MISSING,
+      });
+      if (closed) {
+        result.completed.push(closed);
+      }
     }
-    result.completed.push(
-      await this.createTask({
-        type: DockTaskType.EXCEPTION,
-        status: DockTaskStatus.COMPLETED,
-        itemId: item.id,
-        shipmentId: open?.shipmentId ?? row.shipmentId,
-        routeId: route.id,
-        locationId: dto.locationId,
-        ...legIds,
-        performedBy: user.id,
-        completedAt: now,
-        errorCode: MISSING_ERROR_CODE,
-        errorMessage: dto.note,
-        metadata: { reason: DockEventType.MISSING },
-      }),
-    );
-    await this.updateItem(item.id, { status: ItemStatus.EXCEPTION });
-    await this.publish(DockEventType.MISSING, route.id, dto.locationId, result);
+    const missing = await this.createTask({
+      type: DockTaskType.EXCEPTION,
+      status: DockTaskStatus.COMPLETED,
+      itemId: item.id,
+      shipmentId: openScan?.shipmentId ?? row.shipmentId,
+      routeId: route.id,
+      locationId: dto.locationId,
+      ...legIds,
+      performedBy: user.id,
+      completedAt: now,
+      errorCode: MISSING_ERROR_CODE,
+      errorMessage: dto.note,
+      metadata: { reason: DockEventType.MISSING },
+    });
+    result.completed.push(missing);
+    await this.publishCompleted([missing]);
     return result;
   }
 
   /** §4.5: every expected item of a dock–store route was handed over at the store. */
-  async confirmDelivery(
-    dto: RouteActionDto,
-    user: AuthenticatedUser,
-  ): Promise<DockActionResult> {
-    const route = await this.findRoute(dto.routeId);
+  async confirmDelivery(dto: RouteActionDto): Promise<DockActionResult> {
+    const route = await this.routesService.findById(dto.routeId);
     const { destination } = routeEnds(route);
     await this.assertLocationType(
       destination.locationId,
       LocationType.STORE,
       `Route ${route.routeNumber} does not end at a store; delivery is confirmed on a dock–store route`,
     );
-    const items = await this.itemsOf(route);
+    const items = new Map(
+      (
+        await this.itemsService.findByIds(route.items.map((row) => row.itemId))
+      ).map((item) => [item.id, item]),
+    );
     const rows = route.items.filter((row) => {
       const item = items.get(row.itemId);
       return item !== undefined && item.status !== ItemStatus.EXCEPTION;
@@ -473,48 +382,26 @@ export class DockTasksService {
             'no expected item'),
       );
     }
-    const rootIds = new Map<string, string>();
-    for (const legId of new Set(rows.map((row) => row.shipmentId))) {
-      rootIds.set(legId, await this.rootIdOf(legId));
-    }
-    this.publisher.assertAvailable();
+    this.rabbit.assertConnected();
 
-    const now = new Date();
-    const result: DockActionResult = { completed: [], pending: [] };
+    // Handing over at the store is not a scan: no task is written for it.
     for (const row of rows) {
-      result.completed.push(
-        await this.createTask({
-          type: DockTaskType.SCAN_INBOUND,
-          status: DockTaskStatus.COMPLETED,
-          itemId: row.itemId,
-          shipmentId: row.shipmentId,
-          routeId: route.id,
-          locationId: destination.locationId,
-          inboundLegId: row.shipmentId,
-          outboundLegId: null,
-          performedBy: user.id,
-          completedAt: now,
-          metadata: { reason: DockEventType.MANUAL_DELIVERY },
-        }),
-      );
-      await this.updateItem(row.itemId, {
-        status: ItemStatus.DELIVERED,
-        currentLocationId: destination.locationId,
-        currentShipmentId: rootIds.get(row.shipmentId),
+      await this.commitAction({
+        action: DockEventType.MANUAL_DELIVERY,
+        itemId: row.itemId,
+        routeId: route.id,
+        locationId: destination.locationId,
+        legId: row.shipmentId,
+        taskId: null,
+        tasks: [],
       });
     }
-    await this.publish(
-      DockEventType.MANUAL_DELIVERY,
-      route.id,
-      destination.locationId,
-      result,
-    );
-    return result;
+    return { completed: [], pending: [] };
   }
 
   /** The non-deleted tasks of one route at one Location, oldest first. */
   async findTasks(query: ListDockTasksQueryDto): Promise<DockTaskRow[]> {
-    const route = await this.findRoute(query.routeId);
+    const route = await this.routesService.findById(query.routeId);
     const tasks = await this.dockTaskModel
       .find({
         routeId: route.id,
@@ -524,15 +411,9 @@ export class DockTasksService {
       })
       .sort({ createdAt: 1, id: 1 })
       .lean<DockTask[]>();
-    const shipmentIds = [...new Set(tasks.map((task) => task.shipmentId))];
-    const shipments =
-      shipmentIds.length === 0
-        ? []
-        : await this.shipmentModel
-            .find({ id: { $in: shipmentIds }, deletedAt: null })
-            .select({ id: 1, code: 1 })
-            .lean<{ id: string; code: string }[]>();
-    const codeOf = new Map(shipments.map((shipment) => [shipment.id, shipment.code]));
+    const codeOf = await this.shipmentsService.findCodesByIds([
+      ...new Set(tasks.map((task) => task.shipmentId)),
+    ]);
     return tasks.map((task) => {
       const row =
         route.items.find(
@@ -549,155 +430,234 @@ export class DockTasksService {
         itemUnit: row?.itemUnit ?? null,
         weight: row?.weight ?? null,
         weightUnit: row?.weightUnit ?? null,
-        scannedAt: scannedAtOf(task),
       };
     });
   }
 
-  /** Writes the PHOTO file and task. The file is removed if the insert fails. */
-  private async storePhoto(
-    scanTask: DockTask,
-    extension: string,
-    photo: UploadedPhoto,
-    user: AuthenticatedUser,
-  ): Promise<DockTask> {
-    const id = generateUlid();
-    const podPath = await this.savePhoto(id, extension, photo.buffer);
+  /**
+   * The one handler of a completed task (`dock.task.completed`), for every dock action.
+   * It does nothing until the action is complete: a manual or EXCEPTION task is complete
+   * alone, a scan task and its photo task only together. Then it creates the next scan
+   * and photo tasks (§5), publishes `dock.item.handled`, and marks the tasks committed.
+   * Running it again for the same task is safe: the next tasks are created once, and the
+   * downstream writes set the same values.
+   */
+  async handleCompleted(taskId: string): Promise<void> {
+    const task = await this.dockTaskModel
+      .findOne({ id: taskId, deletedAt: null })
+      .lean<DockTask>();
+    if (!task || task.status !== DockTaskStatus.COMPLETED) {
+      throw new Error(`Dock task ${taskId} is not a COMPLETED task`);
+    }
+    const complete = await this.completeActionOf(task);
+    if (complete) {
+      await this.commitAction(complete);
+    }
+  }
+
+  /**
+   * What every complete action goes through, the manual ones included: create the next
+   * pair of tasks (§5), publish `dock.item.handled`, and mark the action's tasks
+   * committed. Returns the tasks it created. A failed publish is an error the caller sees,
+   * because a manual action has no task to publish again from.
+   */
+  private async commitAction(complete: CompleteAction): Promise<DockTask[]> {
+    const rootId = await this.shipmentsService.rootIdOf(complete.legId);
+    const next = await this.nextTask(complete);
+    const created = next ? await this.createPairIfAbsent(next) : [];
     try {
-      return await this.createTask({
-        id,
-        type: DockTaskType.PHOTO,
+      await this.rabbit.publishEvent(ROUTING_KEYS.itemHandled, {
+        action: complete.action,
+        taskId: complete.taskId,
+        itemId: complete.itemId,
+        routeId: complete.routeId,
+        locationId: complete.locationId,
+        legId: complete.legId,
+        rootId,
+      });
+    } catch (error) {
+      throw new ServiceUnavailableException(
+        `The ${complete.action} of item ${complete.itemId} was not published (${(error as Error).message}); try again`,
+      );
+    }
+    if (complete.tasks.length > 0) {
+      await this.dockTaskModel.updateMany(
+        { id: { $in: complete.tasks.map((entry) => entry.id) } },
+        { $set: { committedAt: new Date() } },
+      );
+    }
+    return created;
+  }
+
+  /**
+   * Publishes `dock.task.completed` again for every COMPLETED task that no handler has
+   * committed yet (the process stopped between the write and the publish). A task that
+   * only waits for its pair is published too; its handler does nothing. Returns the count.
+   */
+  async republishUncommitted(): Promise<number> {
+    const tasks = await this.dockTaskModel
+      .find({
         status: DockTaskStatus.COMPLETED,
-        itemId: scanTask.itemId,
-        shipmentId: scanTask.shipmentId,
-        routeId: scanTask.routeId,
-        locationId: scanTask.locationId,
-        inboundLegId: scanTask.inboundLegId,
-        outboundLegId: scanTask.outboundLegId,
-        performedBy: user.id,
-        completedAt: new Date(),
-        metadata: { podPath, scanTaskId: scanTask.id },
-      });
-    } catch (error) {
-      await rm(podPath, { force: true });
-      throw error;
-    }
+        committedAt: null,
+        deletedAt: null,
+      })
+      .lean<DockTask[]>();
+    await this.publishCompleted(tasks);
+    return tasks.length;
   }
 
-  /** What a scan used to do, now run by the photo that commits it. */
-  private async commitScan(
-    scanTask: DockTask,
-    locationId: string,
-    photo: DockTask,
-    user: AuthenticatedUser,
-  ): Promise<PhotoActionResult> {
-    const completed = await this.completePending(scanTask.id, {
-      performedBy: user.id,
-      completedAt: new Date(),
-    });
-    if (!completed) {
-      throw new NotFoundException(
-        `No matched scan task ${scanTask.id} at Location ${locationId} on route ${scanTask.routeId}`,
-      );
-    }
-    const route = await this.findRoute(scanTask.routeId);
-    const inbound = scanTask.type === DockTaskType.SCAN_INBOUND;
-    if (inbound) {
-      await this.updateItem(scanTask.itemId, {
-        status: ItemStatus.AT_DOCK,
-        currentLocationId: locationId,
-        currentShipmentId: await this.rootIdOf(scanTask.shipmentId),
-      });
-    } else {
-      await this.updateItem(scanTask.itemId, {
-        status: ItemStatus.IN_TRANSIT,
-        currentShipmentId: scanTask.outboundLegId ?? scanTask.shipmentId,
-      });
-    }
-    const result: DockActionResult = { completed: [completed], pending: [] };
-    const next = inbound
-      ? await this.nextAfterScanIn(scanTask)
-      : await this.nextAfterScanOut(scanTask, route);
-    if (next) {
-      await this.addPending(result, next);
-    }
-    await this.publish(
-      inbound ? DockEventType.SCAN_INBOUND : DockEventType.SCAN_OUTBOUND,
-      route.id,
-      locationId,
-      result,
-    );
-    return { ...result, photo };
-  }
-
-  /** §5: after a scan-in, scan out on the route of the next leg, from this dock. */
-  private async nextAfterScanIn(task: DockTask): Promise<NewTask | null> {
-    const leg = await this.findShipment(task.shipmentId);
-    const root = leg.parentId ? await this.findShipment(leg.parentId) : null;
-    const nextLegId = root?.childrenIds[root.childrenIds.indexOf(leg.id) + 1];
-    const nextRoute =
-      nextLegId &&
-      (await this.routeModel
-        .findOne({ shipmentIds: nextLegId, deletedAt: null })
-        .lean<Route>());
-    if (!nextLegId || !nextRoute) {
-      return null;
-    }
-    return {
-      type: DockTaskType.SCAN_OUTBOUND,
-      itemId: task.itemId,
-      shipmentId: nextLegId,
-      routeId: nextRoute.id,
-      locationId: task.locationId,
-      inboundLegId: null,
-      outboundLegId: nextLegId,
-    };
-  }
-
-  /** §5: after a scan-out toward a dock, scan in there on the same route. */
-  private async nextAfterScanOut(
+  /** The action this task completes; `null` while it still waits for the other task of its pair. */
+  private async completeActionOf(
     task: DockTask,
-    route: Route,
-  ): Promise<NewTask | null> {
-    const { destination } = routeEnds(route);
-    const location = await this.locationsService.findById(
-      destination.locationId,
-    );
-    if (location.type === LocationType.STORE) {
+  ): Promise<CompleteAction | null> {
+    if (task.committedAt) {
       return null;
     }
-    const legId = task.outboundLegId ?? task.shipmentId;
-    return {
-      type: DockTaskType.SCAN_INBOUND,
+    const base = {
       itemId: task.itemId,
-      shipmentId: legId,
-      routeId: route.id,
-      locationId: destination.locationId,
-      inboundLegId: legId,
-      outboundLegId: null,
+      routeId: task.routeId,
+      locationId: task.locationId,
+    };
+    if (
+      task.type === DockTaskType.EXCEPTION &&
+      task.errorCode === MISSING_ERROR_CODE
+    ) {
+      return {
+        ...base,
+        action: DockEventType.MISSING,
+        legId: task.inboundLegId ?? task.outboundLegId ?? task.shipmentId,
+        taskId: task.id,
+        tasks: [task],
+      };
+    }
+    if (task.type === DockTaskType.EXCEPTION) {
+      return null;
+    }
+    // A scan task and its photo task: same item, route and Location.
+    const key = { ...base, deletedAt: null };
+    const scan =
+      task.type === DockTaskType.PHOTO
+        ? await this.dockTaskModel
+            .findOne({ ...key, type: { $in: SCAN_TYPES } })
+            .lean<DockTask>()
+        : task;
+    const photo =
+      task.type === DockTaskType.PHOTO
+        ? task
+        : await this.dockTaskModel
+            .findOne({ ...key, type: DockTaskType.PHOTO })
+            .lean<DockTask>();
+    if (
+      !scan ||
+      !photo ||
+      scan.status !== DockTaskStatus.COMPLETED ||
+      photo.status !== DockTaskStatus.COMPLETED ||
+      scan.committedAt ||
+      photo.committedAt
+    ) {
+      return null;
+    }
+    const inbound = scan.type === DockTaskType.SCAN_INBOUND;
+    return {
+      ...base,
+      action: inbound
+        ? DockEventType.SCAN_INBOUND
+        : DockEventType.SCAN_OUTBOUND,
+      legId:
+        (inbound ? scan.inboundLegId : scan.outboundLegId) ?? scan.shipmentId,
+      taskId: scan.id,
+      tasks: [scan, photo],
     };
   }
 
-  /** Publishes the action's event. The facts are already saved, so a failure is only logged. */
-  private async publish(
-    type: DockEventType,
-    routeId: string,
-    locationId: string,
-    result: DockActionResult,
-  ): Promise<void> {
-    try {
-      await this.publisher.publish({
-        type,
-        routeId,
-        locationId,
-        itemIds: [...new Set(result.completed.map((task) => task.itemId))],
-        taskIds: result.completed.map((task) => task.id),
-      });
-    } catch (error) {
-      this.logger.error(
-        `${type} on route ${routeId} was saved but not published (${(error as Error).message}); ` +
-          'republishPendingRollups() sends it again.',
+  /** §5: the scan task that follows a handled action; `null` when none does. */
+  private async nextTask(complete: CompleteAction): Promise<NewTask | null> {
+    const { action, itemId, legId } = complete;
+    if (action === DockEventType.SCAN_INBOUND) {
+      const nextLegId = await this.shipmentsService.nextLegOf(legId);
+      const nextRoute =
+        nextLegId &&
+        (await this.routesService.findForShipments([nextLegId]))[0];
+      if (!nextLegId || !nextRoute) {
+        return null;
+      }
+      return {
+        type: DockTaskType.SCAN_OUTBOUND,
+        itemId,
+        shipmentId: nextLegId,
+        routeId: nextRoute.id,
+        locationId: complete.locationId,
+        inboundLegId: null,
+        outboundLegId: nextLegId,
+      };
+    }
+    if (
+      action === DockEventType.MANUAL_PICKUP ||
+      action === DockEventType.SCAN_OUTBOUND
+    ) {
+      const route = await this.routesService.findById(complete.routeId);
+      const { destination } = routeEnds(route);
+      const location = await this.locationsService.findById(
+        destination.locationId,
       );
+      if (location.type === LocationType.STORE) {
+        return null;
+      }
+      return {
+        type: DockTaskType.SCAN_INBOUND,
+        itemId,
+        shipmentId: legId,
+        routeId: route.id,
+        locationId: destination.locationId,
+        inboundLegId: legId,
+        outboundLegId: null,
+      };
+    }
+    return null;
+  }
+
+  /**
+   * Inserts the scan task and its PHOTO task, both PENDING. A task that already exists for
+   * the same item, route, Location and type, in any status, is not created again.
+   */
+  private async createPairIfAbsent(scan: NewTask): Promise<DockTask[]> {
+    const created: DockTask[] = [];
+    for (const type of [scan.type, DockTaskType.PHOTO]) {
+      const exists = await this.hasTask({
+        itemId: scan.itemId,
+        routeId: scan.routeId,
+        locationId: scan.locationId,
+        type,
+      });
+      if (!exists) {
+        created.push(
+          await this.createTask({
+            ...scan,
+            type,
+            status: DockTaskStatus.PENDING,
+          }),
+        );
+      }
+    }
+    return created;
+  }
+
+  /** Publishes `dock.task.completed` for each task. The tasks are saved, so a failure is only logged. */
+  private async publishCompleted(tasks: DockTask[]): Promise<void> {
+    for (const task of tasks) {
+      try {
+        await this.rabbit.publishEvent(ROUTING_KEYS.taskCompleted, {
+          taskId: task.id,
+          itemId: task.itemId,
+          routeId: task.routeId,
+          locationId: task.locationId,
+        });
+      } catch (error) {
+        this.logger.error(
+          `Task ${task.id} was saved but its event was not published (${(error as Error).message}); ` +
+            'the check at startup publishes it again.',
+        );
+      }
     }
   }
 
@@ -710,24 +670,15 @@ export class DockTasksService {
     return task.toObject();
   }
 
-  /** Inserts a PENDING task unless the item already has the same one open (§5). */
-  private async addPending(
-    result: DockActionResult,
-    fields: NewTask,
-  ): Promise<void> {
-    const exists = await this.dockTaskModel.exists({
-      itemId: fields.itemId,
-      type: fields.type,
-      routeId: fields.routeId,
-      locationId: fields.locationId,
-      status: DockTaskStatus.PENDING,
-      deletedAt: null,
-    });
-    if (!exists) {
-      result.pending.push(
-        await this.createTask({ ...fields, status: DockTaskStatus.PENDING }),
-      );
-    }
+  private async hasTask(filter: {
+    itemId: string;
+    routeId: string;
+    locationId: string;
+    type: DockTaskType;
+  }): Promise<boolean> {
+    return (
+      (await this.dockTaskModel.exists({ ...filter, deletedAt: null })) !== null
+    );
   }
 
   /** Completes a task only if it is still PENDING; `null` otherwise. */
@@ -744,12 +695,27 @@ export class DockTasksService {
       .lean<DockTask>();
   }
 
-  private async updateItem(id: string, changes: Partial<Item>): Promise<void> {
-    await this.itemModel.updateOne(
-      { id, deletedAt: null },
-      { $set: changes },
-      { runValidators: true },
-    );
+  /** A non-deleted task of one of these types; `404` when there is none. */
+  private async findTask(id: string, types: DockTaskType[]): Promise<DockTask> {
+    const task = await this.dockTaskModel
+      .findOne({ id, type: { $in: types }, deletedAt: null })
+      .lean<DockTask>();
+    if (!task) {
+      throw new NotFoundException(`No ${types.join(' or ')} task ${id}`);
+    }
+    return task;
+  }
+
+  /** A PENDING task of one of these types: `404` when unknown, `409` when already completed. */
+  private async findPendingTask(
+    id: string,
+    types: DockTaskType[],
+  ): Promise<DockTask> {
+    const task = await this.findTask(id, types);
+    if (task.status !== DockTaskStatus.PENDING) {
+      throw new ConflictException(`Task ${id} is already ${task.status}`);
+    }
+    return task;
   }
 
   private async savePhoto(
@@ -763,42 +729,6 @@ export class DockTasksService {
     return path;
   }
 
-  private async findRoute(id: string): Promise<Route> {
-    const route = await this.routeModel
-      .findOne({ id, deletedAt: null })
-      .lean<Route>();
-    if (!route) {
-      throw new NotFoundException(`Route ${id} not found`);
-    }
-    return route;
-  }
-
-  private async findShipment(id: string): Promise<Shipment> {
-    const shipment = await this.shipmentModel
-      .findOne({ id, deletedAt: null })
-      .lean<Shipment>();
-    if (!shipment) {
-      throw new NotFoundException(`Shipment ${id} not found`);
-    }
-    return shipment;
-  }
-
-  /** The booking a leg belongs to. */
-  private async rootIdOf(legId: string): Promise<string> {
-    const leg = await this.findShipment(legId);
-    return leg.parentId ?? leg.id;
-  }
-
-  private async itemsOf(route: Route): Promise<Map<string, Item>> {
-    const items = await this.itemModel
-      .find({
-        id: { $in: route.items.map((row) => row.itemId) },
-        deletedAt: null,
-      })
-      .lean<Item[]>();
-    return new Map(items.map((item) => [item.id, item]));
-  }
-
   private async assertLocationType(
     locationId: string,
     type: LocationType,
@@ -809,18 +739,6 @@ export class DockTasksService {
       throw new ConflictException(message);
     }
   }
-}
-
-function scannedAtOf(task: DockTask): Date | null {
-  const value = task.metadata?.scannedAt;
-  if (value instanceof Date) {
-    return value;
-  }
-  if (typeof value === 'string' || typeof value === 'number') {
-    const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? null : date;
-  }
-  return null;
 }
 
 /** A JPEG or PNG photo, checked by its type and its first bytes. */

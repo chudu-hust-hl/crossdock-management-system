@@ -58,7 +58,7 @@ Each integration test file uses its own database (`cross_dock_management_test_<n
 | `NODE_ENV` | `development` | Runtime environment |
 | `PORT` | `3000` | HTTP port |
 | `MONGODB_URI` | `mongodb://localhost:27018/cross_dock_management` | MongoDB connection string (required) |
-| `RABBITMQ_URL` | `amqp://guest:guest@localhost:5673` | RabbitMQ for dock events, the status rollup, and booking import. Without a connection the API starts; the publishing actions answer `503` |
+| `RABBITMQ_URL` | `amqp://guest:guest@localhost:5673` | RabbitMQ for the dock status chain (tasks, items, routes, shipments) and booking import. Without a connection the API starts; the publishing actions answer `503` |
 | `POD_DIR` | `uploads/pod` | Directory of the photos (`POST /dock-tasks/photo`), relative to `backend/`. Default `uploads/pod` |
 | `CORS_ORIGIN` | `http://localhost:4200` | Browser origin allowed to call the API: the Angular dev server. Default `http://localhost:4200` |
 | `PRICING_BASE_FEE` | `20000` | Booking cost: fixed fee per shipment, in VND |

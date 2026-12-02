@@ -4,7 +4,7 @@ This document records the agreed domain design for `cross-dock-management`. It i
 
 Field names written in `code` style are agreed. Fields described in plain words are agreed in meaning, but their exact name or type is decided when the schema is implemented (see [Open questions](#open-questions)).
 
-Field-level types, defaults, indexes, and validation are in [`schema-design.md`](./schema-design.md). Processes that span several collections (Location reuse, shipment creation, routing) are in [`business-workflows.md`](./business-workflows.md). How a scan, a missing item, a manual pickup, or a manual delivery changes Item, DockTask, Route, and Shipment status is in [`scanning-flows.md`](./scanning-flows.md). A barcode match waits for its photo before that status change. The dock screen follows §12 of that document.
+Field-level types, defaults, indexes, and validation are in [`schema-design.md`](./schema-design.md). Processes that span several collections (Location reuse, shipment creation, routing) are in [`business-workflows.md`](./business-workflows.md). How a scan, a missing item, a manual pickup, or a manual delivery changes Item, DockTask, Route, and Shipment status is in [`scanning-flows.md`](./scanning-flows.md). A scan and its photo are two tasks of one pair; the status change follows when both are completed. The dock screen follows §12 of that document.
 
 ## 1. Collections
 
@@ -140,7 +140,7 @@ Roles (implemented as `UserRole`). The earlier values `OPERATIONS_MANAGER` and `
 | `SYS_ADMIN` | Everything in this table, including creating and editing users and creating Locations. |
 | `ADMIN` | Book a shipment and correct a `CREATED` booking (customer name, the two commercial appointments, and the commercial fields of an existing item). |
 | `DOCK_MANAGER` | Confirm pickup, confirm delivery, and mark an item missing ([`scanning-flows.md`](./scanning-flows.md)). List the dock tasks of a route at a Location. |
-| `DOCK_OPERATOR` | Match a barcode, take the photo that commits that scan, and mark an item missing. List the dock tasks of a route at a Location. |
+| `DOCK_OPERATOR` | Match a barcode (completes the scan task), take the photo (completes the photo task), and mark an item missing. List the dock tasks of a route at a Location. |
 
 There is no public registration. A `SYS_ADMIN` creates a user and can later change `fullName`, `email`, `roles`, `status`, and the password. `roles` must contain at least one role. A `SYS_ADMIN` cannot lock their own user or remove `SYS_ADMIN` from their own `roles`. `INACTIVE` and `LOCKED` users do not log in. Soft-deleted users do not log in.
 
@@ -159,8 +159,8 @@ Who may call an endpoint:
 | `POST /dock-tasks/pickup`, `POST /dock-tasks/delivery` | `SYS_ADMIN` or `DOCK_MANAGER` |
 | `POST /dock-tasks/missing` | `SYS_ADMIN`, `DOCK_MANAGER`, or `DOCK_OPERATOR` |
 | `POST /dock-tasks/barcode` | `SYS_ADMIN` or `DOCK_OPERATOR`. Assigns `barcode` once, on a pending scan-in whose item has none. A second call returns the existing value and writes nothing ([`scanning-flows.md` §4.2](./scanning-flows.md#42-scan-in-at-a-dock)). |
-| `POST /dock-tasks/scan` | `SYS_ADMIN` or `DOCK_OPERATOR`. JSON only. Sets `metadata.scannedAt` on the pending task and publishes nothing ([`scanning-flows.md` §4.2](./scanning-flows.md#42-scan-in-at-a-dock)). |
-| `POST /dock-tasks/photo` | `SYS_ADMIN` or `DOCK_OPERATOR`. The first photo commits the scan: it completes the task, updates the item, creates the next task, and publishes `dock.scan.completed` ([`scanning-flows.md` §4.6](./scanning-flows.md#46-photograph-an-item)). |
+| `POST /dock-tasks/scan` | `SYS_ADMIN` or `DOCK_OPERATOR`. JSON `{ taskId, barcode }`. Completes the scan task; the item does not change until its photo task is also completed ([`scanning-flows.md` §4.2](./scanning-flows.md#42-scan-in-at-a-dock)). |
+| `POST /dock-tasks/photo` | `SYS_ADMIN` or `DOCK_OPERATOR`. Multipart `{ taskId, photo }` with the id of the `PHOTO` task. Completes that task. When both tasks of the pair are completed, the dock-tasks handler creates the next pair and the items, routes, and shipments consumers update their status ([`scanning-flows.md` §4.6](./scanning-flows.md#46-photograph-an-item)). |
 | `GET /dock-tasks` | `SYS_ADMIN`, `DOCK_MANAGER`, or `DOCK_OPERATOR` |
 | `GET /docks/:locationId/routes` | Anyone, no token. Lists inbound or outbound routes of one `CROSS_DOCK` ([`scanning-flows.md` §12](./scanning-flows.md#12-dock-desk)). |
 
@@ -241,7 +241,7 @@ Content (implemented):
 - `actualWindow: { from, to }`
 - `createdBy` — User reference (required). Until users exist, booking uses the fixed placeholder ULID `01ARZ3NDEKTSV4RRFFQ69G5FAV`.
 - `driverName`, `vehiclePlate` — plain text. Until dispatch exists, every new route uses `Nguyen Van Tai` and `29A-000.01`.
-- `items` — snapshot of the items on this route, copied at assignment so a scan does not join Item. It does not include `status` or `currentLocationId`. Scans do not change it. Correcting an Item on a `CREATED` booking rewrites its `description`, `itemUnit`, `weight` and `weightUnit` there.
+- `items` — snapshot of the items on this route, copied at assignment so a scan does not join Item. It does not include `status` or `currentLocationId`. A scan request does not change it; the barcode and, from the Routes consumer, the marks `leftAt`, `arrivedAt` and `missingLocationId` are written by `RoutesService` ([`scanning-flows.md` §4.7](./scanning-flows.md#47-what-each-hop-does-with-an-action)). Correcting an Item on a `CREATED` booking rewrites its `description`, `itemUnit`, `weight` and `weightUnit` there.
 - `fromLocationId`, `toLocationId` — the two ends. On a dock–dock route they form the lane key together with `serviceDate` (`YYYY-MM-DD`, Vietnam time) and `slot` (`MORNING` or `EVENING`). A store–dock route leaves `serviceDate` and `slot` unset.
 - `metadata`
 - `createdAt`, `updatedAt`
@@ -269,6 +269,8 @@ Each stop contains:
 
 One operational action on **one** item. It is not a bulk task containing many items.
 
+To inbound or outbound one item at a dock, two tasks are created together, both `PENDING`: a scan task (`SCAN_INBOUND` or `SCAN_OUTBOUND`) and a `PHOTO` task. They are a **pair**, identified by the same `itemId`, `routeId`, and `locationId`; there is one pair per key, and no field links them. They may be completed in either order, and the item changes only when both are `COMPLETED`. Manual pickup and delivery at a store are not scans and write no task. A missing item writes one `COMPLETED` `EXCEPTION` task and is complete alone ([`scanning-flows.md`](./scanning-flows.md)).
+
 Content (implemented):
 
 - `id` (ULID)
@@ -279,6 +281,7 @@ Content (implemented):
 - `status`: `PENDING`, `IN_PROGRESS`, `COMPLETED`, `FAILED`, `CANCELLED`
 - `performedBy` — User reference; nullable
 - `completedAt`; nullable
+- `committedAt`; nullable. Set on every task of an action after its handler published the action downstream. A `COMPLETED` task without it is an action that has not gone out yet, or one that waits for the other task of its pair.
 - `metadata`
 - `errorCode`, `errorMessage`
 - `createdAt`, `updatedAt`

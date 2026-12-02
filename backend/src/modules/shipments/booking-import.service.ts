@@ -4,8 +4,8 @@ import { Model } from 'mongoose';
 import {
   BOOKING_ROUTING_KEY,
   EVENTS_EXCHANGE,
-} from '../dock-tasks/dock-events.constants';
-import { RabbitMqService } from '../dock-tasks/rabbitmq.service';
+} from '../messaging/messaging.constants';
+import { RabbitMqService } from '../messaging/rabbitmq.service';
 import { bookingTemplate, readBookingWorkbook } from './booking-workbook';
 import { BookingBatch } from './schemas/booking-batch.schema';
 

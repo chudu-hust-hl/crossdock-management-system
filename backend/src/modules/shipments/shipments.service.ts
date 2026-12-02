@@ -281,6 +281,34 @@ export class ShipmentsService {
     return shipment;
   }
 
+  /** The business codes of these shipments, by public id. A missing id is omitted. */
+  async findCodesByIds(ids: string[]): Promise<Map<string, string>> {
+    if (ids.length === 0) {
+      return new Map();
+    }
+    const shipments = await this.shipmentModel
+      .find({ id: { $in: ids }, deletedAt: null }, { _id: 0, id: 1, code: 1 })
+      .lean<{ id: string; code: string }[]>()
+      .exec();
+    return new Map(shipments.map((shipment) => [shipment.id, shipment.code]));
+  }
+
+  /** The booking a leg (child shipment) belongs to. A root is its own booking. */
+  async rootIdOf(legId: string): Promise<string> {
+    const leg = await this.findById(legId);
+    return leg.parentId ?? leg.id;
+  }
+
+  /** The leg after this one in the booking's path order, or `null` for the last leg. */
+  async nextLegOf(legId: string): Promise<string | null> {
+    const leg = await this.findById(legId);
+    if (!leg.parentId) {
+      return null;
+    }
+    const root = await this.findById(leg.parentId);
+    return root.childrenIds[root.childrenIds.indexOf(leg.id) + 1] ?? null;
+  }
+
   /** A non-deleted root shipment (booking). A child id is `404`, like an unknown id. */
   async findRootById(id: string): Promise<Shipment> {
     const shipment = await this.shipmentModel

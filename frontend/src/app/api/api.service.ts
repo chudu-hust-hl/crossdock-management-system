@@ -9,7 +9,6 @@ import {
   AssignBarcodeResult,
   DockActionResult,
   MarkMissingRequest,
-  PhotoActionResult,
   DockRoute,
   DockTaskRow,
   Location,
@@ -109,7 +108,7 @@ export class ApiService {
     );
   }
 
-  /** PENDING dock tasks of one route at one dock, unless `query.status` says otherwise. */
+  /** Scan and PHOTO tasks of one route at one dock, PENDING unless `query.status` says otherwise. */
   getDockTasks(query: ListQuery): Observable<DockTaskRow[]> {
     return this.http.get<DockTaskRow[]>(`${this.baseUrl}/dock-tasks`, {
       params: toHttpParams(query),
@@ -121,7 +120,7 @@ export class ApiService {
     return this.http.post<AssignBarcodeResult>(`${this.baseUrl}/dock-tasks/barcode`, body);
   }
 
-  /** Matches one barcode. The task stays PENDING; the photo commits it. */
+  /** Completes one scan task if the barcode is the one of its item. The photo task is separate. */
   scan(body: ScanRequest): Observable<DockActionResult> {
     return this.http.post<DockActionResult>(`${this.baseUrl}/dock-tasks/scan`, body);
   }
@@ -141,14 +140,12 @@ export class ApiService {
     return this.http.post<DockActionResult>(`${this.baseUrl}/dock-tasks/delivery`, { routeId });
   }
 
-  /** The first photo commits the scan. A later photo only adds another PHOTO task. */
-  addPhoto(fields: PhotoRequest, photo: Blob): Observable<PhotoActionResult> {
+  /** Completes one PHOTO task. The item changes once its scan task is also done. */
+  addPhoto(fields: PhotoRequest, photo: Blob): Observable<DockActionResult> {
     const form = new FormData();
-    form.append('routeId', fields.routeId);
-    form.append('locationId', fields.locationId);
-    form.append('scanTaskId', fields.scanTaskId);
+    form.append('taskId', fields.taskId);
     form.append('photo', photo, 'photo.jpg');
-    return this.http.post<PhotoActionResult>(`${this.baseUrl}/dock-tasks/photo`, form);
+    return this.http.post<DockActionResult>(`${this.baseUrl}/dock-tasks/photo`, form);
   }
 
   /** Moves these child shipments onto the route. The answer is the route view. */

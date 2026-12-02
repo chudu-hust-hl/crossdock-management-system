@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
-import { DockTasksModule } from '../dock-tasks/dock-tasks.module';
+import { MessagingModule } from '../messaging/messaging.module';
 import { ItemsModule } from '../items/items.module';
 import { LocationsModule } from '../locations/locations.module';
 import { MetadataModule } from '../metadata/metadata.module';
@@ -15,6 +15,8 @@ import {
   BookingBatchSchema,
 } from './schemas/booking-batch.schema';
 import { Shipment, ShipmentSchema } from './schemas/shipment.schema';
+import { ShipmentStatusConsumer } from './shipment-status.consumer';
+import { ShipmentStatusService } from './shipment-status.service';
 import { ShipmentCostService } from './shipment-cost.service';
 import { ShipmentEditsService } from './shipment-edits.service';
 import { ShipmentsController } from './shipments.controller';
@@ -26,7 +28,7 @@ import { ShipmentsService } from './shipments.service';
       { name: Shipment.name, schema: ShipmentSchema },
       { name: BookingBatch.name, schema: BookingBatchSchema },
     ]),
-    DockTasksModule,
+    MessagingModule,
     LocationsModule,
     ItemsModule,
     MetadataModule,
@@ -43,6 +45,9 @@ import { ShipmentsService } from './shipments.service';
     BookingImportService,
     BookingConsumer,
     PlanningConsumer,
+    ShipmentStatusService,
+    ShipmentStatusConsumer,
   ],
+  exports: [ShipmentsService],
 })
 export class ShipmentsModule {}
