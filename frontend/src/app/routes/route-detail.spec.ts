@@ -33,10 +33,7 @@ function view(
       fromLocationId: FROM,
       toLocationId: TO,
       shipmentIds: [CHILD],
-      stops: [
-        stop(2, TO),
-        stop(1, FROM),
-      ],
+      stops: [stop(2, TO), stop(1, FROM)],
       items: [{ itemId: 'ITEM', shipmentId: CHILD, itemCode: 'T-0001-1126', barcode: 'BC-1' }],
     },
     locations: [
@@ -140,22 +137,22 @@ describe('RouteDetail', () => {
     expect(text).toContain('R-0001-1126');
     expect(text).toContain('MORNING 2026-11-18');
     expect(text).toContain('Nguyen Van Tai');
-    const cards = [...root(harness).querySelectorAll('section.card h2')].map(
-      (heading) => heading.textContent?.trim(),
+    const cards = [...root(harness).querySelectorAll('section.card h2')].map((heading) =>
+      heading.textContent?.trim(),
     );
     expect(cards.slice(0, 2)).toEqual(['Stop 1', 'Stop 2']);
     const shipmentLinks = [...root(harness).querySelectorAll('a[href^="/shipments/"]')].map(
       (link) => [link.textContent?.trim(), link.getAttribute('href')],
     );
+    // One link per stop table, and one in the snapshot: each opens the booking.
     expect(shipmentLinks).toEqual([
+      ['S-0002-1126', '/shipments/ROOT'],
       ['S-0002-1126', '/shipments/ROOT'],
       ['S-0002-1126', '/shipments/ROOT'],
     ]);
     expect(text).toContain('T-0001-1126');
     expect(text).toContain('BC-1');
-    expect(root(harness).querySelector('button.primary')?.textContent?.trim()).toBe(
-      'Add',
-    );
+    expect(root(harness).querySelector('button.primary')?.textContent?.trim()).toBe('Add');
   });
 
   it('does not offer Add when the route is not PLANNED', async () => {
@@ -193,9 +190,7 @@ describe('RouteDetail', () => {
       (button) => button.textContent?.trim() === 'Save',
     ) as HTMLButtonElement;
     expect(save.disabled).toBe(true);
-    const box = root(harness).querySelector(
-      'input[type="checkbox"]',
-    ) as HTMLInputElement;
+    const box = root(harness).querySelector('input[type="checkbox"]') as HTMLInputElement;
     box.checked = true;
     box.dispatchEvent(new Event('change'));
     harness.detectChanges();
@@ -228,9 +223,7 @@ describe('RouteDetail', () => {
     await harness.fixture.whenStable();
     harness.detectChanges();
 
-    const box = root(harness).querySelector(
-      'input[type="checkbox"]',
-    ) as HTMLInputElement;
+    const box = root(harness).querySelector('input[type="checkbox"]') as HTMLInputElement;
     box.checked = true;
     box.dispatchEvent(new Event('change'));
     harness.detectChanges();
@@ -240,7 +233,10 @@ describe('RouteDetail', () => {
     save.click();
     http
       .expectOne(`${environment.apiBaseUrl}/routes/${ROUTE_ID}/shipments`)
-      .flush({ message: 'Route R-0001-1126 is IN_PROGRESS, not PLANNED' }, { status: 409, statusText: 'Conflict' });
+      .flush(
+        { message: 'Route R-0001-1126 is IN_PROGRESS, not PLANNED' },
+        { status: 409, statusText: 'Conflict' },
+      );
     await harness.fixture.whenStable();
     harness.detectChanges();
 
@@ -339,10 +335,7 @@ describe('RouteDetail', () => {
     const posted = http.expectOne(`${environment.apiBaseUrl}/dock-tasks/pickup`);
     expect(posted.request.method).toBe('POST');
     expect(posted.request.body).toEqual({ routeId: ROUTE_ID });
-    posted.flush(
-      { completedTasks: [], pendingTasks: [] },
-      { status: 201, statusText: 'Created' },
-    );
+    posted.flush({ completedTasks: [], pendingTasks: [] }, { status: 201, statusText: 'Created' });
     const reloaded = http.expectOne(`${environment.apiBaseUrl}/routes/${ROUTE_ID}`);
     expect(reloaded.request.method).toBe('GET');
     reloaded.flush(view('IN_PROGRESS', { from: 'STORE' }));
@@ -357,10 +350,12 @@ describe('RouteDetail', () => {
     signIn('DOCK_MANAGER');
     const harness = await open('PLANNED', { from: 'STORE' });
     namedButton(root(harness), 'Confirm pickup')?.click();
-    http.expectOne(`${environment.apiBaseUrl}/dock-tasks/pickup`).flush(
-      { message: 'Route R-0001-1126 is still planned' },
-      { status: 409, statusText: 'Conflict' },
-    );
+    http
+      .expectOne(`${environment.apiBaseUrl}/dock-tasks/pickup`)
+      .flush(
+        { message: 'Route R-0001-1126 is still planned' },
+        { status: 409, statusText: 'Conflict' },
+      );
     http.expectNone(`${environment.apiBaseUrl}/routes/${ROUTE_ID}`);
     await harness.fixture.whenStable();
     harness.detectChanges();
@@ -369,26 +364,15 @@ describe('RouteDetail', () => {
     expect(root(harness).textContent).toContain('409: Route R-0001-1126 is still planned');
   });
 
-  it('links a cross-dock stop to scan-in on the dock work page', async () => {
+  it('has no scan-in or scan-out link: the dock staff open the dock work page themselves', async () => {
     signIn('ADMIN');
     const harness = await open();
-    const inbound = `/docks/${TO}/routes/${ROUTE_ID}?direction=inbound`;
-    const link = [...root(harness).querySelectorAll('a')].find(
-      (anchor) => anchor.getAttribute('href') === inbound,
+    const hrefs = [...root(harness).querySelectorAll('a')].map((anchor) =>
+      anchor.getAttribute('href'),
     );
-    expect(link?.textContent?.trim()).toBe('Scan in at Da Nang Dock');
-  });
-
-  it('gives a store stop no scan link', async () => {
-    signIn('ADMIN');
-    const harness = await open('PLANNED', { to: 'STORE' });
-    const inbound = `/docks/${TO}/routes/${ROUTE_ID}?direction=inbound`;
-    expect(
-      [...root(harness).querySelectorAll('a')].some(
-        (anchor) => anchor.getAttribute('href') === inbound,
-      ),
-    ).toBe(false);
+    expect(hrefs.some((href) => href?.startsWith('/docks/'))).toBe(false);
     expect(root(harness).textContent).not.toContain('Scan in at');
+    expect(root(harness).textContent).not.toContain('Scan out at');
   });
 });
 

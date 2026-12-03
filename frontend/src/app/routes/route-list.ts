@@ -15,6 +15,7 @@ const FILTERS = ['routeNumber', 'status', 'serviceDate', 'slot'] as const;
   selector: 'app-route-list',
   imports: [RouterLink, Pager],
   templateUrl: './route-list.html',
+  host: { class: 'soft' },
 })
 export class RouteList {
   private readonly api = inject(ApiService);

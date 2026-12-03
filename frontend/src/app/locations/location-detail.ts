@@ -11,6 +11,7 @@ import { load, LOADING } from '../api/load-state';
   selector: 'app-location-detail',
   imports: [RouterLink, DatePipe],
   templateUrl: './location-detail.html',
+  host: { class: 'soft' },
 })
 export class LocationDetail {
   private readonly api = inject(ApiService);

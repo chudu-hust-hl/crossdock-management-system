@@ -83,6 +83,11 @@ describe('DockLocation', () => {
       ['R-0001-1126', `/docks/${DOCK}/routes/${INBOUND}?direction=inbound`],
       ['R-0009-1126', `/docks/${DOCK}/routes/${OUTBOUND}?direction=outbound`],
     ]);
+    // Each row also offers the route itself.
+    const details = [...(harness.routeNativeElement?.querySelectorAll('a.sub') ?? [])].map((link) =>
+      link.getAttribute('href'),
+    );
+    expect(details).toEqual([`/routes/${INBOUND}`, `/routes/${OUTBOUND}`]);
     expect(text).toContain('Hai Phong Dock, Hai Phong');
     expect(text).toContain('MORNING 2026-11-18');
     expect(text).toContain('PROCESSING');
@@ -121,13 +126,13 @@ describe('DockLocation', () => {
     }
     await harness.fixture.whenStable();
 
-    (harness.routeNativeElement?.querySelector('button[type="button"]') as HTMLButtonElement).click();
+    (
+      harness.routeNativeElement?.querySelector('button[type="button"]') as HTMLButtonElement
+    ).click();
     await harness.fixture.whenStable();
 
     expect(router.url).toBe(`/docks/${DOCK}`);
-    const again = http.match(
-      (req) => req.url === `${environment.apiBaseUrl}/docks/${DOCK}/routes`,
-    );
+    const again = http.match((req) => req.url === `${environment.apiBaseUrl}/docks/${DOCK}/routes`);
     expect(again).toHaveLength(2);
     for (const req of again) {
       expect(req.request.params.get('direction')).toMatch(/^(inbound|outbound)$/);

@@ -15,22 +15,22 @@
 
   <dl class="fields">
     <dt>Driver</dt>
-    <dd>{{ route.driverName }}</dd>
+    <dd>
+      {{ route.driverName }}
+    </dd>
     <dt>Vehicle</dt>
     <dd>{{ route.vehiclePlate }}</dd>
     <dt>Schedule</dt>
     <dd>{{ scheduleLabel(route) }}</dd>
     <dt>Appointment</dt>
-    <dd>
-      {{ (route.appointment.from | date) ?? '–' }} – {{ (route.appointment.to | date) ?? '–' }}
-    </dd>
+    <dd>{{ windowLabel(route.appointment) }}</dd>
   </dl>
 
   @if (actionError(); as message) {
     <p class="error">{{ message }}</p>
   }
-  @if (canAdd(view) || canConfirmPickup(view) || canConfirmDelivery(view) || scanOut(view) || scanIn(view)) {
-    <p class="inline route-actions">
+  @if (canAdd(view) || canConfirmPickup(view) || canConfirmDelivery(view)) {
+    <div class="route-actions">
       @if (canAdd(view) && !adding()) {
         <button type="button" class="primary" (click)="openAdd()">Add</button>
       }
@@ -45,28 +45,16 @@
         </button>
       }
       @if (canConfirmDelivery(view)) {
-        <button type="button" class="primary" [disabled]="confirming()" (click)="confirm('delivery')">
+        <button
+          type="button"
+          class="primary"
+          [disabled]="confirming()"
+          (click)="confirm('delivery')"
+        >
           Confirm delivery
         </button>
       }
-      @if (scanOut(view); as place) {
-        <a
-          [routerLink]="['/docks', route.fromLocationId, 'routes', route.id]"
-          [queryParams]="{ direction: 'outbound' }"
-          >Scan out at {{ place.name }}</a
-        >
-      }
-      @if (scanOut(view) && scanIn(view)) {
-        <span> · </span>
-      }
-      @if (scanIn(view); as place) {
-        <a
-          [routerLink]="['/docks', route.toLocationId, 'routes', route.id]"
-          [queryParams]="{ direction: 'inbound' }"
-          >Scan in at {{ place.name }}</a
-        >
-      }
-    </p>
+    </div>
   }
 
   @if (adding()) {
@@ -90,7 +78,7 @@
               <th>Shipment</th>
               <th>Booking</th>
               <th>Customer</th>
-              <th>Items</th>
+              <th class="num">Items</th>
             </tr>
           </thead>
           <tbody>
@@ -112,7 +100,7 @@
           </tbody>
         </table>
       }
-      <p class="inline">
+      <div class="actions">
         <button
           type="button"
           class="primary"
@@ -122,85 +110,79 @@
           Save
         </button>
         <button type="button" (click)="cancelAdd()">Cancel</button>
-      </p>
+      </div>
     </section>
   }
 
   <div class="stops">
-  @for (stop of stops(view); track stop.sequence) {
-    @let location = locationOf(view, stop.locationId);
-    <section class="card">
-      <h2>Stop {{ stop.sequence }}</h2>
-      <dl class="fields">
-        <dt>Sequence</dt>
-        <dd>{{ stop.sequence }}</dd>
-        <dt>Type</dt>
-        <dd>{{ stop.type }}</dd>
-        <dt>Location</dt>
-        <dd>
-          @if (location) {
-            <a [routerLink]="['/locations', location.id]">{{ location.name }}</a>
-          } @else {
-            Unknown location
-          }
-        </dd>
-        <dt>Location type</dt>
-        <dd>{{ location?.type ?? '–' }}</dd>
-        <dt>Province</dt>
-        <dd>{{ location?.address?.province ?? '–' }}</dd>
-        <dt>Appointment</dt>
-        <dd>
-          {{ (stop.appointment.from | date) ?? '–' }} – {{ (stop.appointment.to | date) ?? '–' }}
-        </dd>
-        <dt>Status</dt>
-        <dd>
-          <span class="status" [attr.data-status]="stop.status">{{ stop.status }}</span>
-        </dd>
-      </dl>
-      @let rows = shipmentsAt(view, stop);
-      @if (rows.length === 0) {
-        <p class="muted">No shipments.</p>
-      } @else {
-        <table>
-          <thead>
-            <tr>
-              <th>Shipment</th>
-              <th>Status</th>
-              <th>Customer</th>
-              <th>Items</th>
-            </tr>
-          </thead>
-          <tbody>
-            @for (shipment of rows; track shipment.id) {
-              <tr>
-                <td data-label="Shipment">
-                  <a [routerLink]="['/shipments', bookingId(shipment)]">{{ shipment.code }}</a>
-                </td>
-                <td data-label="Status">
-                  <span class="status" [attr.data-status]="shipment.status">{{
-                    shipment.status
-                  }}</span>
-                </td>
-                <td data-label="Customer">{{ shipment.customerName ?? '–' }}</td>
-                <td class="num" data-label="Items">{{ shipment.itemCount }}</td>
-              </tr>
+    @for (stop of stops(view); track stop.sequence) {
+      @let location = locationOf(view, stop.locationId);
+      <section class="card">
+        <h2>Stop {{ stop.sequence }}</h2>
+        <dl class="fields">
+          <dt>Type</dt>
+          <dd>{{ stop.type }}</dd>
+          <dt>Location</dt>
+          <dd>
+            @if (location) {
+              <a [routerLink]="['/locations', location.id]">{{ location.name }}</a>
+              <span class="sub">{{ location.type }} · {{ location.address.province ?? '–' }}</span>
+            } @else {
+              Unknown location
             }
-          </tbody>
-        </table>
-      }
-    </section>
-  }
+          </dd>
+          <dt>Appointment</dt>
+          <dd>{{ windowLabel(stop.appointment) }}</dd>
+          <dt>Status</dt>
+          <dd>
+            <span class="status" [attr.data-status]="stop.status">{{ stop.status }}</span>
+          </dd>
+        </dl>
+        @let rows = shipmentsAt(view, stop);
+        @if (rows.length === 0) {
+          <p class="muted">No shipments.</p>
+        } @else {
+          <table>
+            <thead>
+              <tr>
+                <th>Shipment</th>
+                <th>Customer</th>
+                <th class="num">Items</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (shipment of rows; track shipment.id) {
+                <tr>
+                  <td data-label="Shipment">
+                    <a class="key" [routerLink]="['/shipments', bookingId(shipment)]">{{
+                      shipment.code
+                    }}</a>
+                    <span class="status" [attr.data-status]="shipment.status">{{
+                      shipment.status
+                    }}</span>
+                  </td>
+                  <td data-label="Customer">{{ shipment.customerName ?? '–' }}</td>
+                  <td class="num" data-label="Items">{{ shipment.itemCount }}</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        }
+      </section>
+    }
   </div>
 
   <h2>Snapshot</h2>
   @if (route.items.length === 0) {
     <p class="muted">No snapshot.</p>
   } @else {
-    <table>
+    <table class="bare">
       <thead>
         <tr>
           <th>Shipment</th>
           <th>Item</th>
+          <th>Unit</th>
+          <th class="num">Weight</th>
           <th>Barcode</th>
         </tr>
       </thead>
@@ -208,9 +190,24 @@
         @for (group of snapshotGroups(view); track group.code) {
           @for (item of group.rows; track item.itemId) {
             <tr>
-              <td class="key" data-label="Shipment">{{ group.code }}</td>
-              <td data-label="Item">{{ item.itemCode }}</td>
-              <td data-label="Barcode">{{ item.barcode }}</td>
+              <td class="key nowrap" data-label="Shipment">
+                @if (group.bookingId) {
+                  <a [routerLink]="['/shipments', group.bookingId]">{{ group.code }}</a>
+                } @else {
+                  {{ group.code }}
+                }
+              </td>
+              <td data-label="Item">
+                {{ item.itemCode }}
+                @if (item.description) {
+                  <span class="sub">{{ item.description }}</span>
+                }
+              </td>
+              <td data-label="Unit">{{ item.itemUnit }}</td>
+              <td class="num nowrap" data-label="Weight">
+                {{ item.weight }} {{ item.weightUnit }}
+              </td>
+              <td class="id" data-label="Barcode">{{ item.barcode ?? '–' }}</td>
             </tr>
           }
         }

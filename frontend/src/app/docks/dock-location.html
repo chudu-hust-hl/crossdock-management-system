@@ -76,6 +76,7 @@
                     [queryParams]="{ direction: 'inbound' }"
                     >{{ route.routeNumber }}</a
                   >
+                  <a class="sub" [routerLink]="['/routes', route.id]">Route details</a>
                 </td>
                 <td data-label="Other end">{{ placeLabel(route.otherEnd) }}</td>
                 <td data-label="Schedule">{{ scheduleLabel(route) }}</td>
@@ -128,6 +129,7 @@
                     [queryParams]="{ direction: 'outbound' }"
                     >{{ route.routeNumber }}</a
                   >
+                  <a class="sub" [routerLink]="['/routes', route.id]">Route details</a>
                 </td>
                 <td data-label="Other end">{{ placeLabel(route.otherEnd) }}</td>
                 <td data-label="Schedule">{{ scheduleLabel(route) }}</td>

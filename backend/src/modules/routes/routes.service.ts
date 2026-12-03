@@ -745,6 +745,26 @@ export class RoutesService {
       return shipment ? [shipment] : [];
     });
     const parents = await this.rootsOf(ordered);
+    const dropoffIds = [...parents.values()].flatMap((root) =>
+      root.deliveryInfos
+        .filter((info) => info.type === DeliveryPointType.DROPOFF)
+        .map((info) => info.locationId),
+    );
+    const dropoffs = new Map(
+      (await this.locationsService.findByIds([...new Set(dropoffIds)])).map(
+        (location) => [location.id, location],
+      ),
+    );
+    const lastStopOf = (shipment: Shipment) => {
+      const root = shipment.parentId ? parents.get(shipment.parentId) : null;
+      const dropoff = root?.deliveryInfos.find(
+        (info) => info.type === DeliveryPointType.DROPOFF,
+      );
+      const location = dropoff && dropoffs.get(dropoff.locationId);
+      return location
+        ? { id: location.id, name: location.name, address: location.address }
+        : null;
+    };
     return ordered.map((shipment) => ({
       id: shipment.id,
       code: shipment.code,
@@ -754,6 +774,7 @@ export class RoutesService {
         ? (parents.get(shipment.parentId)?.customerName ?? null)
         : null,
       itemCount: shipment.itemIds.length,
+      lastStop: lastStopOf(shipment),
     }));
   }
 

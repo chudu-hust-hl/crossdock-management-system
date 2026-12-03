@@ -1,4 +1,3 @@
-import { DatePipe } from '@angular/common';
 import { Component, DestroyRef, inject, signal } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, RouterLink } from '@angular/router';
@@ -26,6 +25,7 @@ import {
 import { ApiService, errorMessage } from '../api/api.service';
 import { load, LOADING } from '../api/load-state';
 import { Session } from '../auth/session';
+import { windowLabel } from '../shared/time-window';
 import { scheduleLabel } from './route-list';
 
 /** Who may move shipments onto a route and confirm a store end; the same roles the API accepts. */
@@ -34,10 +34,18 @@ const CAN_ADD: readonly UserRole[] = ['SYS_ADMIN', 'DOCK_MANAGER'];
 const RELOAD_MS = 500;
 const RELOAD_TIMES = 6;
 
+/** Snapshot rows of one child shipment; `bookingId` is the page that code opens. */
+interface SnapshotGroup {
+  code: string;
+  bookingId: string | null;
+  rows: RouteView['route']['items'];
+}
+
 @Component({
   selector: 'app-route-detail',
-  imports: [RouterLink, DatePipe],
+  imports: [RouterLink],
   templateUrl: './route-detail.html',
+  host: { class: 'soft' },
 })
 export class RouteDetail {
   private readonly api = inject(ApiService);
@@ -50,6 +58,7 @@ export class RouteDetail {
   private statusReload: Subscription | null = null;
 
   protected readonly scheduleLabel = scheduleLabel;
+  protected readonly windowLabel = windowLabel;
 
   /** `GET /routes/:id` for the ULID in the URL; again after a saved move. */
   protected readonly state = toSignal(
@@ -97,18 +106,6 @@ export class RouteDetail {
     );
   }
 
-  /** A cross-dock stop 1 opens scan-out. A store, or a missing location, has no link. */
-  protected scanOut(view: RouteView): RouteLocation | undefined {
-    const location = this.locationOf(view, view.route.fromLocationId);
-    return location?.type === 'CROSS_DOCK' ? location : undefined;
-  }
-
-  /** A cross-dock stop 2 opens scan-in. A store, or a missing location, has no link. */
-  protected scanIn(view: RouteView): RouteLocation | undefined {
-    const location = this.locationOf(view, view.route.toLocationId);
-    return location?.type === 'CROSS_DOCK' ? location : undefined;
-  }
-
   protected stops(view: RouteView): RouteStop[] {
     return [...view.route.stops].sort((left, right) => left.sequence - right.sequence);
   }
@@ -132,19 +129,24 @@ export class RouteDetail {
   }
 
   /** Snapshot rows grouped by the child shipment's code. */
-  protected snapshotGroups(view: RouteView): { code: string; rows: RouteView['route']['items'] }[] {
-    const codeOf = new Map(view.shipments.map((shipment) => [shipment.id, shipment.code]));
-    const groups = new Map<string, RouteView['route']['items']>();
+  protected snapshotGroups(view: RouteView): SnapshotGroup[] {
+    const byId = new Map(view.shipments.map((shipment) => [shipment.id, shipment]));
+    const groups = new Map<string, SnapshotGroup>();
     for (const item of view.route.items) {
-      const code = codeOf.get(item.shipmentId) ?? item.shipmentId;
-      const rows = groups.get(code);
-      if (rows) {
-        rows.push(item);
+      const shipment = byId.get(item.shipmentId);
+      const code = shipment?.code ?? item.shipmentId;
+      const group = groups.get(code);
+      if (group) {
+        group.rows.push(item);
       } else {
-        groups.set(code, [item]);
+        groups.set(code, {
+          code,
+          bookingId: shipment ? this.bookingId(shipment) : null,
+          rows: [item],
+        });
       }
     }
-    return [...groups.entries()].map(([code, rows]) => ({ code, rows }));
+    return [...groups.values()];
   }
 
   protected openAdd(): void {

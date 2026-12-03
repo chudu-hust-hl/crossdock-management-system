@@ -370,8 +370,34 @@ describe('Routes API (integration)', () => {
         parentId: root.id,
         customerName: 'Cong ty ABC',
         itemCount: 2,
+        lastStop: null,
       },
     ]);
+
+    // The last stop is the drop-off of the root shipment.
+    await shipmentModel.updateOne(
+      { id: root.id },
+      {
+        $set: {
+          deliveryInfos: [
+            {
+              sequence: 1,
+              locationId: to.id,
+              type: 'DROPOFF',
+              status: 'PENDING',
+              appointment: { from: null, to: null },
+              actualWindow: { from: null, to: null },
+            },
+          ],
+        },
+      },
+    );
+    const withLastStop = await http().get(`/routes/${route.id}`).expect(200);
+    expect(withLastStop.body.shipments[0].lastStop).toMatchObject({
+      id: to.id,
+      name: 'Da Nang Dock',
+      address: expect.objectContaining({ province: 'Da Nang' }),
+    });
 
     await http().get('/routes/not-a-ulid').expect(400);
     await http().get(`/routes/${generateUlid()}`).expect(404);

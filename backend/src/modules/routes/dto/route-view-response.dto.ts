@@ -21,6 +21,18 @@ export class RouteLocationResponse {
   address!: Address;
 }
 
+/** The store where the booking ends: the drop-off of the root shipment. */
+export class RouteLastStopResponse {
+  @ApiProperty({ description: 'Public ULID of the drop-off Location.' })
+  id!: string;
+
+  @ApiProperty({ example: 'Store B' })
+  name!: string;
+
+  @ApiProperty({ type: AddressDto })
+  address!: Address;
+}
+
 /** One child shipment listed on the route, in `shipmentIds` order. */
 export class RouteShipmentResponse {
   @ApiProperty({ description: 'Public ULID of the child shipment.' })
@@ -48,6 +60,14 @@ export class RouteShipmentResponse {
 
   @ApiProperty({ description: 'Number of items on this child.' })
   itemCount!: number;
+
+  @ApiProperty({
+    type: RouteLastStopResponse,
+    nullable: true,
+    description:
+      "The booking's last stop: the drop-off store of the root shipment. Null when the root or the Location is missing.",
+  })
+  lastStop!: RouteLastStopResponse | null;
 }
 
 /** `GET /routes/:id` and the body returned after a move. */

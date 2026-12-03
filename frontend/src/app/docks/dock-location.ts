@@ -16,6 +16,7 @@ const FILTERS = ['routeNumber', 'status', 'serviceDate', 'slot'] as const;
   selector: 'app-dock-location',
   imports: [RouterLink, Pager],
   templateUrl: './dock-location.html',
+  host: { class: 'soft' },
 })
 export class DockLocation {
   private readonly api = inject(ApiService);

@@ -9,7 +9,6 @@
   @let view = current.data;
   @let shipment = view.shipment;
   @let editable = shipment.status === 'CREATED';
-  @let locked = editable ? null : lockedTitle;
   <h1>
     {{ shipment.code }}
     <span class="status" [attr.data-status]="shipment.status">{{ shipment.status }}</span>
@@ -17,6 +16,10 @@
       · <span class="muted">Not routed</span>
     }
   </h1>
+
+  @if (!editable) {
+    <p class="sub">{{ lockedTitle }}</p>
+  }
 
   <dl class="fields">
     <dt>Customer</dt>
@@ -32,273 +35,192 @@
         </form>
       } @else {
         {{ shipment.customerName ?? '–' }}
-        <button
-          type="button"
-          class="icon"
-          aria-label="Edit"
-          [disabled]="!editable"
-          [attr.title]="locked ?? 'Edit'"
-          (click)="open({ kind: 'customer' })"
-        >
-          <nz-icon nzType="edit" />
-        </button>
+        @if (editable) {
+          <button
+            type="button"
+            class="icon"
+            aria-label="Edit"
+            title="Edit"
+            (click)="open({ kind: 'customer' })"
+          >
+            <nz-icon nzType="edit" />
+          </button>
+        }
       }
     </dd>
     <dt>Cost</dt>
     <dd>{{ (shipment.cost | number) ?? '–' }} VND</dd>
     <dt>Created</dt>
-    <dd>{{ shipment.createdAt | date }}</dd>
+    <dd>{{ shipment.createdAt | date: 'dd/MM/yyyy HH:mm' }}</dd>
   </dl>
 
   <h2>Path</h2>
-  <table>
-    <thead>
-      <tr>
-        <th class="num">#</th>
-        <th>Type</th>
-        <th>Location</th>
-        <th>Location type</th>
-        <th>Province</th>
-        <th>Appointment</th>
-        <th>Status</th>
-        <th></th>
-      </tr>
-    </thead>
-    <tbody>
-      @for (point of points(shipment); track point.sequence) {
-        @let place = location(point.locationId);
-        @let end = storeEnd(point);
-        @let editing = isEditingAppointment(end);
-        @if (editing && editError(); as message) {
-          <tr>
-            <td colspan="8">
-              <p class="error">{{ message }}</p>
-            </td>
-          </tr>
-        }
-        <tr>
-          <td class="num" data-label="#">{{ point.sequence }}</td>
-          <td data-label="Type" [class.key]="end !== null">{{ point.type }}</td>
-          <td data-label="Location">
+  <ul class="rows">
+    @for (point of points(shipment); track point.sequence) {
+      @let place = location(point.locationId);
+      @let end = storeEnd(point);
+      @let editing = isEditingAppointment(end);
+      <li class="row">
+        <div class="row-main">
+          <span class="key">{{ point.sequence }} · {{ point.type }}</span>
+          <span class="status" [attr.data-status]="point.status">{{ point.status }}</span>
+          <div>
             <a [routerLink]="['/locations', point.locationId]">{{
               locationName(point.locationId)
             }}</a>
-          </td>
-          <td data-label="Location type">{{ place?.type ?? '–' }}</td>
-          <td data-label="Province">{{ place?.address?.province ?? '–' }}</td>
-          <td data-label="Appointment">
-            @if (editing) {
-              <span class="inline">
-                <input
-                  form="appointment-editor"
-                  type="datetime-local"
-                  name="from"
-                  required
-                  [value]="toLocalInput(point.appointment.from)"
-                />
-                –
-                <input
-                  form="appointment-editor"
-                  type="datetime-local"
-                  name="to"
-                  required
-                  [value]="toLocalInput(point.appointment.to)"
-                />
-              </span>
-            } @else if (point.appointment.from || point.appointment.to) {
-              {{ (point.appointment.from | date) ?? '–' }} –
-              {{ (point.appointment.to | date) ?? '–' }}
-            } @else {
-              –
-            }
-          </td>
-          <td data-label="Status">
-            <span class="status" [attr.data-status]="point.status">{{ point.status }}</span>
-          </td>
-          <td data-label="Edit">
-            @if (editing && end) {
-              <form
-                id="appointment-editor"
-                class="inline"
-                (submit)="saveAppointment($event, shipment, end)"
-              >
-                <button type="submit" class="primary" [disabled]="saving()">Save</button>
-                <button type="button" (click)="cancel()">Cancel</button>
-              </form>
-            } @else if (end) {
-              <button
-                type="button"
-                class="icon"
-                aria-label="Edit"
-                [disabled]="!editable"
-                [attr.title]="locked ?? 'Edit'"
-                (click)="open({ kind: 'appointment', end })"
-              >
-                <nz-icon nzType="edit" />
-              </button>
-            } @else {
-              <button
-                type="button"
-                class="icon"
-                aria-label="Edit"
-                disabled
-                title="Hub time is not set"
-              >
-                <nz-icon nzType="edit" />
-              </button>
-            }
-          </td>
-        </tr>
-      }
-    </tbody>
-  </table>
+            <span class="sub"
+              >{{ place?.type ?? '–' }} · {{ place?.address?.province ?? '–' }}</span
+            >
+          </div>
+          @if (!editing && (point.appointment.from || point.appointment.to)) {
+            <span class="sub">{{ windowLabel(point.appointment) }}</span>
+          }
+        </div>
+        @if (end && editable && !editing) {
+          <button
+            type="button"
+            class="icon"
+            aria-label="Edit"
+            title="Edit"
+            (click)="open({ kind: 'appointment', end })"
+          >
+            <nz-icon nzType="edit" />
+          </button>
+        }
+        @if (editing && end) {
+          @if (editError(); as message) {
+            <p class="error wide">{{ message }}</p>
+          }
+          <form class="editor" (submit)="saveAppointment($event, shipment, end)">
+            <input
+              type="datetime-local"
+              name="from"
+              required
+              aria-label="From"
+              [value]="toLocalInput(point.appointment.from)"
+            />
+            <input
+              type="datetime-local"
+              name="to"
+              required
+              aria-label="To"
+              [value]="toLocalInput(point.appointment.to)"
+            />
+            <div class="actions wide">
+              <button type="submit" class="primary" [disabled]="saving()">Save</button>
+              <button type="button" (click)="cancel()">Cancel</button>
+            </div>
+          </form>
+        }
+      </li>
+    }
+  </ul>
 
   <h2>Items ({{ view.items.length }})</h2>
   @if (view.items.length === 0) {
     <p class="muted">No items.</p>
   } @else {
-    <table>
-      <thead>
-        <tr>
-          <th>Code</th>
-          <th>Barcode</th>
-          <th>Description</th>
-          <th>Unit</th>
-          <th>Weight</th>
-          <th>Dimensions</th>
-          <th>Status</th>
-          <th>Current location</th>
-          <th></th>
-        </tr>
-      </thead>
-      <tbody>
-        @for (item of view.items; track item.id) {
-          @let editing = isEditingItem(item.id);
-          @if (editing && editError(); as message) {
-            <tr>
-              <td colspan="9">
-                <p class="error">{{ message }}</p>
-              </td>
-            </tr>
-          }
-          <tr>
-            <td class="key" data-label="Code">{{ item.itemCode }}</td>
-            <td data-label="Barcode">{{ item.barcode }}</td>
-            @if (editing) {
-              <td data-label="Description">
-                <input
-                  form="item-editor"
-                  name="description"
-                  size="18"
-                  [value]="item.description ?? ''"
-                />
-              </td>
-              <td data-label="Unit">
-                <select form="item-editor" name="itemUnit">
-                  @for (unit of itemUnits; track unit) {
-                    <option [value]="unit" [selected]="unit === item.itemUnit">{{ unit }}</option>
-                  }
-                </select>
-              </td>
-              <td data-label="Weight">
-                <span class="inline">
-                  <input
-                    form="item-editor"
-                    name="weight"
-                    inputmode="decimal"
-                    size="5"
-                    required
-                    [value]="item.weight ?? ''"
-                  />
-                  <select form="item-editor" name="weightUnit">
-                    @for (unit of weightUnits; track unit) {
-                      <option [value]="unit" [selected]="unit === item.weightUnit">
-                        {{ unit }}
-                      </option>
-                    }
-                  </select>
-                </span>
-              </td>
-              <td data-label="Dimensions">
-                <span class="inline">
-                  <input
-                    form="item-editor"
-                    name="length"
-                    inputmode="decimal"
-                    size="3"
-                    aria-label="Length"
-                    [value]="item.dimensions?.length ?? ''"
-                  />
-                  ×
-                  <input
-                    form="item-editor"
-                    name="width"
-                    inputmode="decimal"
-                    size="3"
-                    aria-label="Width"
-                    [value]="item.dimensions?.width ?? ''"
-                  />
-                  ×
-                  <input
-                    form="item-editor"
-                    name="height"
-                    inputmode="decimal"
-                    size="3"
-                    aria-label="Height"
-                    [value]="item.dimensions?.height ?? ''"
-                  />
-                  <select form="item-editor" name="dimensionUnit">
-                    @for (unit of dimensionUnits; track unit) {
-                      <option [value]="unit" [selected]="unit === item.dimensions?.unit">
-                        {{ unit }}
-                      </option>
-                    }
-                  </select>
-                </span>
-              </td>
-            } @else {
-              <td data-label="Description">{{ item.description ?? '–' }}</td>
-              <td data-label="Unit">{{ item.itemUnit }}</td>
-              <td data-label="Weight">{{ item.weight ?? '–' }} {{ item.weightUnit }}</td>
-              <td data-label="Dimensions">
+    <ul class="rows">
+      @for (item of view.items; track item.id) {
+        @let editing = isEditingItem(item.id);
+        <li class="row">
+          <div class="row-main">
+            <span class="key">{{ item.itemCode }}</span>
+            <span class="status" [attr.data-status]="item.status">{{ item.status }}</span>
+            @if (!editing) {
+              <span class="sub">
+                {{ item.description ?? '–' }} · {{ item.itemUnit }} · {{ item.weight ?? '–' }}
+                {{ item.weightUnit }}
                 @if (item.dimensions; as size) {
-                  {{ size.length }} × {{ size.width }} × {{ size.height }} {{ size.unit }}
-                } @else {
-                  –
+                  · {{ size.length }} × {{ size.width }} × {{ size.height }} {{ size.unit }}
                 }
-              </td>
+              </span>
             }
-            <td data-label="Status">
-              <span class="status" [attr.data-status]="item.status">{{ item.status }}</span>
-            </td>
-            <td data-label="Current location">{{ locationName(item.currentLocationId) }}</td>
-            <td data-label="Edit">
-              @if (editing) {
-                <form
-                  id="item-editor"
-                  class="inline"
-                  (submit)="saveItem($event, shipment.id, item.id)"
-                >
-                  <button type="submit" class="primary" [disabled]="saving()">Save</button>
-                  <button type="button" (click)="cancel()">Cancel</button>
-                </form>
-              } @else {
-                <button
-                  type="button"
-                  class="icon"
-                  aria-label="Edit"
-                  [disabled]="!editable"
-                  [attr.title]="locked ?? 'Edit'"
-                  (click)="open({ kind: 'item', itemId: item.id })"
-                >
-                  <nz-icon nzType="edit" />
-                </button>
+            <span class="sub">
+              @if (item.barcode) {
+                <span class="id">{{ item.barcode }}</span> ·
               }
-            </td>
-          </tr>
-        }
-      </tbody>
-    </table>
+              {{ locationName(item.currentLocationId) }}
+            </span>
+          </div>
+          @if (editable && !editing) {
+            <button
+              type="button"
+              class="icon"
+              aria-label="Edit"
+              title="Edit"
+              (click)="open({ kind: 'item', itemId: item.id })"
+            >
+              <nz-icon nzType="edit" />
+            </button>
+          }
+          @if (editing) {
+            @if (editError(); as message) {
+              <p class="error wide">{{ message }}</p>
+            }
+            <form class="editor" (submit)="saveItem($event, shipment.id, item.id)">
+              <input
+                class="wide"
+                name="description"
+                aria-label="Description"
+                placeholder="Description"
+                [value]="item.description ?? ''"
+              />
+              <select name="itemUnit" aria-label="Unit">
+                @for (unit of itemUnits; track unit) {
+                  <option [value]="unit" [selected]="unit === item.itemUnit">{{ unit }}</option>
+                }
+              </select>
+              <input
+                name="weight"
+                inputmode="decimal"
+                required
+                aria-label="Weight"
+                placeholder="Weight"
+                [value]="item.weight ?? ''"
+              />
+              <select name="weightUnit" aria-label="Weight unit">
+                @for (unit of weightUnits; track unit) {
+                  <option [value]="unit" [selected]="unit === item.weightUnit">{{ unit }}</option>
+                }
+              </select>
+              <input
+                name="length"
+                inputmode="decimal"
+                aria-label="Length"
+                placeholder="L"
+                [value]="item.dimensions?.length ?? ''"
+              />
+              <input
+                name="width"
+                inputmode="decimal"
+                aria-label="Width"
+                placeholder="W"
+                [value]="item.dimensions?.width ?? ''"
+              />
+              <input
+                name="height"
+                inputmode="decimal"
+                aria-label="Height"
+                placeholder="H"
+                [value]="item.dimensions?.height ?? ''"
+              />
+              <select name="dimensionUnit" aria-label="Dimension unit">
+                @for (unit of dimensionUnits; track unit) {
+                  <option [value]="unit" [selected]="unit === item.dimensions?.unit">
+                    {{ unit }}
+                  </option>
+                }
+              </select>
+              <div class="actions wide">
+                <button type="submit" class="primary" [disabled]="saving()">Save</button>
+                <button type="button" (click)="cancel()">Cancel</button>
+              </div>
+            </form>
+          }
+        </li>
+      }
+    </ul>
   }
 
   <h2>Legs</h2>
@@ -308,65 +230,51 @@
   @for (leg of view.children; track leg.id) {
     @let ends = points(leg);
     @let appointment = legAppointment(leg);
-    <p>
-      <span class="key">{{ leg.code }}</span> ·
-      <span class="status" [attr.data-status]="leg.status">{{ leg.status }}</span>
-    </p>
-    <p class="lane">
-      {{ locationName(ends[0]?.locationId) }} <span>→</span>
-      {{ locationName(ends[ends.length - 1]?.locationId) }}
-    </p>
-    @if (appointment) {
-      <p>
-        Appointment {{ (appointment.from | date) ?? '–' }} – {{ (appointment.to | date) ?? '–' }}
-      </p>
-    }
-    @let routes = routesOf(view, leg.id);
-    @if (routes.length === 0) {
-      <p class="muted">No route.</p>
-    } @else {
-      <table>
-        <thead>
-          <tr>
-            <th>Route</th>
-            <th>Status</th>
-            <th>Driver</th>
-            <th>Vehicle</th>
-            <th>Schedule</th>
-            <th>Items on this leg</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
+    <section class="card">
+      <div class="leg-head">
+        <span class="key">{{ leg.code }}</span>
+        <span class="status" [attr.data-status]="leg.status">{{ leg.status }}</span>
+        @if (appointment) {
+          <span class="sub">{{ windowLabel(appointment) }}</span>
+        }
+        <span class="lane">
+          <a [routerLink]="['/locations', ends[0]?.locationId]">{{
+            locationName(ends[0]?.locationId)
+          }}</a>
+          <span>→</span>
+          <a [routerLink]="['/locations', ends[ends.length - 1]?.locationId]">{{
+            locationName(ends[ends.length - 1]?.locationId)
+          }}</a>
+        </span>
+      </div>
+      @let routes = routesOf(view, leg.id);
+      @if (routes.length === 0) {
+        <p class="muted">No route.</p>
+      } @else {
+        <ul class="lines">
           @for (route of routes; track route.id) {
-            <tr>
-              <td class="key" data-label="Route">{{ route.routeNumber }}</td>
-              <td data-label="Status">
-                <span class="status" [attr.data-status]="route.status">{{ route.status }}</span>
-              </td>
-              <td data-label="Driver">{{ route.driverName }}</td>
-              <td data-label="Vehicle">{{ route.vehiclePlate }}</td>
-              <td data-label="Schedule">{{ route.slot ? route.slot + ' ' + route.serviceDate : 'dedicated' }}</td>
-              <td data-label="Items on this leg">
-                @for (row of snapshotOf(route, leg.id); track row.itemId) {
-                  <div>{{ row.itemCode }} · {{ row.barcode }}</div>
+            <li>
+              <a class="key" [routerLink]="['/routes', route.id]">{{ route.routeNumber }}</a>
+              <span class="status" [attr.data-status]="route.status">{{ route.status }}</span>
+              <span class="sub">
+                {{ route.slot ? route.slot + ' ' + route.serviceDate : 'Dedicated' }} ·
+                {{ route.driverName }} · {{ route.vehiclePlate }}
+              </span>
+              <span class="sub">
+                @for (row of snapshotOf(route, leg.id); track row.itemId; let last = $last) {
+                  {{ row.itemCode }}
+                  @if (row.barcode) {
+                    <span class="id"> {{ row.barcode }}</span>
+                  }
+                  @if (!last) {
+                    ,
+                  }
                 }
-              </td>
-              <td data-label="Edit">
-                <button
-                  type="button"
-                  class="icon"
-                  aria-label="Edit"
-                  disabled
-                  title="Driver and vehicle are fixed for now"
-                >
-                  <nz-icon nzType="edit" />
-                </button>
-              </td>
-            </tr>
+              </span>
+            </li>
           }
-        </tbody>
-      </table>
-    }
+        </ul>
+      }
+    </section>
   }
 }

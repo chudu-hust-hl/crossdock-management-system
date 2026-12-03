@@ -15,6 +15,11 @@
   --space: 8px;
   --line: #8fa0b5;
   --border: 1px solid var(--line);
+  /* Soft look: rounded corners, small type. Pages opt in with the `soft` class. */
+  --radius: 12px;
+  --radius-sm: 10px;
+  --soft-line: #d3dbe6;
+  --soft-head: #eef3f9;
 }
 
 *,
@@ -71,10 +76,11 @@ main a {
 .app-header {
   display: flex;
   align-items: center;
-  gap: calc(var(--space) * 3);
-  padding: calc(var(--space) * 1.5) calc(var(--space) * 3);
+  gap: calc(var(--space) * 2);
+  padding: var(--space) calc(var(--space) * 2);
   background: var(--accent);
   color: var(--surface);
+  font-size: 0.875rem;
 }
 
 .app-header nav {
@@ -83,7 +89,8 @@ main a {
 }
 
 .app-header nav a {
-  padding: calc(var(--space) / 2) var(--space);
+  padding: 4px 12px;
+  border-radius: 999px;
   color: var(--surface);
   text-decoration: none;
 }
@@ -100,6 +107,17 @@ main a {
   align-items: center;
   gap: var(--space);
   margin-left: auto;
+  font-size: 0.8125rem;
+}
+
+.app-header .session button {
+  min-height: 30px;
+  padding: 0 12px;
+  border: 1px solid rgb(255 255 255 / 55%);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--surface);
+  font-size: 0.8125rem;
 }
 
 /* Login page: one narrow panel with the fields stacked. */
@@ -119,7 +137,9 @@ main a {
 
 /* Wide tables (e.g. with ULIDs) scroll sideways instead of being cut off. */
 main {
-  padding: calc(var(--space) * 3);
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: calc(var(--space) * 2);
   overflow-x: auto;
 }
 
@@ -384,6 +404,7 @@ h1 .status {
 }
 
 .lane > span {
+  margin: 0 0.35em;
   color: var(--accent);
 }
 
@@ -399,22 +420,248 @@ h1 .status {
   margin-top: 0;
 }
 
-/* One item on a shipment card, with its next action on the same row. */
-.dock-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: calc(var(--space) * 1.5);
-  padding: var(--space) 0;
-  border-top: var(--border);
+/*
+ * The dock work page, made for a phone: one rounded card per shipment, one compact row
+ * per item, and three small tiles (scan, photo, missing) on the right of each row.
+ * A red dot is work to do, a green check is done.
+ */
+.card.shipment {
+  padding: calc(var(--space) * 1.25) calc(var(--space) * 1.5);
+  margin-bottom: calc(var(--space) * 1.25);
+  border-radius: 14px;
 }
 
-.dock-actions {
+.shipment-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space);
+}
+
+.shipment-head h2 {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font-size: 1rem;
+  line-height: 1.3;
+  color: var(--text);
+}
+
+.shipment-number {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--surface);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.shipment-count {
+  margin-left: auto;
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+/* Customer and last stop: a label and its value on one line each. */
+.shipment-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0 var(--space);
+  margin: 6px 0 4px;
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.shipment-facts dt {
+  color: var(--muted);
+}
+
+.shipment-facts dd {
+  margin: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.dock-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px var(--space);
+  padding: var(--space) 0;
+  border-top: 1px solid #d3dbe6;
+}
+
+.dock-item.finished .dock-info {
+  color: var(--muted);
+}
+
+.dock-info {
+  min-width: 0;
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+
+.dock-title {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  gap: 6px;
+  font-size: 0.9rem;
+}
+
+.dock-info .muted {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dock-barcode {
+  display: flex;
+  align-items: center;
   gap: var(--space);
-  margin-left: auto;
+}
+
+.dock-barcode code {
+  font-family: ui-monospace, monospace;
+  font-size: 0.75rem;
+}
+
+.badge {
+  padding: 0 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 0.65rem;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.badge.good {
+  border-color: var(--ok);
+  background: #e6f3ec;
+  color: var(--ok);
+}
+
+.badge.bad {
+  border-color: var(--error);
+  background: #fbeceb;
+  color: var(--error);
+}
+
+button.link {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--accent);
+  font-size: 0.75rem;
+  text-decoration: underline;
+}
+
+button.link:disabled {
+  color: var(--muted);
+}
+
+.tiles {
+  display: flex;
+  gap: 6px;
+}
+
+.tile-slot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  width: 52px;
+}
+
+.tile-caption {
+  order: 2;
+  font-size: 0.625rem;
+  line-height: 1.1;
+  color: var(--muted);
+  text-align: center;
+}
+
+.tile {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  min-height: 0;
+  padding: 0;
+  border: 1.5px dashed var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--accent);
+  transition:
+    background-color 0.15s,
+    border-color 0.15s;
+}
+
+.tile svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.tile:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: #eaf1fa;
+}
+
+.tile:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.tile:disabled {
+  color: var(--line);
+}
+
+.tile.warn:not(:disabled) {
+  color: var(--warn);
+}
+
+.tile.done {
+  border-style: solid;
+  border-color: var(--ok);
+  background: #e6f3ec;
+  color: var(--ok);
+}
+
+.tile .dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--error);
+}
+
+.tile .mark {
+  position: absolute;
+  top: 0;
+  right: 4px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--ok);
+}
+
+.dock-note {
+  grid-column: 1 / -1;
 }
 
 /* Bulk scan stays at the bottom and is tall enough to hit. */
@@ -496,8 +743,8 @@ app-dock-work.has-bulk {
   .app-header {
     flex-wrap: wrap;
     align-items: stretch;
-    gap: var(--space) calc(var(--space) * 1.5);
-    padding: calc(var(--space) * 1.5);
+    gap: 6px var(--space);
+    padding: var(--space) calc(var(--space) * 1.5);
   }
 
   .app-header strong {
@@ -517,8 +764,9 @@ app-dock-work.has-bulk {
     display: flex;
     align-items: center;
     justify-content: center;
-    min-height: 44px;
+    min-height: 38px;
     border: 1px solid rgb(255 255 255 / 45%);
+    border-radius: var(--radius-sm);
   }
 
   .app-header .session {
@@ -533,7 +781,7 @@ app-dock-work.has-bulk {
   }
 
   .app-header .session button {
-    min-height: 44px;
+    min-height: 34px;
     flex-shrink: 0;
   }
 
@@ -749,4 +997,637 @@ app-dock-work.has-bulk {
   .stops {
     grid-template-columns: 1fr;
   }
+}
+
+/*
+ * The soft look, for phones: rounded, small type, little wasted space. A page opts in with
+ * `host: { class: 'soft' }`; the docks pages use it first and the other pages follow.
+ * `:where()` keeps the generic rules at element strength, so a component class such as
+ * `.tile` or `.primary` still wins over them.
+ */
+:where(.soft) {
+  display: block;
+}
+
+:where(.soft) h1 {
+  margin: 0 0 var(--space);
+  font-size: 1.125rem;
+  line-height: 1.35;
+}
+
+:where(.soft) h1 .status {
+  margin-left: 6px;
+}
+
+:where(.soft) section:not(.card) > h2 {
+  margin: 14px 0 6px;
+  padding: 0;
+  border: 0;
+  font-size: 0.75rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+:where(.soft) p {
+  margin: 0 0 var(--space);
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+:where(.soft) input,
+:where(.soft) select,
+:where(.soft) button {
+  border-color: var(--line);
+  border-radius: var(--radius-sm);
+  font-size: 0.875rem;
+}
+
+:where(.soft) button {
+  min-height: 36px;
+  padding: 0 12px;
+}
+
+:where(.soft) .card {
+  border-color: var(--soft-line);
+  border-radius: var(--radius);
+}
+
+:where(.soft) .status {
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 0.6875rem;
+}
+
+/* Search bar: one soft panel, controls 36px tall. */
+.soft .filters {
+  gap: var(--space);
+  margin-bottom: 12px;
+  padding: 10px;
+  background: var(--surface);
+  border: 1px solid var(--soft-line);
+  border-radius: var(--radius);
+}
+
+.soft .filters label {
+  gap: 2px;
+  font-size: 0.6875rem;
+  font-weight: 600;
+}
+
+.soft .filters input,
+.soft .filters select,
+.soft .filters button {
+  height: 36px;
+  padding: 0 10px;
+  font-size: 0.875rem;
+  line-height: 34px;
+}
+
+.soft .filters input[type='date']::-webkit-datetime-edit {
+  line-height: 34px;
+}
+
+/* Tables: one rounded block with a quiet header. */
+.soft table {
+  border: 1px solid var(--soft-line);
+  border-collapse: separate;
+  border-spacing: 0;
+  border-radius: var(--radius);
+  overflow: hidden;
+  font-size: 0.875rem;
+}
+
+.soft th {
+  padding: 8px 10px;
+  background: var(--soft-head);
+  font-size: 0.6875rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.soft td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--soft-line);
+}
+
+.soft tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.soft .pager {
+  gap: 6px;
+  margin-top: 10px;
+  font-size: 0.8125rem;
+}
+
+/* The scanner: a small rounded panel. The barcode camera is short, the photo camera is not. */
+.soft .scanner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 10px;
+  padding: 8px;
+  background: var(--surface);
+  border: 1px solid var(--soft-line);
+  border-radius: 14px;
+}
+
+.soft .scanner > video,
+.soft .scanner > img {
+  flex: 1 1 100%;
+  margin: 0;
+  border-radius: var(--radius-sm);
+}
+
+.soft .scanner > video.compact {
+  height: 132px;
+  object-fit: cover;
+}
+
+.soft .scanner > p {
+  flex: 1 1 100%;
+  margin: 0;
+  font-size: 0.8125rem;
+}
+
+.soft .scanner > button {
+  flex: 1 1 0;
+  width: auto;
+  height: 40px;
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: normal;
+}
+
+.soft .scanner .filters {
+  flex: 1 1 100%;
+  margin: 0;
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: 0;
+}
+
+.soft .bulk-scan {
+  min-height: 48px;
+  border-radius: 14px 14px 0 0;
+  font-size: 1rem;
+}
+
+@media (max-width: 800px) {
+  :where(.soft) h1 {
+    font-size: 1.125rem;
+  }
+
+  /* 16px type in a field stops the phone from zooming in when it is focused. */
+  .soft .filters:not(.scan) input,
+  .soft .filters:not(.scan) select,
+  .soft .filters:not(.scan) .filter-actions button {
+    height: 40px;
+    font-size: 16px;
+    line-height: 38px;
+  }
+
+  .soft .scanner .filters.scan input,
+  .soft .scanner .filters.scan button {
+    height: 44px;
+    font-size: 16px;
+    line-height: 42px;
+  }
+
+  .soft .scanner > button {
+    height: 40px;
+    margin: 0;
+    font-size: 0.875rem;
+  }
+
+  .soft table {
+    border: 0;
+    border-radius: 0;
+    overflow: visible;
+  }
+
+  .soft tr {
+    margin: 0 0 8px;
+    padding: 2px 12px;
+    border: 1px solid var(--soft-line);
+    border-radius: var(--radius);
+  }
+
+  .soft td {
+    padding: 7px 0;
+    font-size: 0.8125rem;
+  }
+
+  .soft td::before {
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .soft .pager button {
+    flex: 1 1 6rem;
+    height: 40px;
+  }
+}
+
+/* Shared pieces of the soft pages: small lines under a value, nowrap cells, action rows. */
+.sub {
+  display: block;
+  font-size: 0.75rem;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+.nowrap {
+  white-space: nowrap;
+}
+
+.soft .actions,
+.soft .route-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 10px;
+}
+
+.soft .route-actions a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  font-size: 0.875rem;
+  text-decoration: none;
+}
+
+/* Detail pages: a compact label / value grid with small muted labels. */
+.soft .fields {
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  background: var(--surface);
+  border: 1px solid var(--soft-line);
+  border-radius: var(--radius);
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+
+.soft .card .fields {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+
+.soft .fields dt {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.soft .fields dd {
+  overflow-wrap: anywhere;
+}
+
+.soft .card > h2:first-child,
+.soft .card > h2 {
+  margin: 0 0 6px;
+  padding: 0;
+  border: 0;
+  font-size: 0.875rem;
+  color: var(--text);
+}
+
+.soft .card table {
+  margin-bottom: 4px;
+}
+
+.soft h2 {
+  font-size: 0.75rem;
+}
+
+.soft .stops {
+  gap: 10px;
+}
+
+/* A leg of a booking: its own small card. */
+.soft .leg-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-bottom: 4px;
+}
+
+.soft .leg-head .lane {
+  flex: 1 1 100%;
+  font-size: 0.875rem;
+}
+
+/* Editors in a table cell: inputs fill the cell. */
+.soft td .inline {
+  gap: 4px;
+}
+
+.soft td input,
+.soft td select {
+  min-width: 0;
+  height: 34px;
+  padding: 0 8px;
+  font-size: 0.875rem;
+}
+
+.soft td input[size] {
+  width: auto;
+}
+
+.soft dd .inline input {
+  height: 34px;
+}
+
+.soft .icon {
+  width: 30px;
+  height: 30px;
+  min-height: 0;
+  padding: 0;
+  border-radius: 9px;
+}
+
+@media (max-width: 800px) {
+  .soft dd .inline {
+    display: flex;
+    width: 100%;
+  }
+
+  .soft dd .inline input {
+    flex: 1 1 10rem;
+    height: 40px;
+    font-size: 16px;
+  }
+
+  .soft .fields {
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 4px 12px;
+  }
+
+  .soft .fields dd {
+    margin: 0;
+  }
+}
+
+/*
+ * A wide list that scrolls sideways instead of wrapping its cells. The first column (the
+ * shipment code or the route number) stays in place while the rest scrolls. On a phone it
+ * stays a table, not a card per record.
+ */
+.soft .table-scroll {
+  overflow-x: auto;
+  border: 1px solid var(--soft-line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  -webkit-overflow-scrolling: touch;
+}
+
+.soft .table-scroll table {
+  width: 100%;
+  min-width: max-content;
+  border: 0;
+  border-radius: 0;
+  overflow: visible;
+  white-space: nowrap;
+}
+
+.soft .table-scroll th:first-child,
+.soft .table-scroll td:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--surface);
+  box-shadow: 1px 0 0 var(--soft-line);
+}
+
+.soft .table-scroll th:first-child {
+  z-index: 2;
+  background: var(--soft-head);
+}
+
+.soft .table-scroll tbody tr:hover td:first-child {
+  background: #f7fafc;
+}
+
+@media (max-width: 800px) {
+  .soft .table-scroll table {
+    display: table;
+    background: var(--surface);
+  }
+
+  .soft .table-scroll thead {
+    display: table-header-group;
+  }
+
+  .soft .table-scroll tbody {
+    display: table-row-group;
+  }
+
+  .soft .table-scroll tr {
+    display: table-row;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .soft .table-scroll th,
+  .soft .table-scroll td {
+    display: table-cell;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--soft-line);
+    font-size: 0.8125rem;
+    text-align: left;
+  }
+
+  .soft .table-scroll th.num,
+  .soft .table-scroll td.num {
+    text-align: right;
+  }
+
+  .soft .table-scroll tbody tr:last-child td {
+    border-bottom: 0;
+  }
+
+  .soft .table-scroll td::before {
+    content: none;
+  }
+
+  .soft .table-scroll td .key,
+  .soft .table-scroll td .id,
+  .soft .table-scroll td .status,
+  .soft .table-scroll td .lane {
+    white-space: nowrap;
+  }
+}
+
+/* Page-level section headings of the soft pages: a quiet label, like the docks pages. */
+:where(.soft) > h2 {
+  margin: 14px 0 6px;
+  padding: 0;
+  border: 0;
+  font-size: 0.75rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+/* A status chip next to a code keeps a gap, whatever the cell wraps. */
+.soft td .key + .status,
+.soft .leg-head .key + .status,
+.soft .row-main .status,
+.soft .lines .status {
+  margin-left: 8px;
+}
+
+/* Desktop: tighter rows and cards. */
+.soft th,
+.soft td {
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+
+.soft .card {
+  padding: 10px 12px;
+}
+
+.soft .fields {
+  gap: 4px 16px;
+  margin-bottom: 10px;
+  font-size: 0.875rem;
+}
+
+/*
+ * Phones: a table row is a short wrapped line of "label value" pairs, not a tall card with
+ * one row per field. `bare` tables drop the labels (the values explain themselves).
+ */
+@media (max-width: 800px) {
+  .soft tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 12px;
+    margin: 0 0 6px;
+    padding: 8px 10px;
+  }
+
+  .soft td {
+    display: inline-flex;
+    align-items: baseline;
+    justify-content: flex-start;
+    gap: 4px;
+    padding: 0;
+    border: 0;
+    font-size: 0.8125rem;
+    text-align: left;
+  }
+
+  .soft td:empty {
+    display: none;
+  }
+
+  .soft table.bare td::before {
+    content: none;
+  }
+
+  .soft .fields {
+    gap: 0 12px;
+    font-size: 0.8125rem;
+  }
+
+  .soft .card {
+    padding: 8px 10px;
+  }
+}
+
+/*
+ * The shipment page: one narrow column at every width, rows instead of tables.
+ * `.row` is a small rounded card (text on the left, the edit icon on the right, an editor
+ * form underneath); `.lines` are the routes of one leg inside its card.
+ */
+.soft.narrow {
+  max-width: 720px;
+  margin: 0 auto;
+}
+
+.soft .rows {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 10px;
+  padding: 0;
+  list-style: none;
+}
+
+.soft .row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 8px;
+  align-items: start;
+  padding: 8px 10px;
+  background: var(--surface);
+  border: 1px solid var(--soft-line);
+  border-radius: var(--radius);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+
+.soft .row-main {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.soft .row .wide,
+.soft .row .editor {
+  grid-column: 1 / -1;
+}
+
+.soft .editor {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.soft .editor > * {
+  flex: 1 1 5rem;
+  min-width: 0;
+  height: 40px;
+  font-size: 16px;
+}
+
+.soft .editor > .wide {
+  flex-basis: 100%;
+}
+
+.soft .editor > .actions {
+  height: auto;
+}
+
+.soft .lines {
+  display: grid;
+  gap: 6px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.8125rem;
+}
+
+.soft .lines li {
+  padding-top: 6px;
+  border-top: 1px solid var(--soft-line);
 }

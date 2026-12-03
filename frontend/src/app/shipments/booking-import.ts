@@ -13,11 +13,13 @@ const POLL_MS = 500;
   selector: 'app-booking-import',
   imports: [RouterLink],
   templateUrl: './booking-import.html',
+  host: { class: 'soft' },
 })
 export class BookingImport {
   private readonly api = inject(ApiService);
   private readonly route = inject(ActivatedRoute);
-  protected readonly bookingRowLine = bookingRowLine;
+  protected readonly resultLabel = resultLabel;
+  protected readonly resultStatus = resultStatus;
 
   /**
    * Loads the batch, then reloads it until the status is FINISHED. A later
@@ -37,10 +39,7 @@ export class BookingImport {
               ),
             ),
           ),
-          takeWhile(
-            (state) => state.status === 'loaded' && state.data.status === 'PENDING',
-            true,
-          ),
+          takeWhile((state) => state.status === 'loaded' && state.data.status === 'PENDING', true),
         );
       }),
       startWith<LoadState<BookingBatch>>(LOADING),
@@ -49,14 +48,16 @@ export class BookingImport {
   );
 }
 
-/** `4 PENDING`, `4 S-0001-1126 PENDING`, `4 S-0001-1126 PLANNED`, or `4` plus the error. */
-export function bookingRowLine(row: BookingBatchRow): string {
+/** What a row shows: `PENDING`, `FAILED`, or, once booked, the plan: `PENDING`, `PLANNED`, `FAILED`. */
+export function resultLabel(row: BookingBatchRow): string {
   if (row.status === 'BOOKED') {
-    const plan = row.planStatus ?? 'PENDING';
-    return `${row.rowNumber} ${row.shipmentCode ?? ''} ${plan}`;
+    return row.planStatus ?? 'PENDING';
   }
-  if (row.status === 'FAILED') {
-    return `${row.rowNumber} ${row.error ?? ''}`;
-  }
-  return `${row.rowNumber} PENDING`;
+  return row.status;
+}
+
+/** The colour of the chip: a planned row is done, a failed one is red, the rest still waits. */
+export function resultStatus(row: BookingBatchRow): string {
+  const label = resultLabel(row);
+  return label === 'PLANNED' ? 'COMPLETED' : label === 'FAILED' ? 'EXCEPTION' : 'PENDING';
 }

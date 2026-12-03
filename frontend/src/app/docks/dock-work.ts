@@ -1,4 +1,3 @@
-import { NgTemplateOutlet } from '@angular/common';
 import {
   Component,
   computed,
@@ -64,20 +63,10 @@ interface DockWorkView {
   view: RouteView;
 }
 
-/** The scan task and the PHOTO task of one item at this dock: the two tasks of one scan-in or scan-out. */
-interface TaskPair {
-  scan: DockTaskRow;
-  photo: DockTaskRow | null;
-  missing: boolean;
-}
-
-/** One identity row in Waiting or Not arrived. `key` is the scan task id. */
-interface WaitingRow {
+/** What is known about one item at this dock: the route snapshot and its tasks here. */
+interface ItemRow {
   key: string;
   itemId: string;
-  scanTaskId: string;
-  /** The PHOTO task of the same item; null when the row is not arrived. */
-  photoTaskId: string | null;
   itemCode: string | null;
   shipmentCode: string | null;
   description: string | null;
@@ -85,30 +74,38 @@ interface WaitingRow {
   weight: number | null;
   weightUnit: string | null;
   barcode: string | null;
-  next: 'Label' | 'Scan' | 'Photo' | 'Not arrived';
+  /**
+   * `work`: the item has its scan and PHOTO task here. `absent`: outbound only, the
+   * item has not reached this dock. `missing`: it was marked missing.
+   */
+  kind: 'work' | 'absent' | 'missing';
+  /** The scan task of the pair; null when the item has none here. */
+  scan: DockTaskRow | null;
+  /** The PHOTO task of the pair. */
+  photo: DockTaskRow | null;
 }
 
-/** One shipment on this dock: its waiting rows, not-arrived rows, and finished lines. */
+/** One shipment of this route, with the items it has at this dock. */
 interface ShipmentCard {
+  key: string;
+  /** 1-based position on the route. */
+  number: number;
   code: string;
+  /** The booking this leg belongs to: the page its code opens. */
+  bookingId: string | null;
+  itemCount: number;
   customerName: string | null;
-  items: CardItem[];
+  /** The booking's final stop: store name and province. */
+  lastStop: string | null;
+  items: ItemRow[];
 }
-
-type CardItem =
-  | (WaitingRow & { kind: 'work' | 'absent' })
-  | {
-      kind: 'done';
-      key: string;
-      itemCode: string | null;
-      result: 'Scanned' | 'Missing';
-    };
 
 @Component({
   selector: 'app-dock-work',
-  imports: [NgTemplateOutlet, RouterLink],
+  imports: [RouterLink],
   templateUrl: './dock-work.html',
   host: {
+    class: 'soft',
     '[class.has-bulk]': 'showBulk()',
   },
 })
@@ -122,9 +119,7 @@ export class DockWork {
   protected readonly placeLabel = placeLabel;
 
   protected readonly direction = toSignal(
-    this.route.queryParamMap.pipe(
-      map((params) => params.get('direction') as DockDirection),
-    ),
+    this.route.queryParamMap.pipe(map((params) => params.get('direction') as DockDirection)),
     { requireSync: true },
   );
 
@@ -143,13 +138,11 @@ export class DockWork {
             view: this.api.getRoute(routeId),
             page: this.api.getDockRoutes(locationId, { direction, page: 1, limit: 100 }),
           }).pipe(
-            map(
-              ({ view, page }): DockWorkView => ({
-                routeNumber: view.route.routeNumber,
-                row: page.items.find((item) => item.id === routeId) ?? null,
-                view,
-              }),
-            ),
+            map(({ view, page }): DockWorkView => ({
+              routeNumber: view.route.routeNumber,
+              row: page.items.find((item) => item.id === routeId) ?? null,
+              view,
+            })),
           ),
         );
       }),
@@ -186,139 +179,119 @@ export class DockWork {
     return state?.status === 'loaded' ? [...state.data.pending, ...state.data.completed] : [];
   });
 
-  /** One pair per scan task, with the PHOTO task of the same item. */
-  private readonly pairs = computed<TaskPair[]>(() => {
-    const all = this.rows();
-    const missing = new Set(
-      all.filter((row) => row.type === 'EXCEPTION').map((row) => row.itemId),
-    );
-    return all
-      .filter((row) => row.type === 'SCAN_INBOUND' || row.type === 'SCAN_OUTBOUND')
-      .map((scan) => ({
-        scan,
-        photo: all.find((row) => row.type === 'PHOTO' && row.itemId === scan.itemId) ?? null,
-        missing: missing.has(scan.itemId),
-      }));
-  });
-
-  /** Pairs with a task still to do. Next is Label, then Scan, then Photo. */
-  protected readonly waiting = computed<WaitingRow[]>(() =>
-    this.pairs()
-      .filter((pair) => !pair.missing && !isFinished(pair))
-      .map((pair) => this.waitingFromPair(pair)),
-  );
-
   /**
-   * Outbound only: snapshot items with no scan-out at this dock and no
-   * missing mark on this route. They still block the truck.
+   * Every item of this route at this dock: the route snapshot first, then any item that
+   * only appears in the tasks. An item is `work` with its scan task here, `missing` when
+   * it was marked missing, and, outbound only, `absent` while it has no scan-out task.
    */
-  protected readonly notArrived = computed<WaitingRow[]>(() => {
-    if (this.direction() !== 'outbound') {
-      return [];
-    }
+  private readonly items = computed<ItemRow[]>(() => {
+    const all = this.rows();
     const current = this.state();
-    if (!current || current.status !== 'loaded') {
-      return [];
-    }
-    const known = this.rows();
-    const departed = new Set(
-      known.filter((row) => row.type === 'SCAN_OUTBOUND').map((row) => row.itemId),
-    );
-    const missing = new Set(
-      known.filter((row) => row.type === 'EXCEPTION').map((row) => row.itemId),
-    );
-    const codeOf = new Map(
-      current.data.view.shipments.map((shipment) => [shipment.id, shipment.code]),
-    );
-    return current.data.view.route.items
-      .filter((item) => !departed.has(item.itemId) && !missing.has(item.itemId))
-      .map((item) => ({
-        key: item.itemId,
+    const loaded = current.status === 'loaded' ? current.data.view : null;
+    const codeOf = new Map((loaded?.shipments ?? []).map((entry) => [entry.id, entry.code]));
+    const missing = new Set(all.filter((row) => row.type === 'EXCEPTION').map((row) => row.itemId));
+    const known = new Map<string, Partial<ItemRow> & { itemId: string }>();
+    for (const item of loaded?.route.items ?? []) {
+      known.set(item.itemId, {
         itemId: item.itemId,
-        scanTaskId: '',
-        photoTaskId: null as string | null,
         itemCode: item.itemCode,
         shipmentCode: codeOf.get(item.shipmentId) ?? null,
         description: item.description ?? null,
         itemUnit: item.itemUnit ?? null,
         weight: item.weight ?? null,
         weightUnit: item.weightUnit ?? null,
-        barcode: item.barcode,
-        next: 'Not arrived' as const,
-      }));
-  });
-
-  /** Finished pairs, and missing marks. A missing item is not also "Scanned". */
-  protected readonly done = computed((): {
-    key: string;
-    itemCode: string | null;
-    shipmentCode: string | null;
-    result: 'Scanned' | 'Missing';
-  }[] => {
-    const scanned = this.pairs()
-      .filter((pair) => !pair.missing && isFinished(pair))
-      .map((pair) => ({
-        key: pair.scan.id,
-        itemCode: pair.scan.itemCode,
-        shipmentCode: pair.scan.shipmentCode,
-        result: 'Scanned' as const,
-      }));
-    const missing = this.rows()
-      .filter((row) => row.type === 'EXCEPTION')
-      .map((row) => ({
-        key: row.id,
-        itemCode: row.itemCode,
-        shipmentCode: row.shipmentCode,
-        result: 'Missing' as const,
-      }));
-    return [...scanned, ...missing];
-  });
-
-  /** One card per shipment that has work, a not-arrived item, or a finished item here. */
-  protected readonly cards = computed<ShipmentCard[]>(() => {
-    const current = this.state();
-    const names = new Map<string, string | null>();
-    if (current.status === 'loaded') {
-      for (const shipment of current.data.view.shipments) {
-        names.set(shipment.code, shipment.customerName);
-      }
-    }
-    const groups = new Map<string, CardItem[]>();
-    const add = (code: string | null, item: CardItem): void => {
-      const key = code && code.length > 0 ? code : '–';
-      const list = groups.get(key) ?? [];
-      list.push(item);
-      groups.set(key, list);
-    };
-    for (const row of this.waiting()) {
-      add(row.shipmentCode, { ...row, kind: 'work' });
-    }
-    for (const row of this.notArrived()) {
-      add(row.shipmentCode, { ...row, kind: 'absent' });
-    }
-    for (const row of this.done()) {
-      add(row.shipmentCode, {
-        kind: 'done',
-        key: row.key,
-        itemCode: row.itemCode,
-        result: row.result,
+        barcode: item.barcode ?? null,
       });
     }
-    return [...groups.entries()].map(([code, items]) => ({
-      code,
-      customerName: names.get(code) || null,
-      items,
-    }));
+    for (const row of all) {
+      if (!known.has(row.itemId)) {
+        known.set(row.itemId, { itemId: row.itemId });
+      }
+    }
+    const rows: ItemRow[] = [];
+    for (const base of known.values()) {
+      const mine = all.filter((row) => row.itemId === base.itemId);
+      const scan =
+        mine.find((row) => row.type === 'SCAN_INBOUND' || row.type === 'SCAN_OUTBOUND') ?? null;
+      const photo = mine.find((row) => row.type === 'PHOTO') ?? null;
+      const source = scan ?? mine[0] ?? null;
+      const kind: ItemRow['kind'] | null = missing.has(base.itemId)
+        ? 'missing'
+        : scan
+          ? 'work'
+          : this.direction() === 'outbound'
+            ? 'absent'
+            : null;
+      if (!kind) {
+        continue;
+      }
+      rows.push({
+        key: base.itemId,
+        itemId: base.itemId,
+        itemCode: source?.itemCode ?? base.itemCode ?? null,
+        shipmentCode: source?.shipmentCode ?? base.shipmentCode ?? null,
+        description: source?.description ?? base.description ?? null,
+        itemUnit: source?.itemUnit ?? base.itemUnit ?? null,
+        weight: source?.weight ?? base.weight ?? null,
+        weightUnit: source?.weightUnit ?? base.weightUnit ?? null,
+        barcode: scan?.barcode ?? base.barcode ?? null,
+        kind,
+        scan,
+        photo,
+      });
+    }
+    return rows;
   });
 
-  /** Items of this route at this dock. Not arrived is not one of these counts. */
+  /** One card per shipment of the route that has an item here, in route order. */
+  protected readonly cards = computed<ShipmentCard[]>(() => {
+    const current = this.state();
+    const shipments = current.status === 'loaded' ? current.data.view.shipments : [];
+    const groups = new Map<string, ItemRow[]>();
+    for (const item of this.items()) {
+      const code = item.shipmentCode && item.shipmentCode.length > 0 ? item.shipmentCode : '–';
+      groups.set(code, [...(groups.get(code) ?? []), item]);
+    }
+    const order = [
+      ...shipments.map((shipment) => shipment.code),
+      ...[...groups.keys()].filter((code) => !shipments.some((shipment) => shipment.code === code)),
+    ];
+    return order
+      .filter((code) => groups.has(code))
+      .map((code, index) => {
+        const shipment = shipments.find((entry) => entry.code === code);
+        const stop = shipment?.lastStop ?? null;
+        const province = stop?.address?.province;
+        return {
+          key: code,
+          number: index + 1,
+          code,
+          bookingId: shipment ? (shipment.parentId ?? shipment.id) : null,
+          itemCount: shipment?.itemCount ?? groups.get(code)!.length,
+          customerName: shipment?.customerName ?? null,
+          lastStop: stop ? (province ? `${stop.name} – ${province}` : stop.name) : null,
+          items: groups.get(code)!,
+        };
+      });
+  });
+
+  /** Items whose scan task is still PENDING and that already have a barcode to match. */
+  protected readonly scannable = computed<ItemRow[]>(() =>
+    this.items().filter(
+      (row) => row.kind === 'work' && row.scan?.status === 'PENDING' && !!row.barcode,
+    ),
+  );
+
+  /** Items of this route at this dock. An item that has not arrived is none of these counts. */
   protected readonly progress = computed(() => {
-    const waiting = this.waiting();
+    const work = this.items().filter((row) => row.kind === 'work');
     return {
-      label: waiting.filter((row) => row.next === 'Label').length,
-      scan: waiting.filter((row) => row.next === 'Scan').length,
-      photo: waiting.filter((row) => row.next === 'Photo').length,
-      done: this.done().length,
+      label: work.filter((row) => needsLabel(row, this.direction())).length,
+      scan: work.filter((row) => row.scan?.status === 'PENDING' && row.barcode).length,
+      photo: work.filter((row) => row.photo?.status === 'PENDING').length,
+      done:
+        work.filter((row) => isFinished(row)).length +
+        this.items().filter((row) => row.kind === 'missing').length,
     };
   });
 
@@ -391,7 +364,7 @@ export class DockWork {
 
   /** The bottom bar: some row is ready to scan, and this user may scan. */
   protected showBulk(): boolean {
-    return this.canScan() && this.waiting().some((row) => row.next === 'Scan');
+    return this.canScan() && this.scannable().length > 0;
   }
 
   protected locationId(): string {
@@ -409,22 +382,61 @@ export class DockWork {
     return String(value);
   }
 
-  protected weight(row: WaitingRow): string {
+  protected weight(row: ItemRow): string {
     if (row.weight === null || row.weight === undefined || !row.weightUnit) {
       return '–';
     }
     return `${row.weight} ${row.weightUnit}`;
   }
 
-  /** Assigns the barcode, then prints the label. A second call is not made for a row that has one. */
-  protected assignAndPrint(row: WaitingRow): void {
-    if (this.busy() || row.next !== 'Label' || !this.canScan()) {
+  /** The caption of the first tile: Assign & scan until the item has a barcode, then Scan in or Scan out. */
+  protected scanCaption(row: ItemRow): string {
+    if (needsLabel(row, this.direction())) {
+      return 'Assign & scan';
+    }
+    return this.direction() === 'outbound' ? 'Scan out' : 'Scan in';
+  }
+
+  protected scanDone(row: ItemRow): boolean {
+    return row.scan?.status === 'COMPLETED';
+  }
+
+  protected photoDone(row: ItemRow): boolean {
+    return row.photo?.status === 'COMPLETED';
+  }
+
+  protected finished(row: ItemRow): boolean {
+    return isFinished(row);
+  }
+
+  /** The scan tile is live for a user who may scan, while the scan task is PENDING. */
+  protected scanEnabled(row: ItemRow): boolean {
+    return this.canScan() && !this.busy() && row.kind === 'work' && row.scan?.status === 'PENDING';
+  }
+
+  /** The photo tile is live while the PHOTO task is PENDING, whether or not the scan is done. */
+  protected photoEnabled(row: ItemRow): boolean {
+    return this.canScan() && !this.busy() && row.kind === 'work' && row.photo?.status === 'PENDING';
+  }
+
+  /** The first tile: assigns and prints first when the item has no barcode, then scans. */
+  protected scanTile(row: ItemRow): void {
+    if (!this.scanEnabled(row)) {
       return;
     }
+    if (needsLabel(row, this.direction())) {
+      this.assignAndScan(row);
+    } else {
+      this.openScan(row);
+    }
+  }
+
+  /** Assigns the barcode, prints the label, and opens the scanner for that item. */
+  private assignAndScan(row: ItemRow): void {
     this.busy.set(true);
     this.error.set(null);
     this.api
-      .assignBarcode({ taskId: row.scanTaskId })
+      .assignBarcode({ taskId: row.scan!.id })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
@@ -434,9 +446,10 @@ export class DockWork {
             ),
           );
           this.busy.set(false);
-          const labeled = this.waiting().find((entry) => entry.itemId === row.itemId);
+          const labeled = this.items().find((entry) => entry.itemId === row.itemId);
           if (labeled) {
             this.printRows([labeled]);
+            this.openScan(labeled);
           }
         },
         error: (error: unknown) => {
@@ -447,15 +460,15 @@ export class DockWork {
   }
 
   /** Prints the label the item already has. It does not call the API. */
-  protected reprint(row: WaitingRow): void {
+  protected reprint(row: ItemRow): void {
     if (row.barcode) {
       this.printRows([row]);
     }
   }
 
   /** Opens the scanner for one item. Only that item's barcode matches. */
-  protected openScan(row: WaitingRow): void {
-    if (!this.canScan() || row.next !== 'Scan' || this.busy()) {
+  protected openScan(row: ItemRow): void {
+    if (!this.scanEnabled(row) || !row.barcode) {
       return;
     }
     this.bulk.set(false);
@@ -474,14 +487,14 @@ export class DockWork {
   }
 
   /** Opens the photo camera for one item that is ready for its photo. */
-  protected openPhoto(row: WaitingRow): void {
-    if (!this.canScan() || row.next !== 'Photo' || !row.photoTaskId || this.busy()) {
+  protected openPhoto(row: ItemRow): void {
+    if (!this.photoEnabled(row) || !row.photo) {
       return;
     }
     this.camera.stop();
     this.bulk.set(false);
     this.scanItemId.set(null);
-    this.photoTaskId.set(row.photoTaskId);
+    this.photoTaskId.set(row.photo.id);
     this.miss.set(false);
     this.error.set(null);
     this.clearPreview();
@@ -515,11 +528,9 @@ export class DockWork {
     }
     this.lastCode = { code, at: now };
     const task = this.bulk()
-      ? this.waiting().find((row) => row.next === 'Scan' && row.barcode === code)
-      : this.waiting().find(
-          (row) => row.itemId === this.scanItemId() && row.next === 'Scan' && row.barcode === code,
-        );
-    if (!task) {
+      ? this.scannable().find((row) => row.barcode === code)
+      : this.scannable().find((row) => row.itemId === this.scanItemId() && row.barcode === code);
+    if (!task?.scan) {
       this.miss.set(true);
       return;
     }
@@ -534,7 +545,7 @@ export class DockWork {
     this.busy.set(true);
     const stopStatus = this.row()?.stopStatus;
     this.api
-      .scan({ taskId: task.scanTaskId, barcode: code })
+      .scan({ taskId: task.scan.id, barcode: code })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
@@ -683,15 +694,14 @@ export class DockWork {
     this.rows.update((rows) =>
       rows.map((row) => (ids.has(row.id) ? { ...row, status: 'COMPLETED' as const } : row)),
     );
-    const pair = this.pairs().find((entry) => entry.scan.itemId === itemId);
-    if (pair && isFinished(pair)) {
+    const item = this.items().find((entry) => entry.itemId === itemId);
+    if (item && isFinished(item)) {
       this.reloadAfterAction(stopStatus);
     }
   }
 
   private applyMissing(itemId: string, result: DockActionResult): void {
-    const source =
-      this.rows().find((row) => row.itemId === itemId) ?? this.notArrivedRow(itemId);
+    const source = this.items().find((row) => row.itemId === itemId);
     const exception = result.completedTasks.find((task) => task.type === 'EXCEPTION');
     const closesPhoto = this.rows().some(
       (row) => row.id === this.photoTaskId() && row.itemId === itemId,
@@ -722,22 +732,7 @@ export class DockWork {
     }
   }
 
-  private notArrivedRow(itemId: string): WaitingRow | undefined {
-    return this.notArrived().find((row) => row.itemId === itemId);
-  }
-
-  /** Label only on an inbound row that has no barcode yet. Outbound is never Label. */
-  private nextOf(pair: TaskPair): WaitingRow['next'] {
-    if (pair.scan.status === 'COMPLETED') {
-      return 'Photo';
-    }
-    if (pair.scan.type === 'SCAN_OUTBOUND' || pair.scan.barcode) {
-      return 'Scan';
-    }
-    return 'Label';
-  }
-
-  private printRows(rows: WaitingRow[]): void {
+  private printRows(rows: ItemRow[]): void {
     const current = this.state();
     const routeNumber = current.status === 'loaded' ? current.data.routeNumber : '';
     const labels: ItemLabel[] = rows
@@ -752,24 +747,6 @@ export class DockWork {
         routeNumber,
       }));
     printLabels(labels);
-  }
-
-  private waitingFromPair(pair: TaskPair): WaitingRow {
-    const row = pair.scan;
-    return {
-      key: row.id,
-      itemId: row.itemId,
-      scanTaskId: row.id,
-      photoTaskId: pair.photo?.id ?? null,
-      itemCode: row.itemCode,
-      shipmentCode: row.shipmentCode,
-      description: row.description,
-      itemUnit: row.itemUnit,
-      weight: row.weight,
-      weightUnit: row.weightUnit,
-      barcode: row.barcode,
-      next: this.nextOf(pair),
-    };
   }
 
   /** Starts the barcode camera. The video is already in the page. */
@@ -818,13 +795,10 @@ export class DockWork {
             completed: this.api.getDockTasks({ locationId, routeId, status: 'COMPLETED' }),
           }),
         ),
-        takeWhile(
-          ({ page }) => {
-            const row = page.items.find((item) => item.id === routeId) ?? null;
-            return row !== null && row.stopStatus === before;
-          },
-          true,
-        ),
+        takeWhile(({ page }) => {
+          const row = page.items.find((item) => item.id === routeId) ?? null;
+          return row !== null && row.stopStatus === before;
+        }, true),
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe({
@@ -856,10 +830,19 @@ export class DockWork {
   }
 }
 
-/** Both tasks of the item are COMPLETED. A pair with no PHOTO task is finished with its scan. */
-function isFinished(pair: TaskPair): boolean {
+/** Both tasks of the item are COMPLETED. An item with no PHOTO task is finished with its scan. */
+function isFinished(row: ItemRow): boolean {
   return (
-    pair.scan.status === 'COMPLETED' && (pair.photo === null || pair.photo.status === 'COMPLETED')
+    row.kind === 'work' &&
+    row.scan?.status === 'COMPLETED' &&
+    (row.photo === null || row.photo.status === 'COMPLETED')
+  );
+}
+
+/** An inbound item that still waits for its barcode, and so for its label. */
+function needsLabel(row: ItemRow, direction: DockDirection): boolean {
+  return (
+    direction === 'inbound' && row.kind === 'work' && row.scan?.status === 'PENDING' && !row.barcode
   );
 }
 

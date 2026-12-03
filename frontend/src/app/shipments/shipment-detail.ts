@@ -20,6 +20,7 @@ import {
 } from '../api/api.models';
 import { ApiService, errorMessage } from '../api/api.service';
 import { load, LOADING } from '../api/load-state';
+import { windowLabel } from '../shared/time-window';
 
 type StoreEnd = 'pickup' | 'dropoff';
 
@@ -35,6 +36,7 @@ const LOCAL_INPUT_FORMAT = "yyyy-MM-dd'T'HH:mm";
   imports: [RouterLink, DatePipe, DecimalPipe, NzIconDirective],
   providers: [provideNzIconsPatch([EditOutline])],
   templateUrl: './shipment-detail.html',
+  host: { class: 'soft narrow' },
 })
 export class ShipmentDetail {
   private readonly api = inject(ApiService);
@@ -46,6 +48,7 @@ export class ShipmentDetail {
   protected readonly weightUnits = WEIGHT_UNITS;
   protected readonly dimensionUnits = DIMENSION_UNITS;
   protected readonly toLocalInput = toLocalInput;
+  protected readonly windowLabel = windowLabel;
   protected readonly lockedTitle = 'This booking can no longer be edited';
 
   /** `GET /shipments/:id/view` for the ULID in the URL; again after each saved edit. */

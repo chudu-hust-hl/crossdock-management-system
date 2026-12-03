@@ -61,6 +61,69 @@ describe('ShipmentList', () => {
   });
 });
 
+describe('ShipmentList rows', () => {
+  it('has a column per fact and opens the booking and both stores', async () => {
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([{ path: 'shipments', component: ShipmentList }]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+      ],
+    });
+    const harness = await RouterTestingHarness.create();
+    const http = TestBed.inject(HttpTestingController);
+    await harness.navigateByUrl('/shipments?isRoot=true');
+    const store = (id: string, name: string) => ({ id, name, type: 'STORE', province: 'Hanoi' });
+    http
+      .expectOne((req) => req.url === `${environment.apiBaseUrl}/shipments`)
+      .flush({
+        items: [
+          {
+            id: 'ROOT',
+            code: 'S-0001-1126',
+            status: 'CREATED',
+            customerName: 'Acme',
+            cost: 25000,
+            createdAt: '2026-12-01T00:00:00.000Z',
+            origin: store('A', 'Store A'),
+            destination: store('B', 'Store B'),
+            pickupAppointment: { from: '2026-12-10T01:00:00.000Z', to: '2026-12-10T03:00:00.000Z' },
+            dropoffAppointment: { from: null, to: null },
+            items: [item(1), item(2)],
+            routed: false,
+          },
+        ],
+        page: 1,
+        limit: 20,
+        total: 1,
+      });
+    await harness.fixture.whenStable();
+    harness.detectChanges();
+
+    const root = harness.routeNativeElement as HTMLElement;
+    expect([...root.querySelectorAll('th')].map((cell) => cell.textContent?.trim())).toEqual([
+      'Shipment',
+      'Customer',
+      'Lane',
+      'Pickup',
+      'Drop-off',
+      'Items',
+      'Cost (VND)',
+    ]);
+    const cells = [...root.querySelectorAll('tbody td')].map((cell) => cell.textContent?.trim());
+    expect(cells[0]).toContain('S-0001-1126');
+    expect(cells[0]).toContain('Not routed');
+    expect(cells[1]).toBe('Acme');
+    expect(cells[2]).toBe('Store A→Store B');
+    expect(cells[4]).toBe('–');
+    expect(cells[5]).toBe('2');
+    expect(cells[6]).toBe('25,000');
+    const links = [...root.querySelectorAll('tbody a')].map((link) => link.getAttribute('href'));
+    expect(links).toEqual(['/shipments/ROOT', '/locations/A', '/locations/B']);
+    http.verify();
+  });
+});
+
 describe('ShipmentList booking file', () => {
   afterEach(() => localStorage.removeItem(SESSION_STORAGE_KEY));
 

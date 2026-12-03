@@ -306,6 +306,8 @@ export interface RouteShipment {
   parentId: string | null;
   customerName: string | null;
   itemCount: number;
+  /** The booking's final destination store. */
+  lastStop?: { id: string; name: string; address: Address } | null;
 }
 
 /** `RouteViewResponse`: `GET /routes/:id` and the answer of the move. */

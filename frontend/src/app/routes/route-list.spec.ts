@@ -66,4 +66,43 @@ describe('RouteList', () => {
     cleared.flush({ items: [], page: 1, limit: 20, total: 0 });
     http.verify();
   });
+
+  it('opens the route and both of its locations from a row', async () => {
+    const harness = await RouterTestingHarness.create();
+    const http = TestBed.inject(HttpTestingController);
+    await harness.navigateByUrl('/routes');
+    http
+      .expectOne((req) => req.url === `${environment.apiBaseUrl}/routes`)
+      .flush({
+        items: [
+          {
+            id: 'ROUTE',
+            routeNumber: 'R-0001-1126',
+            status: 'PLANNED',
+            driverName: 'Nguyen Van Tai',
+            vehiclePlate: '29A-123.45',
+            appointment: { from: null, to: null },
+            shipmentCount: 2,
+            from: { id: 'FROM', name: 'Hanoi Dock', type: 'CROSS_DOCK', province: 'Hanoi' },
+            to: { id: 'TO', name: null, type: null, province: null },
+          },
+        ],
+        page: 1,
+        limit: 20,
+        total: 1,
+      });
+    await harness.fixture.whenStable();
+    harness.detectChanges();
+
+    const links = [...(harness.routeNativeElement?.querySelectorAll('tbody a') ?? [])].map(
+      (link) => [link.textContent?.trim(), link.getAttribute('href')],
+    );
+    // A location that no longer exists is shown, but is not a link.
+    expect(links).toEqual([
+      ['R-0001-1126', '/routes/ROUTE'],
+      ['Hanoi Dock, Hanoi', '/locations/FROM'],
+    ]);
+    expect(harness.routeNativeElement?.textContent).toContain('Unknown location');
+    http.verify();
+  });
 });

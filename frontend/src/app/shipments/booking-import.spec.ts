@@ -4,30 +4,27 @@ import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import { environment } from '../../environments/environment';
-import { BookingImport, bookingRowLine } from './booking-import';
+import { BookingImport, resultLabel, resultStatus } from './booking-import';
 
-describe('bookingRowLine', () => {
-  it('shows PENDING, the shipment code, or the error', () => {
-    expect(bookingRowLine({ rowNumber: 4, status: 'PENDING' })).toBe('4 PENDING');
+describe('resultLabel and resultStatus', () => {
+  it('shows PENDING, the plan of a booked row, or FAILED', () => {
+    expect(resultLabel({ rowNumber: 4, status: 'PENDING' })).toBe('PENDING');
+    expect(resultLabel({ rowNumber: 5, status: 'BOOKED' })).toBe('PENDING');
+    expect(resultLabel({ rowNumber: 5, status: 'BOOKED', planStatus: 'PLANNED' })).toBe('PLANNED');
     expect(
-      bookingRowLine({
-        rowNumber: 5,
-        status: 'BOOKED',
-        shipmentCode: 'S-0001-1126',
-        planStatus: 'PENDING',
-      }),
-    ).toBe('5 S-0001-1126 PENDING');
-    expect(
-      bookingRowLine({
-        rowNumber: 5,
-        status: 'BOOKED',
-        shipmentCode: 'S-0001-1126',
-        planStatus: 'PLANNED',
-      }),
-    ).toBe('5 S-0001-1126 PLANNED');
-    expect(
-      bookingRowLine({ rowNumber: 6, status: 'FAILED', error: 'Barcodes already registered' }),
-    ).toBe('6 Barcodes already registered');
+      resultLabel({ rowNumber: 6, status: 'FAILED', error: 'Barcodes already registered' }),
+    ).toBe('FAILED');
+  });
+
+  it('colours a planned row as done, a failed one as an exception, the rest as waiting', () => {
+    expect(resultStatus({ rowNumber: 1, status: 'BOOKED', planStatus: 'PLANNED' })).toBe(
+      'COMPLETED',
+    );
+    expect(resultStatus({ rowNumber: 2, status: 'FAILED' })).toBe('EXCEPTION');
+    expect(resultStatus({ rowNumber: 3, status: 'BOOKED', planStatus: 'FAILED' })).toBe(
+      'EXCEPTION',
+    );
+    expect(resultStatus({ rowNumber: 4, status: 'PENDING' })).toBe('PENDING');
   });
 });
 
@@ -58,6 +55,7 @@ describe('BookingImport', () => {
         {
           rowNumber: 4,
           status: 'BOOKED',
+          shipmentId: 'SHIP1',
           shipmentCode: 'S-0001-1126',
           planStatus: 'PLANNED',
         },
@@ -66,6 +64,7 @@ describe('BookingImport', () => {
         {
           rowNumber: 7,
           status: 'BOOKED',
+          shipmentId: 'SHIP2',
           shipmentCode: 'S-0002-1126',
           planStatus: 'FAILED',
           planError: 'routes are down',
@@ -76,11 +75,24 @@ describe('BookingImport', () => {
 
     const text = harness.routeNativeElement?.textContent ?? '';
     expect(text).toContain('Acme');
-    expect(text).toContain('4 S-0001-1126 PLANNED');
-    expect(text).toContain('pickup and dropoff are the same Location');
-    expect(text).toContain('6 PENDING');
-    expect(text).toContain('7 S-0002-1126');
-    expect(text).toContain('routes are down');
+    const rows = [...harness.routeNativeElement!.querySelectorAll('tbody tr')].map((row) =>
+      [...row.querySelectorAll('td')].map((cell) => cell.textContent?.trim()),
+    );
+    expect(rows).toEqual([
+      ['4', 'S-0001-1126', 'PLANNED', '–'],
+      ['5', '–', 'FAILED', 'pickup and dropoff are the same Location'],
+      ['6', '–', 'PENDING', '–'],
+      ['7', 'S-0002-1126', 'FAILED', 'routes are down'],
+    ]);
+    // A booked row opens its booking.
+    const links = [...harness.routeNativeElement!.querySelectorAll('tbody a')].map((link) => [
+      link.textContent?.trim(),
+      link.getAttribute('href'),
+    ]);
+    expect(links).toEqual([
+      ['S-0001-1126', '/shipments/SHIP1'],
+      ['S-0002-1126', '/shipments/SHIP2'],
+    ]);
     http.verify();
   });
 });

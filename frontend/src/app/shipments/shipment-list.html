@@ -27,11 +27,11 @@
 </form>
 
 @if (canImport()) {
-  <p>
+  <div class="actions">
     <button type="button" (click)="downloadTemplate()">Download template</button>
     <button type="button" (click)="workbook.click()">Upload</button>
     <input #workbook type="file" accept=".xlsx" hidden (change)="upload($event)" />
-  </p>
+  </div>
   @if (importError(); as message) {
     <p class="error">{{ message }}</p>
   }
@@ -47,42 +47,60 @@
   @if (page.items.length === 0) {
     <p class="muted">No shipments found.</p>
   } @else {
-    <table>
-      <thead>
-        <tr>
-          <th>Booking</th>
-        </tr>
-      </thead>
-      <tbody>
-        @for (shipment of page.items; track shipment.id) {
+    <div class="table-scroll">
+      <table>
+        <thead>
           <tr>
-            <td>
-              <div>
-                <a class="key" [routerLink]="shipment.id">{{ shipment.code }}</a>
-                ·
-                <span class="status" [attr.data-status]="shipment.status">{{ shipment.status }}</span>
-                @if (!shipment.routed) {
-                  · <span class="muted">Not routed</span>
-                }
-              </div>
-              <div class="lane">
-                {{ endLabel(shipment.origin) }} <span>→</span> {{ endLabel(shipment.destination) }}
-              </div>
-              <div>
-                Pickup {{ (shipment.pickupAppointment.from | date) ?? '–' }} –
-                {{ (shipment.pickupAppointment.to | date) ?? '–' }} · Drop-off
-                {{ (shipment.dropoffAppointment.from | date) ?? '–' }} –
-                {{ (shipment.dropoffAppointment.to | date) ?? '–' }}
-              </div>
-              <div class="muted">
-                {{ shipment.customerName ?? '–' }} · {{ (shipment.cost | number) ?? '–' }} VND ·
-                {{ itemsLine(shipment.items) }}
-              </div>
-            </td>
+            <th>Shipment</th>
+            <th>Customer</th>
+            <th>Lane</th>
+            <th>Pickup</th>
+            <th>Drop-off</th>
+            <th class="num">Items</th>
+            <th class="num">Cost (VND)</th>
           </tr>
-        }
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          @for (shipment of page.items; track shipment.id) {
+            <tr>
+              <td data-label="Shipment">
+                <a class="key" [routerLink]="shipment.id">{{ shipment.code }}</a>
+                <span class="status" [attr.data-status]="shipment.status">{{
+                  shipment.status
+                }}</span>
+                @if (!shipment.routed) {
+                  <span class="sub">Not routed</span>
+                }
+              </td>
+              <td data-label="Customer">{{ shipment.customerName ?? '–' }}</td>
+              <td class="lane" data-label="Lane">
+                @if (shipment.origin?.name; as name) {
+                  <a [routerLink]="['/locations', shipment.origin!.id]">{{ name }}</a>
+                } @else {
+                  –
+                }
+                <span>→</span>
+                @if (shipment.destination?.name; as name) {
+                  <a [routerLink]="['/locations', shipment.destination!.id]">{{ name }}</a>
+                } @else {
+                  –
+                }
+              </td>
+              <td class="nowrap" data-label="Pickup">
+                {{ windowLabel(shipment.pickupAppointment) }}
+              </td>
+              <td class="nowrap" data-label="Drop-off">
+                {{ windowLabel(shipment.dropoffAppointment) }}
+              </td>
+              <td class="num" data-label="Items" [attr.title]="itemsLine(shipment.items)">
+                {{ shipment.items.length }}
+              </td>
+              <td class="num" data-label="Cost (VND)">{{ (shipment.cost | number) ?? '–' }}</td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    </div>
   }
   <app-pager [page]="page.page" [limit]="page.limit" [total]="page.total" />
 }

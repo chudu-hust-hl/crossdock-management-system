@@ -1,4 +1,4 @@
-import { DatePipe, DecimalPipe } from '@angular/common';
+import { DecimalPipe } from '@angular/common';
 import { Component, computed, inject, signal } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
@@ -9,6 +9,7 @@ import { load, LOADING } from '../api/load-state';
 import { Session } from '../auth/session';
 import { filtersFromForm, queryFromUrl } from '../shared/list-query';
 import { Pager } from '../shared/pager';
+import { windowLabel } from '../shared/time-window';
 
 /** Query parameters of `GET /shipments` offered as filters. */
 const FILTERS = ['code', 'customerName', 'status'] as const;
@@ -21,8 +22,9 @@ const ITEMS_SHOWN = 3;
 
 @Component({
   selector: 'app-shipment-list',
-  imports: [RouterLink, DatePipe, DecimalPipe, Pager],
+  imports: [RouterLink, DecimalPipe, Pager],
   templateUrl: './shipment-list.html',
+  host: { class: 'soft' },
 })
 export class ShipmentList {
   private readonly api = inject(ApiService);
@@ -39,6 +41,7 @@ export class ShipmentList {
 
   protected readonly statuses = SHIPMENT_STATUSES;
   protected readonly itemsLine = itemsLine;
+  protected readonly windowLabel = windowLabel;
   protected readonly params = toSignal(this.route.queryParamMap, {
     requireSync: true,
   });

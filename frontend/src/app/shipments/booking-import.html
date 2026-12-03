@@ -8,19 +8,56 @@
 } @else if (current.status === 'error') {
   <p class="error">{{ current.message }}</p>
 } @else {
-  <p>{{ current.data.customerName }}</p>
-  <ul>
-    @for (row of current.data.rows; track row.rowNumber) {
-      <li>
-        @if (row.status === 'FAILED') {
-          {{ row.rowNumber }} <span class="error">{{ row.error }}</span>
-        } @else if (row.planStatus === 'FAILED') {
-          {{ row.rowNumber }} {{ row.shipmentCode }}
-          <span class="error">{{ row.planError }}</span>
-        } @else {
-          {{ bookingRowLine(row) }}
-        }
-      </li>
-    }
-  </ul>
+  <dl class="fields">
+    <dt>Customer</dt>
+    <dd>{{ current.data.customerName }}</dd>
+    <dt>Status</dt>
+    <dd>
+      <span
+        class="status"
+        [attr.data-status]="current.data.status === 'FINISHED' ? 'COMPLETED' : 'IN_PROGRESS'"
+        >{{ current.data.status }}</span
+      >
+    </dd>
+  </dl>
+  <table>
+    <thead>
+      <tr>
+        <th class="num">Row</th>
+        <th>Shipment</th>
+        <th>Result</th>
+        <th>Message</th>
+      </tr>
+    </thead>
+    <tbody>
+      @for (row of current.data.rows; track row.rowNumber) {
+        <tr>
+          <td class="num" data-label="Row">{{ row.rowNumber }}</td>
+          <td class="nowrap" data-label="Shipment">
+            @if (row.shipmentId && row.shipmentCode) {
+              <a class="key" [routerLink]="['/shipments', row.shipmentId]">{{
+                row.shipmentCode
+              }}</a>
+            } @else {
+              –
+            }
+          </td>
+          <td data-label="Result">
+            <span class="status" [attr.data-status]="resultStatus(row)">{{
+              resultLabel(row)
+            }}</span>
+          </td>
+          <td data-label="Message">
+            @if (row.status === 'FAILED') {
+              <span class="error">{{ row.error }}</span>
+            } @else if (row.planStatus === 'FAILED') {
+              <span class="error">{{ row.planError }}</span>
+            } @else {
+              –
+            }
+          </td>
+        </tr>
+      }
+    </tbody>
+  </table>
 }

@@ -15,6 +15,7 @@ const FILTERS = ['name', 'type', 'status', 'postalCode'] as const;
   selector: 'app-location-list',
   imports: [RouterLink, Pager],
   templateUrl: './location-list.html',
+  host: { class: 'soft' },
 })
 export class LocationList {
   private readonly api = inject(ApiService);

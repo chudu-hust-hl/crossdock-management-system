@@ -35,7 +35,34 @@ function view(): RouteView {
       items: [],
     },
     locations: [],
-    shipments: [],
+    shipments: [
+      {
+        id: 'S1',
+        code: 'S-0002-1126',
+        status: 'IN_TRANSIT',
+        parentId: 'ROOT1',
+        customerName: 'Cong ty ABC',
+        itemCount: 1,
+        lastStop: {
+          id: 'STORE-B',
+          name: 'Store B',
+          address: {
+            addressLine1: '1 B Street',
+            postalCode: '700000',
+            province: 'Ho Chi Minh City',
+          },
+        },
+      },
+      {
+        id: 'S2',
+        code: 'S-0003-1126',
+        status: 'IN_TRANSIT',
+        parentId: 'ROOT2',
+        customerName: null,
+        itemCount: 1,
+        lastStop: null,
+      },
+    ],
   };
 }
 
@@ -55,7 +82,13 @@ function dockRow(stopStatus: DockRoute['stopStatus'] = 'PENDING'): DockRoute {
 
 function pendingRows(): DockTaskRow[] {
   return [
-    ...pairRows({ scanId: TASK_1, photoId: PHOTO_1, itemId: ITEM_1, itemCode: 'T-0001-1126', barcode: 'BC-1' }),
+    ...pairRows({
+      scanId: TASK_1,
+      photoId: PHOTO_1,
+      itemId: ITEM_1,
+      itemCode: 'T-0001-1126',
+      barcode: 'BC-1',
+    }),
     ...pairRows({
       scanId: TASK_2,
       photoId: PHOTO_2,
@@ -73,10 +106,7 @@ function pairRows(
     Partial<DockTaskRow> & { scanId: string; photoId: string },
 ): DockTaskRow[] {
   const { scanId, photoId, ...rest } = overrides;
-  return [
-    taskRow({ ...rest, id: scanId }),
-    taskRow({ ...rest, id: photoId, type: 'PHOTO' }),
-  ];
+  return [taskRow({ ...rest, id: scanId }), taskRow({ ...rest, id: photoId, type: 'PHOTO' })];
 }
 
 function taskRow(
@@ -94,7 +124,9 @@ function taskRow(
   };
 }
 
-function dockTask(overrides: Partial<DockTask> & Pick<DockTask, 'id' | 'type' | 'status'>): DockTask {
+function dockTask(
+  overrides: Partial<DockTask> & Pick<DockTask, 'id' | 'type' | 'status'>,
+): DockTask {
   return {
     taskNumber: '0001-1126',
     itemId: ITEM_1,
@@ -145,14 +177,25 @@ function button(harness: RouterTestingHarness, label: string): HTMLButtonElement
   );
 }
 
+/** The tile with this aria-label, or undefined. */
+function tile(harness: RouterTestingHarness, label: string): HTMLButtonElement | undefined {
+  return [...root(harness).querySelectorAll('button')].find(
+    (candidate) => candidate.getAttribute('aria-label') === label,
+  );
+}
+
 /** A camera that decodes whatever the test passes to `decode`. */
 class FakeCamera {
   private onCode: ((code: string) => void) | null = null;
-  readonly scanBarcodes = vi.fn(async (_video: HTMLVideoElement, onCode: (code: string) => void) => {
-    this.onCode = onCode;
-  });
+  readonly scanBarcodes = vi.fn(
+    async (_video: HTMLVideoElement, onCode: (code: string) => void) => {
+      this.onCode = onCode;
+    },
+  );
   readonly showPhotoCamera = vi.fn(async () => undefined);
-  readonly capture = vi.fn(async () => new Blob([new Uint8Array([0xff, 0xd8, 0xff])], { type: 'image/jpeg' }));
+  readonly capture = vi.fn(
+    async () => new Blob([new Uint8Array([0xff, 0xd8, 0xff])], { type: 'image/jpeg' }),
+  );
   readonly stop = vi.fn();
 
   decode(code: string): void {
@@ -247,7 +290,7 @@ describe('DockWork', () => {
 
   /** Opens Scan for the first item, decodes BC-1, and answers 201. The scanner then closes. */
   async function scanBc1(harness: RouterTestingHarness): Promise<void> {
-    button(harness, 'Scan')?.click();
+    tile(harness, 'Scan in T-0001-1126')?.click();
     await settle(harness);
     camera.decode('BC-1');
     const scan = http.expectOne(`${API}/dock-tasks/scan`);
@@ -261,6 +304,13 @@ describe('DockWork', () => {
     return [...root(harness).querySelectorAll('button')].filter(
       (candidate) => candidate.textContent?.trim() === label,
     );
+  }
+
+  /** The tiles whose aria-label starts with this caption and that can be pressed. */
+  function liveTiles(harness: RouterTestingHarness, caption: string): HTMLButtonElement[] {
+    return [...root(harness).querySelectorAll(`button.tile[aria-label^="${caption} "]`)].filter(
+      (candidate) => !(candidate as HTMLButtonElement).disabled,
+    ) as HTMLButtonElement[];
   }
 
   it('returns to the dock when direction is missing', async () => {
@@ -278,7 +328,7 @@ describe('DockWork', () => {
     http.expectNone((req) => req.url === `${API}/dock-tasks`);
   });
 
-  it('shows the barcode, the shipment code, and Mark missing, and opens the camera', async () => {
+  it('shows one card per shipment with the customer, the last stop, and a row per item', async () => {
     const harness = await openWork('DOCK_OPERATOR');
 
     const element = root(harness);
@@ -288,21 +338,45 @@ describe('DockWork', () => {
     expect(text).toContain('Bac Bo Store, Hanoi');
     expect(text).toContain('PENDING');
     expect(text).toContain('BC-1');
-    expect(text).toContain('S-0002-1126');
     expect(text).toContain('Tea');
     expect(text).toContain('1 KG');
     expect(text).toContain('2 to scan');
-    expect(text).toContain('0 photo due');
-    expect(text).toContain('Mark missing');
+    expect(text).toContain('2 photo due');
+    expect(text).toContain('0 done');
     expect(text).toContain('Reprint');
-    expect(text).not.toContain('Print waiting');
-    expect(text).not.toContain('Assign and print');
     expect(text).not.toContain('Not arrived');
-    expect(text).not.toContain('Waiting');
     expect(text).not.toContain('You cannot work this dock.');
     expect(element.querySelector('table')).toBeNull();
-    expect(element.querySelectorAll('.card')).toHaveLength(2);
-    expect(buttons(harness, 'Scan')).toHaveLength(2);
+
+    const cards = [...element.querySelectorAll('.card')];
+    expect(cards).toHaveLength(2);
+    expect(cards.map((card) => card.querySelector('.shipment-number')?.textContent)).toEqual([
+      '1',
+      '2',
+    ]);
+    expect(cards[0].querySelector('h2')?.textContent).toBe('S-0002-1126');
+    // The code opens the booking of the leg, never the leg.
+    expect(cards[0].querySelector('h2 a')?.getAttribute('href')).toBe('/shipments/ROOT1');
+    expect(cards[1].querySelector('h2 a')?.getAttribute('href')).toBe('/shipments/ROOT2');
+    expect(cards[0].textContent).toContain('1 item');
+    expect(cards[0].textContent).toContain('Customer');
+    expect(cards[0].textContent).toContain('Cong ty ABC');
+    expect(cards[0].textContent).toContain('Last stop');
+    expect(cards[0].textContent).toContain('Store B – Ho Chi Minh City');
+    expect(cards[0].textContent).toContain('T-0001-1126');
+    expect(cards[1].querySelector('h2')?.textContent).toBe('S-0003-1126');
+    expect(cards[1].querySelector('dd')?.textContent).toBe('–');
+    expect(cards[1].textContent).toContain('T-0002-1126');
+
+    // Every item has its three tiles, with a red dot on the two that are work to do.
+    for (const code of ['T-0001-1126', 'T-0002-1126']) {
+      for (const caption of ['Scan in', 'Photo', 'Missing']) {
+        expect(tile(harness, `${caption} ${code}`)?.disabled).toBe(false);
+      }
+      expect(tile(harness, `Scan in ${code}`)?.querySelector('.dot')).not.toBeNull();
+      expect(tile(harness, `Photo ${code}`)?.querySelector('.dot')).not.toBeNull();
+      expect(tile(harness, `Scan in ${code}`)?.classList.contains('done')).toBe(false);
+    }
     expect(button(harness, 'Bulk scan in')).toBeDefined();
     expect(element.querySelector('input[type="file"]')).toBeNull();
     expect(element.querySelector('video')).toBeNull();
@@ -336,9 +410,8 @@ describe('DockWork', () => {
         weightUnit: 'KG',
       },
     ];
-    routeView.shipments = [
-      { id: 'S9', code: 'S-0009-1126' } as RouteView['shipments'][number],
-    ];
+    routeView.shipments = [{ id: 'S9', code: 'S-0009-1126' } as RouteView['shipments'][number]];
+    expect(routeView.shipments).toHaveLength(1);
     flushWork('outbound', routeView);
     flushTasks(
       [
@@ -372,16 +445,22 @@ describe('DockWork', () => {
 
     expect(root(harness).querySelector('table')).toBeNull();
     expect(root(harness).querySelector('.card')).not.toBeNull();
-    expect(button(harness, 'Scan')).toBeDefined();
+    expect(tile(harness, 'Scan out T-0001-1126')?.disabled).toBe(false);
+    // The item that has not reached this dock can only be marked missing.
+    expect(tile(harness, 'Scan out T-0009-1126')?.disabled).toBe(true);
+    expect(tile(harness, 'Photo T-0009-1126')?.disabled).toBe(true);
+    expect(tile(harness, 'Missing T-0009-1126')?.disabled).toBe(false);
+    expect(tile(harness, 'Scan out T-0009-1126')?.querySelector('.dot')).toBeNull();
+    expect(root(harness).querySelector('[data-kind="missing"]')?.textContent).toContain('Missing');
     expect(root(harness).textContent).toContain('Not arrived');
-    expect(root(harness).textContent).not.toContain('Assign and print');
+    expect(root(harness).textContent).not.toContain('Assign & scan');
     expect(root(harness).textContent).toContain('BC-9');
     expect(root(harness).textContent).toContain('S-0009-1126');
     expect(root(harness).textContent).toContain('Rice');
     expect(root(harness).textContent).not.toContain('BC-2');
   });
 
-  it('assigns a barcode, prints the label, and does not reload the stop', async () => {
+  it('assigns a barcode, prints the label, opens the scanner, and does not reload the stop', async () => {
     signIn('DOCK_OPERATOR');
     const harness = await RouterTestingHarness.create();
     await harness.navigateByUrl(`/docks/${DOCK}/routes/${ROUTE}?direction=inbound`);
@@ -399,9 +478,10 @@ describe('DockWork', () => {
 
     expect(root(harness).textContent).toContain('1 to label');
     expect(root(harness).textContent).toContain('–');
-    expect(button(harness, 'Assign and print')).toBeDefined();
-    expect(button(harness, 'Scan')).toBeUndefined();
+    expect(tile(harness, 'Assign & scan T-0001-1126')?.disabled).toBe(false);
+    expect(tile(harness, 'Scan in T-0001-1126')).toBeUndefined();
     expect(button(harness, 'Reprint')).toBeUndefined();
+    expect(button(harness, 'Bulk scan in')).toBeUndefined();
     expect(camera.scanBarcodes).not.toHaveBeenCalled();
 
     const labels: Blob[] = [];
@@ -416,15 +496,18 @@ describe('DockWork', () => {
       } as unknown as Window;
     });
 
-    button(harness, 'Assign and print')?.click();
+    tile(harness, 'Assign & scan T-0001-1126')?.click();
     const posted = http.expectOne(`${API}/dock-tasks/barcode`);
     expect(posted.request.body).toEqual({ taskId: TASK_1 });
     posted.flush({ barcode: 'B-0001-1126' });
     await settle(harness);
 
-    expect(button(harness, 'Scan')).toBeDefined();
-    expect(button(harness, 'Assign and print')).toBeUndefined();
+    // The tile is now Scan in, and the scanner is already open for that item.
+    expect(tile(harness, 'Assign & scan T-0001-1126')).toBeUndefined();
+    expect(tile(harness, 'Scan in T-0001-1126')).toBeDefined();
     expect(root(harness).textContent).toContain('B-0001-1126');
+    expect(root(harness).querySelector('video')).not.toBeNull();
+    expect(camera.scanBarcodes).toHaveBeenCalledTimes(1);
     const label = await labels[0].text();
     expect(label).toContain('T-0001-1126');
     expect(label).toContain('B-0001-1126');
@@ -433,13 +516,20 @@ describe('DockWork', () => {
     expect(label).toContain('<svg');
     vi.mocked(window.open).mockRestore();
     vi.mocked(URL.createObjectURL).mockRestore();
+
+    // The label is matched like any scan.
+    camera.decode('B-0001-1126');
+    const scan = http.expectOne(`${API}/dock-tasks/scan`);
+    expect(scan.request.body).toEqual({ taskId: TASK_1, barcode: 'B-0001-1126' });
+    scan.flush(scanResult(), { status: 201, statusText: 'Created' });
+    await settle(harness);
     vi.advanceTimersByTime(5000);
     http.expectNone((req) => req.url === `${API}/docks/${DOCK}/routes`);
   });
 
   it('keeps the camera open for a code that is not on this route', async () => {
     const harness = await openWork('DOCK_OPERATOR');
-    button(harness, 'Scan')?.click();
+    tile(harness, 'Scan in T-0001-1126')?.click();
     await settle(harness);
     camera.stop.mockClear();
 
@@ -454,9 +544,9 @@ describe('DockWork', () => {
     http.expectNone(`${API}/dock-tasks/scan`);
   });
 
-  it('sets the row to Photo and does not reload the stop when the scan task is completed', async () => {
+  it('checks the scan tile and does not reload the stop when the scan task is completed', async () => {
     const harness = await openWork('DOCK_OPERATOR');
-    button(harness, 'Scan')?.click();
+    tile(harness, 'Scan in T-0001-1126')?.click();
     await settle(harness);
 
     camera.decode('BC-1');
@@ -468,8 +558,13 @@ describe('DockWork', () => {
     scan.flush(scanResult(), { status: 201, statusText: 'Created' });
     await settle(harness);
 
-    expect(button(harness, 'Photo')).toBeDefined();
-    expect(button(harness, 'Scan')).toBeDefined();
+    const scanTile = tile(harness, 'Scan in T-0001-1126')!;
+    expect(scanTile.classList.contains('done')).toBe(true);
+    expect(scanTile.disabled).toBe(true);
+    expect(scanTile.querySelector('.dot')).toBeNull();
+    expect(scanTile.querySelector('.mark')?.textContent).toBe('✓');
+    expect(tile(harness, 'Photo T-0001-1126')?.disabled).toBe(false);
+    expect(tile(harness, 'Photo T-0001-1126')?.classList.contains('done')).toBe(false);
     expect(root(harness).textContent).toContain('BC-1');
     expect(button(harness, 'Shutter')).toBeUndefined();
     expect(button(harness, 'Skip')).toBeUndefined();
@@ -483,7 +578,7 @@ describe('DockWork', () => {
   it('reloads the stop at most six times after the photo', async () => {
     const harness = await openWork('SYS_ADMIN');
     await scanBc1(harness);
-    button(harness, 'Photo')?.click();
+    tile(harness, 'Photo T-0001-1126')?.click();
     await settle(harness);
     button(harness, 'Shutter')?.click();
     await settle(harness);
@@ -501,7 +596,7 @@ describe('DockWork', () => {
 
   it('leaves the rows as they were and shows the error when the scan fails', async () => {
     const harness = await openWork('DOCK_OPERATOR');
-    button(harness, 'Scan')?.click();
+    tile(harness, 'Scan in T-0001-1126')?.click();
     await settle(harness);
 
     camera.decode('BC-1');
@@ -517,7 +612,7 @@ describe('DockWork', () => {
     expect(element.textContent).toContain(
       '503: RABBITMQ_URL is not set; dock events cannot be published.',
     );
-    expect(buttons(harness, 'Scan')).toHaveLength(2);
+    expect(liveTiles(harness, 'Scan in')).toHaveLength(2);
     expect(element.textContent).toContain('BC-1');
 
     // The camera stays closed until Scan again, so the same code is not resent.
@@ -557,8 +652,9 @@ describe('DockWork', () => {
     );
     scan.flush(scanResult(TASK_2), { status: 201, statusText: 'Created' });
     await settle(harness);
-    expect(button(harness, 'Photo')).toBeDefined();
-    expect(button(harness, 'Scan')).toBeDefined();
+    expect(tile(harness, 'Scan in T-0002-1126')?.classList.contains('done')).toBe(true);
+    expect(tile(harness, 'Photo T-0002-1126')?.disabled).toBe(false);
+    expect(liveTiles(harness, 'Scan in')).toHaveLength(1);
     expect(button(harness, 'Shutter')).toBeUndefined();
     expect(element.textContent).toContain('BC-2');
     expect(button(harness, 'Skip')).toBeUndefined();
@@ -567,7 +663,7 @@ describe('DockWork', () => {
   it('takes a photo, keeps the preview when saving fails, and saves it as a JPEG Blob', async () => {
     const harness = await openWork('DOCK_OPERATOR');
     await scanBc1(harness);
-    button(harness, 'Photo')?.click();
+    tile(harness, 'Photo T-0001-1126')?.click();
     await settle(harness);
     const element = root(harness);
 
@@ -606,8 +702,12 @@ describe('DockWork', () => {
 
     expect(element.querySelector('img')).toBeNull();
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:preview');
-    expect(element.textContent).toContain('Scanned');
-    expect(buttons(harness, 'Scan')).toHaveLength(1);
+    // Both tiles of the item are checked and its row is finished.
+    expect(tile(harness, 'Scan in T-0001-1126')?.classList.contains('done')).toBe(true);
+    expect(tile(harness, 'Photo T-0001-1126')?.classList.contains('done')).toBe(true);
+    expect(element.querySelector('.dock-item.finished')?.textContent).toContain('Scanned');
+    expect(element.textContent).toContain('1 done');
+    expect(liveTiles(harness, 'Scan in')).toHaveLength(1);
     expect(camera.scanBarcodes).toHaveBeenCalledTimes(1);
 
     // A queue created the next tasks meanwhile: the reload brings them in.
@@ -627,15 +727,46 @@ describe('DockWork', () => {
     http.expectNone((req) => req.url === `${API}/dock-tasks`);
   });
 
-  it('shows the tables and Mark missing, but not the camera, to a dock manager', async () => {
+  it('takes the photo before the scan: either order finishes the item', async () => {
+    const harness = await openWork('DOCK_OPERATOR');
+    tile(harness, 'Photo T-0001-1126')?.click();
+    await settle(harness);
+    button(harness, 'Shutter')?.click();
+    await settle(harness);
+    button(harness, 'Save')?.click();
+    const saved = http.expectOne(`${API}/dock-tasks/photo`);
+    expect((saved.request.body as FormData).get('taskId')).toBe(PHOTO_1);
+    saved.flush(photoResult());
+    await settle(harness);
+
+    // The photo alone does not finish the item: no reload yet, the scan is still to do.
+    expect(tile(harness, 'Photo T-0001-1126')?.classList.contains('done')).toBe(true);
+    expect(tile(harness, 'Scan in T-0001-1126')?.disabled).toBe(false);
+    vi.advanceTimersByTime(5000);
+    http.expectNone((req) => req.url === `${API}/docks/${DOCK}/routes`);
+
+    tile(harness, 'Scan in T-0001-1126')?.click();
+    await settle(harness);
+    camera.decode('BC-1');
+    http
+      .expectOne(`${API}/dock-tasks/scan`)
+      .flush(scanResult(), { status: 201, statusText: 'Created' });
+    await settle(harness);
+
+    expect(root(harness).querySelector('.dock-item.finished')?.textContent).toContain('Scanned');
+    flushReload('COMPLETED', pendingRows().slice(2));
+  });
+
+  it('shows the cards and Missing, but not the scan or photo tiles, to a dock manager', async () => {
     const harness = await openWork('DOCK_MANAGER');
 
     const element = root(harness);
     expect(element.textContent).toContain('BC-1');
     expect(element.textContent).toContain('S-0002-1126');
-    expect(button(harness, 'Mark missing')).toBeDefined();
+    expect(tile(harness, 'Missing T-0001-1126')?.disabled).toBe(false);
+    expect(tile(harness, 'Scan in T-0001-1126')?.disabled).toBe(true);
+    expect(tile(harness, 'Photo T-0001-1126')?.disabled).toBe(true);
     expect(button(harness, 'Reprint')).toBeDefined();
-    expect(button(harness, 'Assign and print')).toBeUndefined();
     expect(element.querySelector('table')).toBeNull();
     expect(element.querySelector('.card')).not.toBeNull();
     expect(button(harness, 'Bulk scan in')).toBeUndefined();
@@ -646,7 +777,7 @@ describe('DockWork', () => {
 
   it('requires a note, then marks the row missing and reloads the stop', async () => {
     const harness = await openWork('DOCK_OPERATOR');
-    button(harness, 'Mark missing')?.click();
+    tile(harness, 'Missing T-0001-1126')?.click();
     harness.detectChanges();
     const form = root(harness).querySelector('form.inline') as HTMLFormElement;
     const note = form.querySelector('input') as HTMLInputElement;
@@ -674,8 +805,11 @@ describe('DockWork', () => {
     });
     await settle(harness);
 
-    expect(root(harness).textContent).toContain('Missing');
-    expect(buttons(harness, 'Scan')).toHaveLength(1);
+    const missing = root(harness).querySelector('[data-kind="missing"]');
+    expect(missing?.textContent).toContain('Missing');
+    expect(missing?.querySelector('.tile')).toBeNull();
+    expect(liveTiles(harness, 'Scan in')).toHaveLength(1);
+    expect(root(harness).textContent).toContain('1 done');
     flushReload('PROCESSING', pendingRows().slice(2));
   });
 
@@ -684,12 +818,14 @@ describe('DockWork', () => {
     camera.stop.mockClear();
 
     await harness.navigateByUrl('/docks');
-    http.expectOne((req) => req.url === `${API}/locations`).flush({
-      items: [],
-      page: 1,
-      limit: 20,
-      total: 0,
-    });
+    http
+      .expectOne((req) => req.url === `${API}/locations`)
+      .flush({
+        items: [],
+        page: 1,
+        limit: 20,
+        total: 0,
+      });
 
     expect(camera.stop).toHaveBeenCalled();
   });

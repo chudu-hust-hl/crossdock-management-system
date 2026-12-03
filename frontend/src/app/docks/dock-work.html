@@ -33,14 +33,21 @@
   } @else {
     @if (canScan() && stage() !== 'closed') {
       <section class="scanner">
-        <video #camera [hidden]="stage() !== 'camera' && stage() !== 'photo'" autoplay muted playsinline></video>
+        <video
+          #camera
+          [class.compact]="stage() === 'camera'"
+          [hidden]="stage() !== 'camera' && stage() !== 'photo'"
+          autoplay
+          muted
+          playsinline
+        ></video>
         @switch (stage()) {
           @case ('camera') {
             @if (error() && !bulk()) {
               <button type="button" class="primary" (click)="scanAgain()">Scan again</button>
             } @else if (busy() && !bulk()) {
               <p class="muted">Scanning…</p>
-            } @else if (!waiting().some((row) => row.next === 'Scan')) {
+            } @else if (scannable().length === 0) {
               <p class="muted">Nothing left to scan here.</p>
             } @else {
               <p class="muted">Point the camera at a barcode.</p>
@@ -54,7 +61,9 @@
                 <input #code name="barcode" autocomplete="off" [disabled]="busy()" />
               </label>
               <button type="submit" class="primary" [disabled]="busy()">Scan</button>
-              <button type="button" (click)="useCamera()" [disabled]="busy()">Use the camera</button>
+              <button type="button" (click)="useCamera()" [disabled]="busy()">
+                Use the camera
+              </button>
             </form>
           }
           @case ('photo') {
@@ -65,7 +74,9 @@
               <img [src]="url" alt="Photo of the scanned item" />
             }
             <button type="button" (click)="retake()" [disabled]="busy()">Retake</button>
-            <button type="button" class="primary" (click)="savePhoto()" [disabled]="busy()">Save</button>
+            <button type="button" class="primary" (click)="savePhoto()" [disabled]="busy()">
+              Save
+            </button>
           }
         }
         <button type="button" (click)="closeScanner()" [disabled]="busy()">Done</button>
@@ -87,50 +98,138 @@
       <p class="error">{{ message }}</p>
     }
 
-    @for (card of cards(); track card.code) {
-      <section class="card">
-        <h2>
-          {{ card.code }}
-          @if (card.customerName) {
-            <span class="muted">{{ card.customerName }}</span>
-          }
-        </h2>
+    @for (card of cards(); track card.key) {
+      <section class="card shipment">
+        <header class="shipment-head">
+          <span class="shipment-number">{{ card.number }}</span>
+          <h2>
+            @if (card.bookingId) {
+              <a [routerLink]="['/shipments', card.bookingId]">{{ card.code }}</a>
+            } @else {
+              {{ card.code }}
+            }
+          </h2>
+          <span class="muted shipment-count">
+            {{ card.itemCount }} {{ card.itemCount === 1 ? 'item' : 'items' }}
+          </span>
+        </header>
+        <dl class="shipment-facts">
+          <dt>Customer</dt>
+          <dd>{{ text(card.customerName) }}</dd>
+          <dt>Last stop</dt>
+          <dd>{{ text(card.lastStop) }}</dd>
+        </dl>
+
         @for (item of card.items; track item.key) {
-          @if (item.kind === 'done') {
-            <p class="muted">{{ text(item.itemCode) }} {{ item.result }}</p>
-          } @else {
-            <div class="dock-row">
-              <span>{{ text(item.itemCode) }}</span>
-              <span>{{ text(item.description) }}</span>
-              <span>{{ text(item.itemUnit) }}</span>
-              <span>{{ weight(item) }}</span>
-              <span>{{ text(item.barcode) }}</span>
-              @if (item.kind === 'absent') {
-                <span>Not arrived</span>
+          <div
+            class="dock-item"
+            [class.finished]="item.kind === 'missing' || finished(item)"
+            [attr.data-kind]="item.kind"
+          >
+            <div class="dock-info">
+              <div class="dock-title">
+                <strong>{{ text(item.itemCode) }}</strong>
+                @if (item.kind === 'absent') {
+                  <span class="badge">Not arrived</span>
+                } @else if (item.kind === 'missing') {
+                  <span class="badge bad">Missing</span>
+                } @else if (finished(item)) {
+                  <span class="badge good">Scanned</span>
+                }
+              </div>
+              <div class="muted">
+                {{ text(item.description) }} · {{ text(item.itemUnit) }} · {{ weight(item) }}
+              </div>
+              @if (item.barcode) {
+                <div class="dock-barcode">
+                  <code>{{ item.barcode }}</code>
+                  @if (item.kind === 'work') {
+                    <button type="button" class="link" (click)="reprint(item)" [disabled]="busy()">
+                      Reprint
+                    </button>
+                  }
+                </div>
               }
-              <span class="dock-actions">
-                @if (item.kind === 'work' && item.next === 'Label' && canScan()) {
-                  <button type="button" class="primary" (click)="assignAndPrint(item)" [disabled]="busy()">
-                    Assign and print
-                  </button>
-                }
-                @if (item.kind === 'work' && item.next === 'Scan' && canScan()) {
-                  <button type="button" class="primary" (click)="openScan(item)" [disabled]="busy()">
-                    Scan
-                  </button>
-                }
-                @if (item.kind === 'work' && item.next === 'Photo' && canScan()) {
-                  <button type="button" class="primary" (click)="openPhoto(item)" [disabled]="busy()">
-                    Photo
-                  </button>
-                }
-                @if (item.kind === 'work' && item.barcode) {
-                  <button type="button" (click)="reprint(item)" [disabled]="busy()">Reprint</button>
-                }
-                <ng-container *ngTemplateOutlet="missing; context: { $implicit: item }" />
-              </span>
             </div>
-          }
+
+            @if (item.kind !== 'missing') {
+              <div class="tiles">
+                <div class="tile-slot">
+                  <span class="tile-caption">{{ scanCaption(item) }}</span>
+                  <button
+                    type="button"
+                    class="tile"
+                    [class.done]="scanDone(item)"
+                    [attr.aria-label]="scanCaption(item) + ' ' + text(item.itemCode)"
+                    [disabled]="!scanEnabled(item)"
+                    (click)="scanTile(item)"
+                  >
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M3 5v14M6 5v14M10 5v14M13 5v14M17 5v14M21 5v14" />
+                    </svg>
+                    @if (scanDone(item)) {
+                      <span class="mark" aria-hidden="true">✓</span>
+                    } @else if (item.kind === 'work') {
+                      <span class="dot" aria-hidden="true"></span>
+                    }
+                  </button>
+                </div>
+                <div class="tile-slot">
+                  <span class="tile-caption">Photo</span>
+                  <button
+                    type="button"
+                    class="tile"
+                    [class.done]="photoDone(item)"
+                    [attr.aria-label]="'Photo ' + text(item.itemCode)"
+                    [disabled]="!photoEnabled(item)"
+                    (click)="openPhoto(item)"
+                  >
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M4 8h3l2-3h6l2 3h3v11H4z" />
+                      <circle cx="12" cy="13" r="3.5" />
+                    </svg>
+                    @if (photoDone(item)) {
+                      <span class="mark" aria-hidden="true">✓</span>
+                    } @else if (item.kind === 'work') {
+                      <span class="dot" aria-hidden="true"></span>
+                    }
+                  </button>
+                </div>
+                <div class="tile-slot">
+                  <span class="tile-caption">Missing</span>
+                  <button
+                    type="button"
+                    class="tile warn"
+                    [attr.aria-label]="'Missing ' + text(item.itemCode)"
+                    [disabled]="busy() || finished(item)"
+                    (click)="openNote(item.itemId)"
+                  >
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M12 4 2.5 20h19z" />
+                      <path d="M12 10v5M12 17.5v.5" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+            }
+
+            @if (noteFor() === item.itemId) {
+              <form
+                class="inline dock-note"
+                (submit)="$event.preventDefault(); saveMissing(item.itemId, note.value)"
+              >
+                <input
+                  #note
+                  name="note"
+                  required
+                  placeholder="Why is it missing?"
+                  [disabled]="busy()"
+                />
+                <button type="submit" class="primary" [disabled]="busy()">Save</button>
+                <button type="button" (click)="closeNote()" [disabled]="busy()">Cancel</button>
+              </form>
+            }
+          </div>
         }
       </section>
     }
@@ -142,15 +241,3 @@
     }
   }
 }
-
-<ng-template #missing let-row>
-  @if (noteFor() === row.itemId) {
-    <form class="inline" (submit)="$event.preventDefault(); saveMissing(row.itemId, note.value)">
-      <input #note name="note" required [disabled]="busy()" />
-      <button type="submit" class="primary" [disabled]="busy()">Save</button>
-      <button type="button" (click)="closeNote()" [disabled]="busy()">Cancel</button>
-    </form>
-  } @else {
-    <button type="button" (click)="openNote(row.itemId)" [disabled]="busy()">Mark missing</button>
-  }
-</ng-template>

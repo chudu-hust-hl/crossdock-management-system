@@ -11,6 +11,7 @@ import { Pager } from '../shared/pager';
   selector: 'app-dock-list',
   imports: [RouterLink, Pager],
   templateUrl: './dock-list.html',
+  host: { class: 'soft' },
 })
 export class DockList {
   private readonly api = inject(ApiService);

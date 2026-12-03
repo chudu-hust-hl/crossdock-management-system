@@ -54,9 +54,8 @@
           <th>Type</th>
           <th>Status</th>
           <th>Contact</th>
-          <th>Postal code</th>
           <th>City</th>
-          <th>ID</th>
+          <th>Postal code</th>
         </tr>
       </thead>
       <tbody>
@@ -64,15 +63,15 @@
           <tr>
             <td data-label="Name">
               <a class="key" [routerLink]="location.id">{{ location.name }}</a>
+              <span class="sub id">{{ location.id }}</span>
             </td>
-            <td data-label="Type">{{ location.type }}</td>
+            <td class="nowrap" data-label="Type">{{ location.type }}</td>
             <td data-label="Status">
               <span class="status" [attr.data-status]="location.status">{{ location.status }}</span>
             </td>
             <td data-label="Contact">{{ location.contactName ?? '–' }}</td>
-            <td data-label="Postal code">{{ location.address.postalCode }}</td>
             <td data-label="City">{{ location.address.city ?? '–' }}</td>
-            <td class="id muted" data-label="ID">{{ location.id }}</td>
+            <td class="nowrap" data-label="Postal code">{{ location.address.postalCode }}</td>
           </tr>
         }
       </tbody>
