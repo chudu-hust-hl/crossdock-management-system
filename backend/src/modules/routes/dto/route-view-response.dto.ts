@@ -4,6 +4,7 @@ import { LocationType } from '../../locations/enums/location-type.enum';
 import { Address } from '../../locations/schemas/address.schema';
 import { ShipmentStatus } from '../../shipments/enums/shipment-status.enum';
 import { RouteResponse, toRouteResponse } from './route-response.dto';
+import { Item } from '../../items/schemas/item.schema';
 import { Route } from '../schemas/route.schema';
 
 /** One stop's Location on `GET /routes/:id`. */
@@ -99,11 +100,12 @@ export interface RouteStopLocation {
 
 export function toRouteViewResponse(view: {
   route: Route;
+  items: readonly Item[];
   locations: RouteStopLocation[];
   shipments: RouteShipmentResponse[];
 }): RouteViewResponse {
   return {
-    route: toRouteResponse(view.route),
+    route: toRouteResponse(view.route, view.items),
     locations: view.locations,
     shipments: view.shipments,
   };

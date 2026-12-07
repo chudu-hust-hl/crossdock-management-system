@@ -46,7 +46,7 @@ Mongoose's `Document` type still declares `id` as `any`. Where a typed string is
 - **Uniqueness is enforced by MongoDB unique indexes**, which Mongoose creates through `autoIndex` (on by default). Mongoose validation alone cannot guarantee uniqueness under concurrent writes. Duplicate inserts fail with error code `11000`, which services must translate into a meaningful API error.
 - **ULID references are format-checked only.** `ulidValidator` rejects ObjectIds, lower-case ULIDs, and other strings. It does not check that the referenced document exists.
 - **No referential integrity.** Neither Mongoose nor MongoDB checks that a referenced document exists (an integration test demonstrates this). Services must check references by looking them up with `findOne({ id })`.
-- **Array indexes are multikey indexes.** `itemIds` and `shipmentIds` indexes speed up "which documents contain X" queries. They do not enforce rules such as "a shipment segment belongs to only one route".
+- **Array indexes are multikey indexes.** The `shipmentIds` index on routes speeds up "which documents contain X" queries. They do not enforce rules such as "a shipment segment belongs to only one route".
 
 ## 2. Shared supporting types (`backend/src/common/`)
 
@@ -144,11 +144,12 @@ There is no `locationCode`. A location is identified by its `id`.
 | `id` | `String` | yes | `generateUlid()` | common `id` convention |
 | `itemCode` | `String` | yes | | unique, trimmed, `T-<nnnn>-MMYY` |
 | `barcode` | `String` | no | | unique when set, sparse index, trimmed, `B-<nnnn>-<MMYY>`. Absent until the first inbound. |
+| `shipmentId` | `String` (ULID) → `Shipment` | yes | | the booking (root shipment) of the item. Set at booking, `immutable`. |
 | `description` | `String` | no | | trimmed |
 | `itemUnit` | `ItemUnit` | yes | | `BOX`, `PALLET`, `KEG`, `BAG` |
 | `status` | `ItemStatus` | yes | `CREATED` | `CREATED`, `IN_TRANSIT`, `AT_DOCK`, `DELIVERED`, `EXCEPTION` |
 | `currentLocationId` | `String` (ULID) → `Location` | no | | |
-| `currentShipmentId` | `String` (ULID) → `Shipment` | no | | the shipment (segment) currently carrying the item |
+| `currentLegId` | `String` (ULID) → `Shipment` | no | | the leg (child shipment) carrying the item; set only while it is `IN_TRANSIT`, removed on arrival |
 | `weight` | `Number` | no | | `min: 0` |
 | `weightUnit` | `WeightUnit` | when `weight` is set | | `KG`, `LB` |
 | `dimensions` | `Dimensions` (embedded) | no | | see below |
@@ -158,7 +159,7 @@ There is no `locationCode`. A location is identified by its `id`.
 
 No shipment history is stored on the Item. History comes from DockTask records.
 
-**Indexes:** `{ id: 1 }`, `{ itemCode: 1 }`, `{ barcode: 1 }` unique and sparse (items with no barcode are not indexed); `{ currentLocationId: 1, status: 1 }` ("items at this location in this state").
+**Indexes:** `{ id: 1 }`, `{ itemCode: 1 }`, `{ barcode: 1 }` unique and sparse (items with no barcode are not indexed); `{ currentLocationId: 1, status: 1 }` ("items at this location in this state"); `{ shipmentId: 1 }` (the items of a booking).
 
 ## 6. `shipments`
 
@@ -172,14 +173,13 @@ No shipment history is stored on the Item. History comes from DockTask records.
 | `childrenIds` | `String[]` (ULIDs) → `Shipment` | no | `[]` | Child shipments in path order. Empty until they are created. Each listed id has `parentId` equal to this document's `id`. |
 | `customerName` | `String` | on a root shipment | | trimmed |
 | `cost` | `Number` | on a root shipment | | `min: 0`; whole VND, calculated at booking |
-| `itemIds` | `String[]` (ULIDs) → `Item` | no | `[]` | the items in this shipment or segment |
 | `deliveryInfos` | `DeliveryInfo[]` (embedded) | no | `[]` | sequences must be unique |
 | `status` | `ShipmentStatus` | yes | `CREATED` | `CREATED`, `IN_TRANSIT`, `AT_DOCK`, `DELIVERED`, `CANCELLED`, `EXCEPTION` |
 | `metadata` | `Mixed` | no | | |
 
 `customerName` and `cost` describe the booking, so they are required only when `parentId` is `null`. Segments (legs) do not repeat them.
 
-**Not stored:** `shipmentNumber`, `origin`, `destination`, `originLocationId`, `destinationLocationId`. `childrenIds` is stored so a parent can be read without a second query; the service keeps it equal to the children found by `parentId`.
+**Not stored:** `itemIds` (the items of a booking are the Items whose `shipmentId` is the root's `id`; a segment has none of its own), `shipmentNumber`, `origin`, `destination`, `originLocationId`, `destinationLocationId`. `childrenIds` is stored so a parent can be read without a second query; the service keeps it equal to the children found by `parentId`.
 
 `DeliveryInfo` (`_id: false`):
 
@@ -193,7 +193,7 @@ No shipment history is stored on the Item. History comes from DockTask records.
 | `status` | `DeliveryPointStatus` | yes | `PENDING` | |
 | `metadata` | `Mixed` | no | | |
 
-**Indexes:** `{ id: 1 }`, `{ code: 1 }` unique; `{ parentId: 1 }` (segments of a shipment); multikey `{ itemIds: 1 }` (shipments containing an item); `{ status: 1, updatedAt: -1 }` (recent shipments by status).
+**Indexes:** `{ id: 1 }`, `{ code: 1 }` unique; `{ parentId: 1 }` (segments of a shipment); `{ status: 1, updatedAt: -1 }` (recent shipments by status).
 
 ## 7. `routes`
 
@@ -204,7 +204,7 @@ No shipment history is stored on the Item. History comes from DockTask records.
 | `id` | `String` | yes | `generateUlid()` | common `id` convention |
 | `routeNumber` | `String` | yes | | unique, trimmed, `R-<nnnn>-MMYY` |
 | `shipmentIds` | `String[]` (ULIDs) → `Shipment` | no | `[]` | shipment segments carried by the route |
-| `items` | `RouteItem[]` (embedded) | no | `[]` | snapshot copied at assignment; no `status` or `currentLocationId`. Only `RoutesService` writes it (barcode, and the marks below) |
+| `items` | `RouteItem[]` (embedded) | no | `[]` | one row per item and leg: `itemId`, `shipmentId` and the marks below. No item data. Only `RoutesService` writes it |
 | `stops` | `RouteStop[]` (embedded) | no | `[]` | sequences must be unique; no RouteStop collection |
 | `fromLocationId` | `String` (ULID) → `Location` | yes | | first stop; with `toLocationId`, `serviceDate`, and `slot` it identifies a dock–dock route |
 | `toLocationId` | `String` (ULID) → `Location` | yes | | second stop |
@@ -218,7 +218,7 @@ No shipment history is stored on the Item. History comes from DockTask records.
 | `createdBy` | `String` (ULID) → `User` | yes | | Placeholder until users exist: `01ARZ3NDEKTSV4RRFFQ69G5FAV`. |
 | `metadata` | `Mixed` | no | | |
 
-`RouteItem` (`_id: false`): `itemId`, `shipmentId` (the child shipment), `itemCode`, `barcode` (absent until the first inbound copies it), optional `description`, `itemUnit`, `weight`, `weightUnit`, and three optional marks written by the Routes consumer after a dock action (never by a scan request): `leftAt` (`Date`, the item left the origin stop), `arrivedAt` (`Date`, the item arrived at the destination stop), and `missingLocationId` (ULID `String` → `Location`, the stop at which the item was marked missing). Copied from the Item documents at assignment; the marks are absent until set. A scan request does not change the row. Assigning a barcode writes that one field onto every non-deleted route snapshot row for the item. A booking correction of the Item (`PUT /shipments/:id/items/:itemId`, [`business-workflows.md` §7.2](./business-workflows.md#72-correcting-a-booking)) rewrites `description`, `itemUnit`, `weight` and `weightUnit`; `itemCode` and `barcode` never change.
+`RouteItem` (`_id: false`): `itemId` (ULID `String` → `Item`), `shipmentId` (ULID `String` → `Shipment`, the leg that carries the item on this route), and three optional marks written by the Routes consumer step after a dock action (never by a scan request): `leftAt` (`Date`, the item left the origin stop), `arrivedAt` (`Date`, the item arrived at the destination stop), and `missingLocationId` (ULID `String` → `Location`, the stop at which the item was marked missing). The marks are absent until set. A row holds no item data (code, description, unit, weight, barcode): those are read from the Item when a route is shown, so a correction of the Item or a new barcode needs no write on the route. Rows are created at route assignment from the booking's Items, one per item for each leg on the route.
 
 No `plannedStartAt` / `plannedEndAt` / `actualStartAt` / `actualEndAt`.
 
@@ -230,6 +230,8 @@ No `plannedStartAt` / `plannedEndAt` / `actualStartAt` / `actualEndAt`.
 | `locationId` | `String` (ULID) → `Location` | yes | | |
 | `type` | `DeliveryPointType` | yes | | |
 | `shipmentIds` | `String[]` (ULIDs) → `Shipment` | no | `[]` | segments handled at this stop |
+
+Today a route has two stops and every segment is listed on both. If a route later has more stops, a segment is listed on exactly two of them: the first by `sequence` is where it is loaded and the second where it is unloaded; a segment that only passes through a stop is not listed there ([`domain-model.md` §4.5](./domain-model.md#45-route)).
 | `appointment` | `TimeWindow` | yes | `{ from: null, to: null }` | |
 | `actualWindow` | `TimeWindow` | yes | `{ from: null, to: null }` | |
 | `status` | `DeliveryPointStatus` | yes | `PENDING` | |
@@ -254,12 +256,11 @@ No `plannedStartAt` / `plannedEndAt` / `actualStartAt` / `actualEndAt`.
 | `status` | `DockTaskStatus` | yes | `PENDING` | `PENDING`, `IN_PROGRESS`, `COMPLETED`, `FAILED`, `CANCELLED` |
 | `performedBy` | `String` (ULID) → `User` | no | `null` | |
 | `completedAt` | `Date` | no | `null` | |
-| `committedAt` | `Date` | no | `null` | set on every task of a dock action after its handler published `dock.item.handled`. A `COMPLETED` task with `null` is an action that has not gone out, or one waiting for the other task of its pair ([`scanning-flows.md` §8](./scanning-flows.md#8-rabbitmq)). |
 | `metadata` | `Mixed` | no | | `reason` on the tasks of mark-missing; `podPath` on a `PHOTO` task ([`scanning-flows.md`](./scanning-flows.md)) |
 | `errorCode` | `String` | no | | trimmed |
 | `errorMessage` | `String` | no | | trimmed |
 
-**Indexes:** `{ id: 1 }`, `{ taskNumber: 1 }` unique; `{ itemId: 1, createdAt: -1 }` (item history, newest first); `{ routeId: 1, locationId: 1, status: 1 }` (work queue at a stop); `{ shipmentId: 1, type: 1, status: 1 }` (tasks of a shipment by type and state); `{ status: 1, committedAt: 1 }` (the startup check for `COMPLETED` tasks that have not gone out). The pair of one item at one stop is found with `{ itemId, routeId, locationId }`; the first index above covers `routeId` and `locationId`.
+**Indexes:** `{ id: 1 }`, `{ taskNumber: 1 }` unique; `{ itemId: 1, createdAt: -1 }` (item history, newest first); `{ routeId: 1, locationId: 1, status: 1 }` (work queue at a stop); `{ shipmentId: 1, type: 1, status: 1 }` (tasks of a shipment by type and state); `{ itemId: 1, routeId: 1, locationId: 1, type: 1 }` (the pair of one item at one stop, and the check that the next pair does not exist yet).
 
 ## 9. Integrity rules for the service layer
 
@@ -286,15 +287,15 @@ These rules span documents, or depend on workflow state, so the schemas cannot e
 - `parentId` references an existing shipment and creates no cycle (the schema only rejects a shipment that is its own parent).
 - Every `deliveryInfos[].locationId` references an existing, non-deleted Location.
 - `deliveryInfos` are kept in `sequence` order when written.
-- Segments reuse the existing Item documents; they never copy items.
-- A root shipment's Items are created by its booking; a booking never references existing Items.
+- Segments reuse the existing Item documents; they never copy items, and they do not list them.
+- A root shipment's Items are created by its booking (each with `shipmentId` set to the root's `id`); a booking never references existing Items.
 
 **Item**
 
-- At booking, `currentLocationId` is the pickup Location and `currentShipmentId` the new root shipment.
-- Afterwards, `currentLocationId` / `currentShipmentId` are updated by operational processing (dock tasks).
-- `barcode` is unique across Items that have one, including soft-deleted ones. Many Items have none. Booking does not accept or check a barcode. The first inbound assigns one (`ItemsService`) and `RoutesService` copies it onto route snapshots. A later call does not replace it.
-- `currentShipmentId` refers to a shipment whose `itemIds` contains the item.
+- At booking, `currentLocationId` is the pickup Location, `shipmentId` is the new root shipment, and there is no `currentLegId`.
+- Afterwards, `currentLocationId` and `currentLegId` are updated by operational processing (the `dock.item.handled` consumer).
+- `barcode` is unique across Items that have one, including soft-deleted ones. Many Items have none. Booking does not accept or check a barcode. The first inbound assigns one (`ItemsService`). A later call does not replace it. Routes need no copy: they read the barcode from the Item.
+- `shipmentId` refers to a root shipment (`parentId: null`). `currentLegId`, when set, refers to a child of that shipment.
 
 **Route**
 

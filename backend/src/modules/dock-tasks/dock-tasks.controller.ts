@@ -62,10 +62,9 @@ const NOT_PUBLISHED = {
     'RABBITMQ_URL is not set, or RabbitMQ is not reachable. Nothing was written.',
 };
 const ACTION_RESULT =
-  'The tasks this call completed, and, for a pickup, the scan and photo tasks it created ' +
-  'at the dock. Otherwise `pendingTasks` is empty: once a scan and photo pair is complete, ' +
-  'a queue creates the next pair. The item, the route and the shipments are updated by the ' +
-  'queue chain, so they may lag behind this answer.';
+  'The tasks this call completed, and the scan and photo tasks it created for the next ' +
+  'step (after a pickup, and after the second task of a scan and photo pair). The item, the ' +
+  'route and the shipments are updated by a consumer afterwards, so they may lag behind this answer.';
 
 @ApiTags('dock-tasks')
 @ApiBearerAuth()
@@ -81,7 +80,7 @@ export class DockTasksController {
     description:
       'Leaving the store is not a scan, so no task is written for it. For every expected ' +
       'item still CREATED, the scan-in and photo tasks at the dock are created (returned in ' +
-      '`pendingTasks`) and one `dock.item.handled` message is published. The queue chain then ' +
+      '`pendingTasks`) and one `dock.item.handled` message is published. The consumer then ' +
       'makes the item IN_TRANSIT and updates the route and the shipments.',
   })
   @ApiCreatedResponse({ type: DockActionResponse, description: ACTION_RESULT })
@@ -150,10 +149,11 @@ export class DockTasksController {
   @ApiOperation({
     summary: 'Complete a scan task with its barcode',
     description:
-      'The task must be a PENDING SCAN_INBOUND or SCAN_OUTBOUND, and the barcode must be ' +
-      "the barcode of that task's own item. The task becomes COMPLETED and " +
-      '`dock.task.completed` is published. The item changes only when the PHOTO task of ' +
-      'the same item, route and Location is COMPLETED too, in either order.',
+      'The task must be a SCAN_INBOUND or SCAN_OUTBOUND, and the barcode must be ' +
+      "the barcode of that task's own item. The task becomes COMPLETED. When the PHOTO task " +
+      'of the same item, route and Location is COMPLETED too (either order), the next scan ' +
+      'and photo tasks are created and `dock.item.handled` is published; otherwise nothing ' +
+      'else happens. Repeating the scan of a COMPLETED task only checks the pair again.',
   })
   @ApiCreatedResponse({ type: DockActionResponse, description: ACTION_RESULT })
   @ApiBadRequestResponse({
@@ -174,7 +174,7 @@ export class DockTasksController {
   @ApiConflictResponse({
     type: ErrorResponseDto,
     description:
-      "The task is not PENDING, the barcode is not the one of the task's item, or the item was marked missing.",
+      "The barcode is not the one of the task's item, or the item was marked missing.",
   })
   @ApiServiceUnavailableResponse(NOT_PUBLISHED)
   async scan(
@@ -194,9 +194,11 @@ export class DockTasksController {
   @ApiOperation({
     summary: 'Complete a photo task with its picture',
     description:
-      'The task must be a PENDING PHOTO. The file is stored under `POD_DIR`, the task ' +
-      'becomes COMPLETED, and `dock.task.completed` is published. The item changes only ' +
-      'when the scan task of the same item, route and Location is COMPLETED too, in either order.',
+      'The task must be a PHOTO. The file is stored under `POD_DIR`, the task ' +
+      'becomes COMPLETED. When the scan task of the same item, route and Location is ' +
+      'COMPLETED too (either order), the next scan and photo tasks are created and ' +
+      '`dock.item.handled` is published; otherwise nothing else happens. Repeating the ' +
+      'photo of a COMPLETED task stores no second file and only checks the pair again.',
   })
   @ApiCreatedResponse({ type: DockActionResponse, description: ACTION_RESULT })
   @ApiBadRequestResponse({
@@ -211,11 +213,7 @@ export class DockTasksController {
   })
   @ApiNotFoundResponse({
     type: ErrorResponseDto,
-    description: 'No PENDING PHOTO task with this id.',
-  })
-  @ApiConflictResponse({
-    type: ErrorResponseDto,
-    description: 'The PHOTO task is already COMPLETED.',
+    description: 'No PHOTO task with this id.',
   })
   @ApiPayloadTooLargeResponse({
     type: ErrorResponseDto,
@@ -239,8 +237,8 @@ export class DockTasksController {
     description:
       'Completes the open scan and photo tasks of the item there, if any, and writes a ' +
       'COMPLETED EXCEPTION task (`errorCode: MISSING`, `errorMessage` the note). The item ' +
-      'becomes EXCEPTION and is no longer expected. Publishes `dock.task.completed` for ' +
-      'the EXCEPTION task.',
+      'becomes EXCEPTION and is no longer expected. Publishes `dock.item.handled` with ' +
+      'action MISSING.',
   })
   @ApiCreatedResponse({ type: DockActionResponse, description: ACTION_RESULT })
   @ApiBadRequestResponse({
@@ -279,7 +277,7 @@ export class DockTasksController {
     description:
       'Every expected item must already be IN_TRANSIT on this leg (scanned out of the last ' +
       'dock). No task is written; one `dock.item.handled` message is published per item and ' +
-      'the queue chain makes it DELIVERED there.',
+      'the consumer makes it DELIVERED there.',
   })
   @ApiCreatedResponse({ type: DockActionResponse, description: ACTION_RESULT })
   @ApiBadRequestResponse({

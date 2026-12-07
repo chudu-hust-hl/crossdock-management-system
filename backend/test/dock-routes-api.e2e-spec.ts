@@ -61,8 +61,8 @@ describe('GET /docks/:locationId/routes (integration)', () => {
 
   beforeEach(async () => {
     await Promise.all(
-      [routeModel, locationModel, dockTaskModel].map((model) =>
-        model.deleteMany({}),
+      ([routeModel, locationModel, dockTaskModel] as Model<unknown>[]).map(
+        (model) => model.deleteMany({}),
       ),
     );
   });

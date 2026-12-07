@@ -1,20 +1,8 @@
 import { isValidUlid } from '../../common/utils/ulid.util';
 import { DockEventType } from './dock-event-type.enum';
 
-/** `dock.task.completed`: one dock task is COMPLETED. Ids only. */
-export interface TaskCompletedEvent {
-  eventId: string;
-  /** ISO 8601. */
-  occurredAt: string;
-  taskId: string;
-  itemId: string;
-  routeId: string;
-  locationId: string;
-}
-
 /**
- * `dock.item.handled`, `item.status.changed` and `route.status.changed`: one item was
- * handled at one stop. `taskId` is the task that decided the action: the scan task of a
+ * `dock.item.handled`: one item was handled at one stop. `taskId` is the task that decided the action: the scan task of a
  * scan/photo pair, or the EXCEPTION task. Pickup and delivery have none. Ids only.
  */
 export interface ItemActionEvent {
@@ -28,28 +16,6 @@ export interface ItemActionEvent {
   locationId: string;
   /** The leg (child shipment) of that task. */
   legId: string;
-  /** The root shipment (the booking) of that leg. */
-  rootId: string;
-}
-
-/** The fields of an item action event without `eventId` and `occurredAt`, which `publishEvent` adds. */
-export type ItemActionFields = Omit<ItemActionEvent, 'eventId' | 'occurredAt'>;
-
-/** The event to hand on to the next queue of the chain: same facts, a new envelope. */
-export function actionFieldsOf(event: ItemActionEvent): ItemActionFields {
-  const { eventId, occurredAt, ...fields } = event;
-  void eventId;
-  void occurredAt;
-  return fields;
-}
-
-/** Reads a message body. A body that is not a task-completed event throws. */
-export function parseTaskCompleted(content: Buffer): TaskCompletedEvent {
-  const body = JSON.parse(content.toString('utf8')) as Record<string, unknown>;
-  for (const key of ['taskId', 'itemId', 'routeId', 'locationId']) {
-    assertUlid(body, key, content);
-  }
-  return body as unknown as TaskCompletedEvent;
 }
 
 /** Reads a message body. A body that is not an item action event throws. */
@@ -70,7 +36,6 @@ export function parseItemAction(content: Buffer): ItemActionEvent {
     'routeId',
     'locationId',
     'legId',
-    'rootId',
   ]) {
     assertUlid(body, key, content);
   }

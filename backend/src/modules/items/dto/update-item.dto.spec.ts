@@ -79,7 +79,8 @@ describe('UpdateItemDto', () => {
     'itemCode',
     'status',
     'currentLocationId',
-    'currentShipmentId',
+    'currentLegId',
+    'shipmentId',
   ])('rejects the field %s', async (field) => {
     const { errors } = await validateBody(UpdateItemDto, { [field]: 'X' });
 

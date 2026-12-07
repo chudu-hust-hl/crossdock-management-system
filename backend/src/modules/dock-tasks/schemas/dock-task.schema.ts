@@ -77,14 +77,6 @@ export class DockTask {
   @Prop({ type: Date, default: null })
   completedAt!: Date | null;
 
-  /**
-   * Set on every task of a dock action once `dock.item.handled` was published for it.
-   * A COMPLETED task without it may not have been handled yet; the startup check
-   * publishes `dock.task.completed` for those again.
-   */
-  @Prop({ type: Date, default: null })
-  committedAt!: Date | null;
-
   @Prop({ type: MongooseSchema.Types.Mixed })
   metadata?: Record<string, unknown>;
 
@@ -107,5 +99,4 @@ export const DockTaskSchema = SchemaFactory.createForClass(DockTask);
 DockTaskSchema.index({ itemId: 1, createdAt: -1 });
 DockTaskSchema.index({ routeId: 1, locationId: 1, status: 1 });
 DockTaskSchema.index({ shipmentId: 1, type: 1, status: 1 });
-DockTaskSchema.index({ status: 1, committedAt: 1 });
 DockTaskSchema.index({ itemId: 1, routeId: 1, locationId: 1, type: 1 });

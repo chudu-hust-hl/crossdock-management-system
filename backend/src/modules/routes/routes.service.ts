@@ -4,7 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { FilterQuery, Model, UpdateQuery } from 'mongoose';
+import { FilterQuery, Model } from 'mongoose';
 import { BusinessCodeType } from '../../common/enums/business-code-type.enum';
 import { SortOrder } from '../../common/enums/sort-order.enum';
 import { DeliveryPointStatus } from '../../common/enums/delivery-point-status.enum';
@@ -17,7 +17,6 @@ import { DockTaskStatus } from '../dock-tasks/enums/dock-task-status.enum';
 import { DockTask } from '../dock-tasks/schemas/dock-task.schema';
 import { ItemStatus } from '../items/enums/item-status.enum';
 import { ItemsService } from '../items/items.service';
-import { Item } from '../items/schemas/item.schema';
 import { LocationType } from '../locations/enums/location-type.enum';
 import { LocationsService } from '../locations/locations.service';
 import { DockEventType } from '../messaging/dock-event-type.enum';
@@ -59,10 +58,7 @@ import { routeEnds } from './route-ends';
 import * as trunkSlot from './trunk-slot';
 
 /** A child shipment, as `createChildShipments` returns it. */
-export type RoutedChild = Pick<
-  Shipment,
-  'id' | 'parentId' | 'itemIds' | 'deliveryInfos'
->;
+export type RoutedChild = Pick<Shipment, 'id' | 'parentId' | 'deliveryInfos'>;
 
 /** How far to walk when each slot already holds a route that has left `PLANNED`. */
 const MAX_SLOT_ATTEMPTS = 48;
@@ -101,11 +97,14 @@ export class RoutesService {
       return;
     }
     const bookedAt = trunkSlot.bookingNow();
+    const itemIds = (await this.itemsService.findByShipmentId(root.id)).map(
+      (item) => item.id,
+    );
     for (const child of children) {
       if (child.id === root.id) {
         continue;
       }
-      await this.assignChild(child, bookedAt);
+      await this.assignChild(child, rowsOf(child.id, itemIds), bookedAt);
     }
   }
 
@@ -131,17 +130,6 @@ export class RoutesService {
       throw new NotFoundException(`Route ${id} not found`);
     }
     return route;
-  }
-
-  /** Copies a newly assigned barcode onto every non-deleted route row of the item. */
-  async setItemBarcode(itemId: string, barcode: string): Promise<void> {
-    await this.routeModel
-      .updateMany(
-        { deletedAt: null, 'items.itemId': itemId },
-        { $set: { 'items.$[row].barcode': barcode } },
-        { arrayFilters: [{ 'row.itemId': itemId }] },
-      )
-      .exec();
   }
 
   /**
@@ -254,40 +242,11 @@ export class RoutesService {
       .exec();
   }
 
-  /**
-   * After a booked item was corrected, rewrites its snapshot rows on every non-deleted
-   * route carrying one of these child shipments. `itemCode` and `barcode` stay as copied.
-   */
-  async updateItemSnapshots(shipmentIds: string[], item: Item): Promise<void> {
-    if (shipmentIds.length === 0) {
-      return;
-    }
-    if (item.weight == null || !item.weightUnit) {
-      throw new Error(`Item ${item.id} has no weight for its route snapshot`);
-    }
-    const update: UpdateQuery<Route> = {
-      $set: {
-        'items.$[row].itemUnit': item.itemUnit,
-        'items.$[row].weight': item.weight,
-        'items.$[row].weightUnit': item.weightUnit,
-        ...(item.description
-          ? { 'items.$[row].description': item.description }
-          : {}),
-      },
-    };
-    if (!item.description) {
-      update.$unset = { 'items.$[row].description': 1 };
-    }
-    await this.routeModel
-      .updateMany(
-        { shipmentIds: { $in: shipmentIds }, deletedAt: null },
-        update,
-        { arrayFilters: [{ 'row.itemId': item.id }], runValidators: true },
-      )
-      .exec();
-  }
-
-  private async assignChild(child: RoutedChild, bookedAt: Date): Promise<void> {
+  private async assignChild(
+    child: RoutedChild,
+    rows: RouteItem[],
+    bookedAt: Date,
+  ): Promise<void> {
     const alreadyAssigned = await this.routeModel.exists({
       shipmentIds: child.id,
       deletedAt: null,
@@ -301,7 +260,6 @@ export class RoutesService {
       this.locationsService.findById(origin.locationId),
       this.locationsService.findById(destination.locationId),
     ]);
-    const snapshots = await this.snapshotsFor(child);
     const types = new Set([originLocation.type, destinationLocation.type]);
 
     if (types.has(LocationType.STORE) && types.has(LocationType.CROSS_DOCK)) {
@@ -309,7 +267,7 @@ export class RoutesService {
         originLocation.type === LocationType.STORE ? origin : destination;
       await this.createRoute({
         shipmentIds: [child.id],
-        items: snapshots,
+        items: rows,
         stops: [stopFrom(origin, child.id), stopFrom(destination, child.id)],
         fromLocationId: origin.locationId,
         toLocationId: destination.locationId,
@@ -326,7 +284,7 @@ export class RoutesService {
       originLocation.type === LocationType.CROSS_DOCK &&
       destinationLocation.type === LocationType.CROSS_DOCK
     ) {
-      await this.joinTrunk(child.id, origin, destination, snapshots, bookedAt);
+      await this.joinTrunk(child.id, origin, destination, rows, bookedAt);
     }
   }
 
@@ -334,7 +292,7 @@ export class RoutesService {
     childId: string,
     origin: DeliveryInfo,
     destination: DeliveryInfo,
-    snapshots: RouteItem[],
+    rows: RouteItem[],
     bookedAt: Date,
   ): Promise<void> {
     let slot = trunkSlot.trunkSlotFor(bookedAt);
@@ -343,7 +301,7 @@ export class RoutesService {
         childId,
         origin,
         destination,
-        snapshots,
+        rows,
         slot,
         bookedAt,
       );
@@ -365,7 +323,7 @@ export class RoutesService {
     childId: string,
     origin: DeliveryInfo,
     destination: DeliveryInfo,
-    snapshots: RouteItem[],
+    rows: RouteItem[],
     slot: trunkSlot.TrunkSlot,
     bookedAt: Date,
   ): Promise<boolean> {
@@ -381,14 +339,14 @@ export class RoutesService {
       if (existing.status !== RouteStatus.PLANNED) {
         return false;
       }
-      await this.appendChild(existing, childId, snapshots);
+      await this.appendChild(existing, childId, rows);
       return true;
     }
 
     try {
       await this.createRoute({
         shipmentIds: [childId],
-        items: snapshots,
+        items: rows,
         stops: [
           transitStop(1, origin.locationId, childId),
           transitStop(2, destination.locationId, childId),
@@ -409,7 +367,7 @@ export class RoutesService {
       if (!winner || winner.status !== RouteStatus.PLANNED) {
         return false;
       }
-      await this.appendChild(winner, childId, snapshots);
+      await this.appendChild(winner, childId, rows);
       return true;
     }
   }
@@ -417,30 +375,9 @@ export class RoutesService {
   private async appendChild(
     route: RouteDocument,
     childId: string,
-    snapshots: RouteItem[],
+    rows: RouteItem[],
   ): Promise<void> {
-    if (!route.shipmentIds.includes(childId)) {
-      route.shipmentIds.push(childId);
-    }
-    for (const stop of route.stops) {
-      if (!stop.shipmentIds.includes(childId)) {
-        stop.shipmentIds.push(childId);
-      }
-    }
-    for (const snapshot of snapshots) {
-      const duplicate = route.items.some(
-        (item) =>
-          item.itemId === snapshot.itemId &&
-          item.shipmentId === snapshot.shipmentId,
-      );
-      if (!duplicate) {
-        route.items.push(snapshot);
-      }
-    }
-    assertStopsInsideRoute(route);
-    route.markModified('shipmentIds');
-    route.markModified('stops');
-    route.markModified('items');
+    this.appendShipments(route, [childId], rows);
     await route.save();
   }
 
@@ -583,6 +520,9 @@ export class RoutesService {
       .lean<Shipment[]>()
       .exec();
     const parents = await this.rootsOf(children);
+    const counts = await this.itemsService.countByShipmentIds([
+      ...parents.keys(),
+    ]);
     return children.map((child) => {
       const parent = child.parentId ? parents.get(child.parentId) : undefined;
       return {
@@ -590,7 +530,7 @@ export class RoutesService {
         code: child.code,
         parentCode: parent?.code ?? null,
         customerName: parent?.customerName ?? null,
-        itemCount: child.itemIds.length,
+        itemCount: counts.get(child.parentId ?? '') ?? 0,
       };
     });
   }
@@ -642,9 +582,19 @@ export class RoutesService {
       );
     }
 
-    const snapshots = await this.snapshotsForShipments(accepted);
+    const items = await this.itemsService.findByShipmentIds([
+      ...new Set(accepted.map((shipment) => shipment.parentId!)),
+    ]);
+    const rows = accepted.flatMap((shipment) =>
+      rowsOf(
+        shipment.id,
+        items
+          .filter((item) => item.shipmentId === shipment.parentId)
+          .map((item) => item.id),
+      ),
+    );
     await this.detachFromOtherRoutes(shipmentIds, routeId);
-    this.appendShipments(route, shipmentIds, snapshots);
+    this.appendShipments(route, shipmentIds, rows);
     await route.save();
     return this.viewOf(route.toObject());
   }
@@ -698,11 +648,12 @@ export class RoutesService {
   }
 
   private async viewOf(route: Route): Promise<RouteViewResponse> {
-    const [locations, shipments] = await Promise.all([
+    const [locations, shipments, items] = await Promise.all([
       this.stopLocations(route),
       this.shipmentsOn(route),
+      this.itemsService.findByIds(route.items.map((row) => row.itemId)),
     ]);
-    return toRouteViewResponse({ route, locations, shipments });
+    return toRouteViewResponse({ route, items, locations, shipments });
   }
 
   /** The two stop locations, in stop order. A missing Location is omitted. */
@@ -745,6 +696,9 @@ export class RoutesService {
       return shipment ? [shipment] : [];
     });
     const parents = await this.rootsOf(ordered);
+    const counts = await this.itemsService.countByShipmentIds([
+      ...parents.keys(),
+    ]);
     const dropoffIds = [...parents.values()].flatMap((root) =>
       root.deliveryInfos
         .filter((info) => info.type === DeliveryPointType.DROPOFF)
@@ -773,7 +727,7 @@ export class RoutesService {
       customerName: shipment.parentId
         ? (parents.get(shipment.parentId)?.customerName ?? null)
         : null,
-      itemCount: shipment.itemIds.length,
+      itemCount: counts.get(shipment.parentId ?? '') ?? 0,
       lastStop: lastStopOf(shipment),
     }));
   }
@@ -832,7 +786,7 @@ export class RoutesService {
   private appendShipments(
     route: RouteDocument,
     shipmentIds: string[],
-    snapshots: RouteItem[],
+    rows: RouteItem[],
   ): void {
     for (const shipmentId of shipmentIds) {
       if (!route.shipmentIds.includes(shipmentId)) {
@@ -844,58 +798,19 @@ export class RoutesService {
         }
       }
     }
-    for (const snapshot of snapshots) {
+    for (const row of rows) {
       const duplicate = route.items.some(
         (item) =>
-          item.itemId === snapshot.itemId &&
-          item.shipmentId === snapshot.shipmentId,
+          item.itemId === row.itemId && item.shipmentId === row.shipmentId,
       );
       if (!duplicate) {
-        route.items.push(snapshot);
+        route.items.push(row);
       }
     }
     assertStopsInsideRoute(route);
     route.markModified('shipmentIds');
     route.markModified('stops');
     route.markModified('items');
-  }
-
-  /** Copies every item of these children. One item query for the whole request. */
-  private async snapshotsForShipments(
-    shipments: Shipment[],
-  ): Promise<RouteItem[]> {
-    const itemIds = [
-      ...new Set(shipments.flatMap((shipment) => shipment.itemIds)),
-    ];
-    const items = await this.itemsService.findByIds(itemIds);
-    const byId = new Map(items.map((item) => [item.id, item]));
-    const snapshots: RouteItem[] = [];
-    for (const shipment of shipments) {
-      for (const itemId of shipment.itemIds) {
-        const item = byId.get(itemId);
-        if (!item || item.weight == null || !item.weightUnit) {
-          throw new Error(
-            `Item ${itemId} cannot be copied onto a route for shipment ${shipment.id}`,
-          );
-        }
-        snapshots.push(snapshotOf(item, shipment.id));
-      }
-    }
-    return snapshots;
-  }
-
-  private async snapshotsFor(child: RoutedChild): Promise<RouteItem[]> {
-    const items = await this.itemsService.findByIds(child.itemIds);
-    const byId = new Map(items.map((item) => [item.id, item]));
-    return child.itemIds.map((itemId) => {
-      const item = byId.get(itemId);
-      if (!item || item.weight == null || !item.weightUnit) {
-        throw new Error(
-          `Item ${itemId} cannot be copied onto a route for shipment ${child.id}`,
-        );
-      }
-      return snapshotOf(item, child.id);
-    });
   }
 }
 
@@ -958,22 +873,9 @@ function transitStop(
   };
 }
 
-function snapshotOf(item: Item, shipmentId: string): RouteItem {
-  const snapshot: RouteItem = {
-    itemId: item.id,
-    shipmentId,
-    itemCode: item.itemCode,
-    itemUnit: item.itemUnit,
-    weight: item.weight!,
-    weightUnit: item.weightUnit!,
-  };
-  if (item.barcode) {
-    snapshot.barcode = item.barcode;
-  }
-  if (item.description) {
-    snapshot.description = item.description;
-  }
-  return snapshot;
+/** One route row for each item of a booking on one leg. */
+function rowsOf(legId: string, itemIds: string[]): RouteItem[] {
+  return itemIds.map((itemId) => ({ itemId, shipmentId: legId }));
 }
 
 function assertStopsInsideRoute(route: {

@@ -15,7 +15,6 @@ import {
   BookingBatchSchema,
 } from './schemas/booking-batch.schema';
 import { Shipment, ShipmentSchema } from './schemas/shipment.schema';
-import { ShipmentStatusConsumer } from './shipment-status.consumer';
 import { ShipmentStatusService } from './shipment-status.service';
 import { ShipmentCostService } from './shipment-cost.service';
 import { ShipmentEditsService } from './shipment-edits.service';
@@ -46,8 +45,7 @@ import { ShipmentsService } from './shipments.service';
     BookingConsumer,
     PlanningConsumer,
     ShipmentStatusService,
-    ShipmentStatusConsumer,
   ],
-  exports: [ShipmentsService],
+  exports: [ShipmentsService, ShipmentStatusService],
 })
 export class ShipmentsModule {}

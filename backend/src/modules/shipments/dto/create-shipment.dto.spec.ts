@@ -371,7 +371,8 @@ describe('CreateShipmentDto', () => {
       'status',
       'currentLocationId',
       'barcode',
-      'currentShipmentId',
+      'currentLegId',
+      'shipmentId',
     ])('rejects the system-assigned item field %s', async (field) => {
       const { errors } = await validateBody(CreateShipmentDto, {
         ...validBody(),

@@ -95,8 +95,8 @@ export class ShipmentEditsService {
   }
 
   /**
-   * Corrects one booked item, then recalculates the root cost from all its items and
-   * rewrites the item's snapshot rows on the routes of the root's children.
+   * Corrects one booked item, then recalculates the root cost from all its items. The
+   * routes read the item's data from the Item, so they need no update.
    */
   async updateItem(
     id: string,
@@ -104,23 +104,22 @@ export class ShipmentEditsService {
     dto: UpdateItemDto,
   ): Promise<ShipmentView> {
     const root = await this.findEditableRoot(id);
-    if (!root.itemIds.includes(itemId)) {
+    const items = await this.itemsService.findByShipmentId(root.id);
+    if (!items.some((item) => item.id === itemId)) {
       throw new NotFoundException(
         `Item ${itemId} is not on booking ${root.code}`,
       );
     }
 
     // The cost is calculated before any write, so missing pricing (503) changes nothing.
-    const items = await this.itemsService.findByIds(root.itemIds);
     const cost = this.costService.calculate(
       items.map((item) =>
         item.id === itemId ? withWeightChanges(item, dto) : item,
       ),
     );
 
-    const item = await this.itemsService.correct(itemId, dto);
+    await this.itemsService.correct(itemId, dto);
     await this.updateEditableRoot(id, { $set: { cost } });
-    await this.routesService.updateItemSnapshots(root.childrenIds, item);
     return this.shipmentsService.findView(id);
   }
 

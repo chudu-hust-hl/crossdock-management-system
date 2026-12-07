@@ -38,7 +38,7 @@ Example ULID: `01M4GVJ9TMCR0DTRTXG3JHTPHS`.
 
 Rules:
 
-- **References between documents store the target's ULID `id`** as a string, for example `parentId`, `itemIds`, `deliveryInfos[].locationId`, `stops[].locationId`, `itemId`, `inboundLegId`, `createdBy`, and `performedBy`. They never store an `_id` ObjectId.
+- **References between documents store the target's ULID `id`** as a string, for example `parentId`, `Item.shipmentId`, `deliveryInfos[].locationId`, `stops[].locationId`, `itemId`, `inboundLegId`, `createdBy`, and `performedBy`. They never store an `_id` ObjectId.
 - A reference is resolved by looking up the target by `id` (`findOne({ id })`), which uses the unique `id` index. Mongoose `populate` is not used, because it only follows `_id`.
 - Public APIs send and receive the same ULIDs that are stored, so no ULID ↔ ObjectId conversion exists anywhere.
 - ULIDs are stored and compared in their canonical upper-case form. A lower-case ULID is rejected, because references are matched as exact strings.
@@ -160,7 +160,7 @@ Who may call an endpoint:
 | `POST /dock-tasks/missing` | `SYS_ADMIN`, `DOCK_MANAGER`, or `DOCK_OPERATOR` |
 | `POST /dock-tasks/barcode` | `SYS_ADMIN` or `DOCK_OPERATOR`. Assigns `barcode` once, on a pending scan-in whose item has none. A second call returns the existing value and writes nothing ([`scanning-flows.md` §4.2](./scanning-flows.md#42-scan-in-at-a-dock)). |
 | `POST /dock-tasks/scan` | `SYS_ADMIN` or `DOCK_OPERATOR`. JSON `{ taskId, barcode }`. Completes the scan task; the item does not change until its photo task is also completed ([`scanning-flows.md` §4.2](./scanning-flows.md#42-scan-in-at-a-dock)). |
-| `POST /dock-tasks/photo` | `SYS_ADMIN` or `DOCK_OPERATOR`. Multipart `{ taskId, photo }` with the id of the `PHOTO` task. Completes that task. When both tasks of the pair are completed, the dock-tasks handler creates the next pair and the items, routes, and shipments consumers update their status ([`scanning-flows.md` §4.6](./scanning-flows.md#46-photograph-an-item)). |
+| `POST /dock-tasks/photo` | `SYS_ADMIN` or `DOCK_OPERATOR`. Multipart `{ taskId, photo }` with the id of the `PHOTO` task. Completes that task. When both tasks of the pair are completed, the same request creates the next pair and publishes one message; one consumer then lets the items, routes, and shipments services update their status ([`scanning-flows.md` §4.6](./scanning-flows.md#46-photograph-an-item)). |
 | `GET /dock-tasks` | `SYS_ADMIN`, `DOCK_MANAGER`, or `DOCK_OPERATOR` |
 | `GET /docks/:locationId/routes` | Anyone, no token. Lists inbound or outbound routes of one `CROSS_DOCK` ([`scanning-flows.md` §12](./scanning-flows.md#12-dock-desk)). |
 
@@ -170,9 +170,9 @@ The dock actions are implemented ([`scanning-flows.md` §11](./scanning-flows.md
 
 A real physical item. **The same physical item keeps one stable Item document throughout its whole logistics journey.** Never create a new Item document when the item moves to another shipment segment.
 
-- **Created by its booking:** Items are always created by the booking of a root Shipment, together with it. A booking never reuses an existing Item, and an Item belongs to exactly one root Shipment. The booker does not send a barcode. The Item has none until the first inbound assigns one.
-- **Kept by routing and by child shipments:** neither step creates or copies Items. Each child shipment references the same Item `id`s. `currentShipmentId` stays the root Shipment until a leg actually carries the item ([`business-workflows.md` §5](./business-workflows.md#5-routing)).
-- **At booking:** `status: CREATED`, `currentLocationId` is the pickup Location, and `currentShipmentId` is the root Shipment.
+- **Created by its booking:** Items are always created by the booking of a root Shipment, together with it. A booking never reuses an existing Item, and an Item belongs to exactly one root Shipment: its `shipmentId` names that booking, is set once, and never changes. The Items of a booking are found by `Item.shipmentId`; the Shipment has no list of them. The booker does not send a barcode. The Item has none until the first inbound assigns one.
+- **Kept by routing and by child shipments:** neither step creates or copies Items. A child shipment (leg) has no Items of its own: the Items of its booking travel on it, and the route rows say which leg carries which item ([`business-workflows.md` §5](./business-workflows.md#5-routing)). `currentLegId` is the leg that carries the item and is set only while the item is `IN_TRANSIT`.
+- **At booking:** `status: CREATED`, `currentLocationId` is the pickup Location, and there is no `currentLegId`.
 
 Content (implemented):
 
@@ -183,7 +183,8 @@ Content (implemented):
 - `itemUnit`: `BOX`, `PALLET`, `KEG`, `BAG` (required) — the kind of handling unit
 - `status`: `CREATED`, `IN_TRANSIT`, `AT_DOCK`, `DELIVERED`, `EXCEPTION`
 - `currentLocationId`
-- `currentShipmentId`, where applicable
+- `shipmentId` — the booking (root Shipment) the item belongs to; set at booking, never changes
+- `currentLegId` — the leg carrying the item; only while `IN_TRANSIT`, otherwise absent
 - `weight` with `weightUnit`; `dimensions` (`length`, `width`, `height`, `unit`)
 - `metadata`
 - `createdAt`, `updatedAt`
@@ -204,7 +205,6 @@ Content (implemented):
 - `childrenIds` — ULID `id`s of the child shipments, in path order; `[]` until those children exist
 - `customerName` — the customer who booked; required on a root shipment
 - `cost` — the booking cost in whole VND, calculated by the system ([`business-workflows.md` §4.3](./business-workflows.md#43-cost)); required on a root shipment
-- `itemIds` — ULID `id`s of the Items
 - `deliveryInfos` — ordered delivery points (see below)
 - `status`: `CREATED`, `IN_TRANSIT`, `AT_DOCK`, `DELIVERED`, `CANCELLED`, `EXCEPTION`
 - `metadata`
@@ -213,6 +213,7 @@ Content (implemented):
 Rules:
 
 - `parentId` on each child is the authoritative link. `childrenIds` on the parent lists those same children in path order and must stay equal to them: every id in `childrenIds` has `parentId` equal to this shipment, and every child of this shipment appears in `childrenIds`.
+- A shipment has no `itemIds`. The Items of a booking are the Items whose `shipmentId` is the root's `id`; a leg carries those same Items ([§4.3](#43-item)).
 - Do **not** add `originLocationId` or `destinationLocationId`. Pickup, transit, and drop-off information belongs in `deliveryInfos`.
 - Every delivery info is connected to a Location through its required `locationId`. The location must exist and must not be deleted.
 
@@ -241,7 +242,7 @@ Content (implemented):
 - `actualWindow: { from, to }`
 - `createdBy` — User reference (required). Until users exist, booking uses the fixed placeholder ULID `01ARZ3NDEKTSV4RRFFQ69G5FAV`.
 - `driverName`, `vehiclePlate` — plain text. Until dispatch exists, every new route uses `Nguyen Van Tai` and `29A-000.01`.
-- `items` — snapshot of the items on this route, copied at assignment so a scan does not join Item. It does not include `status` or `currentLocationId`. A scan request does not change it; the barcode and, from the Routes consumer, the marks `leftAt`, `arrivedAt` and `missingLocationId` are written by `RoutesService` ([`scanning-flows.md` §4.7](./scanning-flows.md#47-what-each-hop-does-with-an-action)). Correcting an Item on a `CREATED` booking rewrites its `description`, `itemUnit`, `weight` and `weightUnit` there.
+- `items` — one row per item and leg: `itemId`, `shipmentId` (the leg that carries it on this route), and three optional marks `leftAt`, `arrivedAt` and `missingLocationId`. A row holds no item data: the code, description, unit, weight and barcode are read from the Item whenever a route is shown, so a correction of the Item or a new barcode is visible at once. A scan request does not write the row; the marks are written by `RoutesService` when the consumer runs ([`scanning-flows.md` §4.7](./scanning-flows.md#47-what-each-service-does-with-an-action)).
 - `fromLocationId`, `toLocationId` — the two ends. On a dock–dock route they form the lane key together with `serviceDate` (`YYYY-MM-DD`, Vietnam time) and `slot` (`MORNING` or `EVENING`). A store–dock route leaves `serviceDate` and `slot` unset.
 - `metadata`
 - `createdAt`, `updatedAt`
@@ -249,7 +250,7 @@ Content (implemented):
 Rules:
 
 - A shipment segment belongs to one non-deleted route. A route may carry many segments. The service layer enforces this. The root shipment is never on a route.
-- A `CREATED` child may be moved onto an existing `PLANNED` route that already has the same two ends (`fromLocationId` then `toLocationId`). It is taken off its current non-deleted route (that route's `shipmentIds`, both stops' `shipmentIds`, and the snapshots of its items). If that route then has no shipments, it is soft-deleted so the dock-lane index no longer holds it. The destination gains the child on its `shipmentIds` and on both existing stops, plus snapshots of the child's items. Stops are not added or reordered. No DockTask is created. A child that is already on that route, or that already has a non-deleted DockTask, is not moved.
+- A `CREATED` child may be moved onto an existing `PLANNED` route that already has the same two ends (`fromLocationId` then `toLocationId`). It is taken off its current non-deleted route (that route's `shipmentIds`, both stops' `shipmentIds`, and its item rows). If that route then has no shipments, it is soft-deleted so the dock-lane index no longer holds it. The destination gains the child on its `shipmentIds` and on both existing stops, plus one row for each item of the booking. Stops are not added or reordered. No DockTask is created. A child that is already on that route, or that already has a non-deleted DockTask, is not moved.
 - A store–dock segment gets its own route. A dock–dock segment joins that direction's morning or evening route for the Vietnam calendar day ([`business-workflows.md` §5](./business-workflows.md#5-routing)).
 - Every stop is connected to a Location through its required `locationId`. The location must exist and must not be deleted.
 - Stops are embedded in the Route document. Do **not** create a separate RouteStop collection.
@@ -265,11 +266,19 @@ Each stop contains:
 - `actualWindow: { from, to }`
 - `status`: `PENDING`, `ARRIVED`, `PROCESSING`, `COMPLETED`, `SKIPPED`
 
+**Later: routes with more than two stops.** Today a route in the dock flow has exactly two stops and every segment on it goes from stop 1 to stop 2. A later version may let a route have many stops and let unrelated segments join it for a long leg. The data already allows it: `stop.shipmentIds` lists the segments handled at a stop, and a segment appears on exactly two stops, the first by `sequence` is where it is loaded and the second where it is unloaded. A segment that only passes through a stop is not listed there. The marks `leftAt` and `arrivedAt` on a route row also stay valid, because a row still has one load and one unload. What would have to change:
+
+- `routeEnds()` assumes two stops and throws otherwise; origin and destination become the load and unload stop of each segment.
+- A stop's status is computed over the rows of the segments loaded or unloaded at that stop, not over all rows.
+- The dock screens select inbound and outbound routes by the route's stop list, not by `fromLocationId` and `toLocationId`.
+- The scan and photo pairs are created at the load and unload stop of each segment, not at the route's two ends.
+- The rows and their marks live inside the Route document, and `RoutesService` loads the whole document for every handled action. That is fine for tens or hundreds of items; a very large route would need its rows in a collection of their own.
+
 ### 4.6 DockTask
 
 One operational action on **one** item. It is not a bulk task containing many items.
 
-To inbound or outbound one item at a dock, two tasks are created together, both `PENDING`: a scan task (`SCAN_INBOUND` or `SCAN_OUTBOUND`) and a `PHOTO` task. They are a **pair**, identified by the same `itemId`, `routeId`, and `locationId`; there is one pair per key, and no field links them. They may be completed in either order, and the item changes only when both are `COMPLETED`. Manual pickup and delivery at a store are not scans and write no task. A missing item writes one `COMPLETED` `EXCEPTION` task and is complete alone ([`scanning-flows.md`](./scanning-flows.md)).
+To inbound or outbound one item at a dock, two tasks are created together, both `PENDING`: a scan task (`SCAN_INBOUND` or `SCAN_OUTBOUND`) and a `PHOTO` task. They are a **pair**, identified by the same `itemId`, `routeId`, and `locationId`; there is one pair per key, and no field links them. They may be completed in either order, and the item changes only when both are `COMPLETED`; the request that completes the second one creates the next pair and publishes the action. Manual pickup and delivery at a store are not scans and write no task. A missing item writes one `COMPLETED` `EXCEPTION` task and is complete alone ([`scanning-flows.md`](./scanning-flows.md)).
 
 Content (implemented):
 
@@ -281,7 +290,6 @@ Content (implemented):
 - `status`: `PENDING`, `IN_PROGRESS`, `COMPLETED`, `FAILED`, `CANCELLED`
 - `performedBy` — User reference; nullable
 - `completedAt`; nullable
-- `committedAt`; nullable. Set on every task of an action after its handler published the action downstream. A `COMPLETED` task without it is an action that has not gone out yet, or one that waits for the other task of its pair.
 - `metadata`
 - `errorCode`, `errorMessage`
 - `createdAt`, `updatedAt`

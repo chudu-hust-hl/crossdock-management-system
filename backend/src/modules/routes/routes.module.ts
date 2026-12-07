@@ -6,12 +6,10 @@ import {
 } from '../dock-tasks/schemas/dock-task.schema';
 import { ItemsModule } from '../items/items.module';
 import { LocationsModule } from '../locations/locations.module';
-import { MessagingModule } from '../messaging/messaging.module';
 import { MetadataModule } from '../metadata/metadata.module';
 import { Shipment, ShipmentSchema } from '../shipments/schemas/shipment.schema';
 import { UsersModule } from '../users/users.module';
 import { DocksController } from './docks.controller';
-import { RoutesConsumer } from './routes.consumer';
 import { RoutesController } from './routes.controller';
 import { RoutesService } from './routes.service';
 import { Route, RouteSchema } from './schemas/route.schema';
@@ -31,12 +29,11 @@ import { Route, RouteSchema } from './schemas/route.schema';
     LocationsModule,
     ItemsModule,
     MetadataModule,
-    MessagingModule,
     // For AuthGuard on POST /routes/:id/shipments.
     UsersModule,
   ],
   controllers: [RoutesController, DocksController],
-  providers: [RoutesService, RoutesConsumer],
+  providers: [RoutesService],
   exports: [RoutesService],
 })
 export class RoutesModule {}

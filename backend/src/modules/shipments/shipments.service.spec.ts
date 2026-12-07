@@ -36,7 +36,6 @@ describe('ShipmentsService list query', () => {
   });
 
   it('combines every given filter, querying references by their ULID', () => {
-    const itemId = generateUlid();
     const locationId = generateUlid();
 
     expect(
@@ -45,7 +44,6 @@ describe('ShipmentsService list query', () => {
           status: ShipmentStatus.CREATED,
           code: 's-0001',
           customerName: 'abc',
-          itemId,
           locationId,
         }),
       ),
@@ -54,7 +52,6 @@ describe('ShipmentsService list query', () => {
       status: 'CREATED',
       code: /s-0001/i,
       customerName: /abc/i,
-      itemIds: itemId,
       'deliveryInfos.locationId': locationId,
     });
   });
@@ -93,17 +90,9 @@ describe('ShipmentsService summary page', () => {
   const storeA = generateUlid();
   const storeB = generateUlid();
   const hub = generateUlid();
-  const [item1, item2, item3] = [
-    generateUlid(),
-    generateUlid(),
-    generateUlid(),
-  ];
+  const [item1, item2] = [generateUlid(), generateUlid()];
 
-  function shipment(
-    code: string,
-    itemIds: string[],
-    locationIds: string[],
-  ): Shipment {
+  function shipment(code: string, locationIds: string[]): Shipment {
     return {
       id: generateUlid(),
       code,
@@ -111,7 +100,6 @@ describe('ShipmentsService summary page', () => {
       childrenIds: [],
       customerName: 'Cong ty ABC',
       cost: 40500,
-      itemIds,
       status: ShipmentStatus.CREATED,
       deliveryInfos: locationIds.map((locationId, index) => ({
         sequence: index + 1,
@@ -135,8 +123,8 @@ describe('ShipmentsService summary page', () => {
     };
   }
 
-  const routed = shipment('S-0001-1026', [item2, item1], [storeA, hub, storeB]);
-  const direct = shipment('S-0002-1026', [item3], [storeA, storeB]);
+  const routed = shipment('S-0001-1026', [storeA, hub, storeB]);
+  const direct = shipment('S-0002-1026', [storeA, storeB]);
 
   const locationsService = {
     findSummariesByIds: jest.fn().mockResolvedValue([
@@ -149,13 +137,15 @@ describe('ShipmentsService summary page', () => {
     ]),
   };
   const itemsService = {
-    findSummariesByIds: jest.fn().mockResolvedValue([
+    // In item code order, as `findSummariesByShipmentIds` returns them.
+    findSummariesByShipmentIds: jest.fn().mockResolvedValue([
       {
         id: item1,
         itemCode: 'T-0001-1026',
         itemUnit: ItemUnit.BOX,
         weight: 2.5,
         weightUnit: WeightUnit.KG,
+        shipmentId: routed.id,
       },
       {
         id: item2,
@@ -163,6 +153,7 @@ describe('ShipmentsService summary page', () => {
         itemUnit: ItemUnit.PALLET,
         weight: 1,
         weightUnit: WeightUnit.KG,
+        shipmentId: routed.id,
       },
     ]),
   };
@@ -194,11 +185,10 @@ describe('ShipmentsService summary page', () => {
       storeA,
       storeB,
     ]);
-    expect(itemsService.findSummariesByIds).toHaveBeenCalledTimes(1);
-    expect(itemsService.findSummariesByIds).toHaveBeenCalledWith([
-      item2,
-      item1,
-      item3,
+    expect(itemsService.findSummariesByShipmentIds).toHaveBeenCalledTimes(1);
+    expect(itemsService.findSummariesByShipmentIds).toHaveBeenCalledWith([
+      routed.id,
+      direct.id,
     ]);
   });
 
@@ -222,17 +212,17 @@ describe('ShipmentsService summary page', () => {
       dropoffAppointment: routed.deliveryInfos[2].appointment,
       items: [
         {
-          id: item2,
-          itemCode: 'T-0002-1026',
-          itemUnit: 'PALLET',
-          weight: 1,
-          weightUnit: 'KG',
-        },
-        {
           id: item1,
           itemCode: 'T-0001-1026',
           itemUnit: 'BOX',
           weight: 2.5,
+          weightUnit: 'KG',
+        },
+        {
+          id: item2,
+          itemCode: 'T-0002-1026',
+          itemUnit: 'PALLET',
+          weight: 1,
           weightUnit: 'KG',
         },
       ],
@@ -242,7 +232,7 @@ describe('ShipmentsService summary page', () => {
   });
 
   it('gives a leg without a PICKUP point no origin and an empty pickup window', () => {
-    const leg = shipment('S-0003-1026', [], [hub, storeB]);
+    const leg = shipment('S-0003-1026', [hub, storeB]);
     leg.deliveryInfos[0].type = DeliveryPointType.TRANSIT;
 
     const page = toShipmentPageResponse({
@@ -263,7 +253,6 @@ interface StoredShipment {
   id: string;
   code: string;
   parentId: string | null;
-  itemIds: string[];
   childrenIds: string[];
   deliveryInfos: Shipment['deliveryInfos'];
   deletedAt: null;
@@ -283,7 +272,6 @@ function matches(
 function cloneShipment(row: StoredShipment): StoredShipment {
   return {
     ...row,
-    itemIds: [...row.itemIds],
     childrenIds: [...row.childrenIds],
     deliveryInfos: row.deliveryInfos.map((info) => ({
       ...info,
@@ -378,6 +366,7 @@ function memoryShipments() {
           type: DeliveryPointType.TRANSIT,
           status: DeliveryPointStatus.PENDING,
           appointment: { from: null, to: null },
+          actualWindow: { from: null, to: null },
         },
         {
           sequence: 3,
@@ -385,6 +374,7 @@ function memoryShipments() {
           type: DeliveryPointType.TRANSIT,
           status: DeliveryPointStatus.PENDING,
           appointment: { from: null, to: null },
+          actualWindow: { from: null, to: null },
         },
         { ...dropoff, sequence: 4 },
       ];
@@ -455,7 +445,6 @@ function seedRoot(rows: StoredShipment[]): string {
     id,
     code: 'S-0001-1226',
     parentId: null,
-    itemIds: [generateUlid()],
     childrenIds: [],
     deletedAt: null,
     deliveryInfos: [
@@ -465,6 +454,7 @@ function seedRoot(rows: StoredShipment[]): string {
         type: DeliveryPointType.PICKUP,
         status: DeliveryPointStatus.PENDING,
         appointment: window,
+        actualWindow: { from: null, to: null },
       },
       {
         sequence: 2,
@@ -472,6 +462,7 @@ function seedRoot(rows: StoredShipment[]): string {
         type: DeliveryPointType.DROPOFF,
         status: DeliveryPointStatus.PENDING,
         appointment: window,
+        actualWindow: { from: null, to: null },
       },
     ],
   });
@@ -583,6 +574,13 @@ describe('ShipmentsService plan', () => {
     ).toBe(true);
     expect(booked.routingStoppedReason).toBeUndefined();
     expect(items.createMany.mock.calls[0][0][0]).not.toHaveProperty('barcode');
+    // Every item remembers its booking, and has no leg yet.
+    expect(items.createMany.mock.calls[0][0][0]).toMatchObject({
+      shipmentId: booked.shipment.id,
+    });
+    expect(items.createMany.mock.calls[0][0][0]).not.toHaveProperty(
+      'currentLegId',
+    );
     expect(service).not.toHaveProperty('rabbit');
   });
 
@@ -594,7 +592,6 @@ describe('ShipmentsService plan', () => {
           code: 'S-0001-1226',
           parentId: null,
           childrenIds: [],
-          itemIds: [],
           deliveryInfos: [],
           status: ShipmentStatus.CREATED,
         },

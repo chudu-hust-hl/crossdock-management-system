@@ -155,6 +155,7 @@ describe('Domain schemas (integration)', () => {
         { key: { itemCode: 1 }, unique: true },
         { key: { barcode: 1 }, unique: true },
         { key: { currentLocationId: 1, status: 1 }, unique: false },
+        { key: { shipmentId: 1 }, unique: false },
       ],
     ],
     [
@@ -164,7 +165,6 @@ describe('Domain schemas (integration)', () => {
         { key: { id: 1 }, unique: true },
         { key: { code: 1 }, unique: true },
         { key: { parentId: 1 }, unique: false },
-        { key: { itemIds: 1 }, unique: false },
         { key: { status: 1, updatedAt: -1 }, unique: false },
       ],
     ],
@@ -191,7 +191,6 @@ describe('Domain schemas (integration)', () => {
         { key: { itemId: 1, createdAt: -1 }, unique: false },
         { key: { routeId: 1, locationId: 1, status: 1 }, unique: false },
         { key: { shipmentId: 1, type: 1, status: 1 }, unique: false },
-        { key: { status: 1, committedAt: 1 }, unique: false },
         {
           key: { itemId: 1, routeId: 1, locationId: 1, type: 1 },
           unique: false,
@@ -245,14 +244,34 @@ describe('Domain schemas (integration)', () => {
     [
       'Item.itemCode',
       () => itemModel,
-      { itemCode: 'T-0100-1026', barcode: 'B-0001-1026', itemUnit: 'BOX' },
-      { itemCode: 'T-0100-1026', barcode: 'B-0002-1026', itemUnit: 'BOX' },
+      {
+        itemCode: 'T-0100-1026',
+        barcode: 'B-0001-1026',
+        itemUnit: 'BOX',
+        shipmentId: generateUlid(),
+      },
+      {
+        itemCode: 'T-0100-1026',
+        barcode: 'B-0002-1026',
+        itemUnit: 'BOX',
+        shipmentId: generateUlid(),
+      },
     ],
     [
       'Item.barcode',
       () => itemModel,
-      { itemCode: 'T-0101-1026', barcode: 'B-0009-1026', itemUnit: 'BOX' },
-      { itemCode: 'T-0102-1026', barcode: 'B-0009-1026', itemUnit: 'BOX' },
+      {
+        itemCode: 'T-0101-1026',
+        barcode: 'B-0009-1026',
+        itemUnit: 'BOX',
+        shipmentId: generateUlid(),
+      },
+      {
+        itemCode: 'T-0102-1026',
+        barcode: 'B-0009-1026',
+        itemUnit: 'BOX',
+        shipmentId: generateUlid(),
+      },
     ],
     [
       'Shipment.code',
@@ -306,7 +325,6 @@ describe('Domain schemas (integration)', () => {
 
     expect(stored).toMatchObject({
       parentId: null,
-      itemIds: [],
       status: 'CREATED',
     });
     expect(stored!.createdAt).toBeInstanceOf(Date);
@@ -320,35 +338,29 @@ describe('Domain schemas (integration)', () => {
     });
   });
 
-  it('lets a root shipment and its segment reference the same Item document', async () => {
+  it('finds the Items of a booking by their shipmentId', async () => {
+    const root = await shipmentModel.create(shipmentInput('S-0002-1026'));
     const item = await itemModel.create({
       itemCode: 'T-0001-1026',
       barcode: 'B-0003-1026',
       itemUnit: 'BOX',
+      shipmentId: root.get('id'),
     });
-    const root = await shipmentModel.create({
-      ...shipmentInput('S-0002-1026'),
-      itemIds: [item.get('id')],
-    });
-    const segment = await shipmentModel.create({
-      ...shipmentInput('S-0003-1026'),
-      parentId: root.get('id'),
-      itemIds: [item.get('id')],
+    await itemModel.create({
+      itemCode: 'T-0002-1026',
+      itemUnit: 'BOX',
+      shipmentId: generateUlid(),
     });
 
-    const segments = await shipmentModel
-      .find({ parentId: root.get('id') })
-      .exec();
-    const carrying = await shipmentModel
-      .find({ itemIds: item.get('id') })
+    const ofBooking = await itemModel
+      .find({ shipmentId: root.get('id') })
       .exec();
 
-    expect(segments.map((s) => s.code)).toEqual([segment.code]);
-    expect(carrying.map((s) => s.code).sort()).toEqual([
-      'S-0002-1026',
-      'S-0003-1026',
-    ]);
-    expect(await itemModel.countDocuments({ itemCode: 'T-0001-1026' })).toBe(1);
+    expect(ofBooking.map((entry) => entry.itemCode)).toEqual(['T-0001-1026']);
+    expect(item.shipmentId).toBe(root.get('id'));
+    await expect(
+      itemModel.create({ itemCode: 'T-0003-1026', itemUnit: 'BOX' }),
+    ).rejects.toMatchObject({ name: 'ValidationError' });
   });
 
   it('keeps soft-deleted documents and their unique codes', async () => {
@@ -356,6 +368,7 @@ describe('Domain schemas (integration)', () => {
       itemCode: 'T-0200-1026',
       barcode: 'B-0004-1026',
       itemUnit: 'BOX',
+      shipmentId: generateUlid(),
     });
 
     item.deletedAt = new Date();
@@ -373,6 +386,7 @@ describe('Domain schemas (integration)', () => {
         itemCode: 'T-0200-1026',
         barcode: 'B-0005-1026',
         itemUnit: 'BOX',
+        shipmentId: generateUlid(),
       }),
     ).rejects.toMatchObject({ code: 11000 });
   });

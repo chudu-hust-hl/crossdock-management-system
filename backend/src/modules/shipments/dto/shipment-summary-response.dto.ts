@@ -103,7 +103,7 @@ export class ShipmentSummaryResponse {
 
   @ApiProperty({
     type: [ShipmentSummaryItemResponse],
-    description: 'In `itemIds` order.',
+    description: 'In item code order.',
   })
   items!: ShipmentSummaryItemResponse[];
 
@@ -132,11 +132,21 @@ export function toShipmentPageResponse({
   items,
 }: ShipmentSummaryPage): ShipmentPageResponse {
   const locationsById = new Map(locations.map((l) => [l.id, l]));
-  const itemsById = new Map(items.map((item) => [item.id, item]));
+  const itemsByShipment = new Map<string, ItemSummary[]>();
+  for (const item of items) {
+    itemsByShipment.set(item.shipmentId, [
+      ...(itemsByShipment.get(item.shipmentId) ?? []),
+      item,
+    ]);
+  }
   return {
     ...page,
     items: page.items.map((shipment) =>
-      toShipmentSummaryResponse(shipment, locationsById, itemsById),
+      toShipmentSummaryResponse(
+        shipment,
+        locationsById,
+        itemsByShipment.get(shipment.id) ?? [],
+      ),
     ),
   };
 }
@@ -144,7 +154,7 @@ export function toShipmentPageResponse({
 function toShipmentSummaryResponse(
   shipment: Shipment,
   locationsById: Map<string, LocationSummary>,
-  itemsById: Map<string, ItemSummary>,
+  items: ItemSummary[],
 ): ShipmentSummaryResponse {
   const pickup = pointOfType(shipment, DeliveryPointType.PICKUP);
   const dropoff = pointOfType(shipment, DeliveryPointType.DROPOFF);
@@ -159,16 +169,13 @@ function toShipmentSummaryResponse(
     destination: dropoff ? toEnd(dropoff.locationId, locationsById) : null,
     pickupAppointment: appointmentOf(pickup),
     dropoffAppointment: appointmentOf(dropoff),
-    items: shipment.itemIds
-      .map((id) => itemsById.get(id))
-      .filter((item): item is ItemSummary => item !== undefined)
-      .map((item) => ({
-        id: item.id,
-        itemCode: item.itemCode,
-        itemUnit: item.itemUnit,
-        weight: item.weight,
-        weightUnit: item.weightUnit,
-      })),
+    items: items.map((item) => ({
+      id: item.id,
+      itemCode: item.itemCode,
+      itemUnit: item.itemUnit,
+      weight: item.weight,
+      weightUnit: item.weightUnit,
+    })),
     routed: shipment.deliveryInfos.some(
       (info) => info.type === DeliveryPointType.TRANSIT,
     ),

@@ -77,9 +77,15 @@ describe('Routes API (integration)', () => {
 
   beforeEach(async () => {
     await Promise.all(
-      [routeModel, shipmentModel, locationModel, itemModel, dockTaskModel].map(
-        (model) => model.deleteMany({}),
-      ),
+      (
+        [
+          routeModel,
+          shipmentModel,
+          locationModel,
+          itemModel,
+          dockTaskModel,
+        ] as Model<unknown>[]
+      ).map((model) => model.deleteMany({})),
     );
   });
 
@@ -97,10 +103,12 @@ describe('Routes API (integration)', () => {
 
   async function makeItem(
     itemCode: string,
+    shipmentId: string,
     description?: string,
   ): Promise<Item> {
     return itemModel.create({
       itemCode,
+      shipmentId,
       barcode: itemCode.replace(/^T-/, 'B-'),
       ...(description && { description }),
       itemUnit: ItemUnit.BOX,
@@ -127,7 +135,6 @@ describe('Routes API (integration)', () => {
   async function makeChild(input: {
     code: string;
     parentId: string;
-    itemIds: string[];
     fromLocationId: string;
     toLocationId: string;
     status?: ShipmentStatus;
@@ -135,7 +142,6 @@ describe('Routes API (integration)', () => {
     return shipmentModel.create({
       code: input.code,
       parentId: input.parentId,
-      itemIds: input.itemIds,
       status: input.status ?? ShipmentStatus.CREATED,
       deliveryInfos: [
         point(1, input.fromLocationId, DeliveryPointType.TRANSIT),
@@ -318,17 +324,18 @@ describe('Routes API (integration)', () => {
       LocationType.CROSS_DOCK,
       'Da Nang',
     );
-    const item = await makeItem('T-0001-1126', 'A box of tea');
-    const root = await shipmentModel.create({
-      code: 'S-0001-1126',
-      customerName: 'Cong ty ABC',
-      cost: 1000,
-      itemIds: [item.id],
-    });
+    const root = (
+      await shipmentModel.create({
+        code: 'S-0001-1126',
+        customerName: 'Cong ty ABC',
+        cost: 1000,
+      })
+    ).toObject();
+    const item = await makeItem('T-0001-1126', root.id, 'A box of tea');
+    await makeItem('T-0002-1126', root.id);
     const child = await makeChild({
       code: 'S-0002-1126',
       parentId: root.id,
-      itemIds: [item.id, generateUlid()],
       fromLocationId: from.id,
       toLocationId: to.id,
     });
@@ -339,6 +346,11 @@ describe('Routes API (integration)', () => {
       shipmentIds: [child.id, generateUlid()],
       serviceDate: '2026-11-18',
       slot: RouteSlot.MORNING,
+      // The second row names an item that does not exist: it is left out of the answer.
+      items: [
+        { itemId: item.id, shipmentId: child.id },
+        { itemId: generateUlid(), shipmentId: child.id },
+      ],
     });
 
     const response = await http().get(`/routes/${route.id}`).expect(200);
@@ -348,6 +360,18 @@ describe('Routes API (integration)', () => {
       fromLocationId: from.id,
       toLocationId: to.id,
     });
+    expect(response.body.route.items).toEqual([
+      {
+        itemId: item.id,
+        shipmentId: child.id,
+        itemCode: 'T-0001-1126',
+        barcode: 'B-0001-1126',
+        description: 'A box of tea',
+        itemUnit: 'BOX',
+        weight: 2.5,
+        weightUnit: 'KG',
+      },
+    ]);
     expect(response.body.locations).toEqual([
       expect.objectContaining({
         id: from.id,
@@ -407,30 +431,30 @@ describe('Routes API (integration)', () => {
     const from = await makeLocation('A', LocationType.CROSS_DOCK, 'Hanoi');
     const to = await makeLocation('B', LocationType.CROSS_DOCK, 'Da Nang');
     const other = await makeLocation('C', LocationType.CROSS_DOCK, 'Hue');
-    const root = await shipmentModel.create({
-      code: 'S-0001-1126',
-      customerName: 'Cong ty ABC',
-      cost: 1000,
-    });
-    const item = await makeItem('T-0001-1126');
+    const root = (
+      await shipmentModel.create({
+        code: 'S-0001-1126',
+        customerName: 'Cong ty ABC',
+        cost: 1000,
+      })
+    ).toObject();
+    await makeItem('T-0001-1126', root.id);
+    await makeItem('T-0002-1126', root.id);
     const already = await makeChild({
       code: 'S-0002-1126',
       parentId: root.id,
-      itemIds: [item.id],
       fromLocationId: from.id,
       toLocationId: to.id,
     });
     const differentEnds = await makeChild({
       code: 'S-0003-1126',
       parentId: root.id,
-      itemIds: [item.id],
       fromLocationId: from.id,
       toLocationId: other.id,
     });
     const movable = await makeChild({
       code: 'S-0004-1126',
       parentId: root.id,
-      itemIds: [item.id, generateUlid()],
       fromLocationId: from.id,
       toLocationId: to.id,
     });
@@ -479,20 +503,20 @@ describe('Routes API (integration)', () => {
     await http().get(`/routes/${generateUlid()}/candidates`).expect(404);
   });
 
-  it('moves a child, soft-deletes the emptied route, and copies the snapshot', async () => {
+  it('moves a child, soft-deletes the emptied route, and carries its item rows over', async () => {
     const from = await makeLocation('A', LocationType.CROSS_DOCK, 'Hanoi');
     const to = await makeLocation('B', LocationType.CROSS_DOCK, 'Da Nang');
-    const item = await makeItem('T-0001-1126', 'A box of tea');
-    const root = await shipmentModel.create({
-      code: 'S-0001-1126',
-      customerName: 'Cong ty ABC',
-      cost: 1000,
-      itemIds: [item.id],
-    });
+    const root = (
+      await shipmentModel.create({
+        code: 'S-0001-1126',
+        customerName: 'Cong ty ABC',
+        cost: 1000,
+      })
+    ).toObject();
+    const item = await makeItem('T-0001-1126', root.id, 'A box of tea');
     const child = await makeChild({
       code: 'S-0002-1126',
       parentId: root.id,
-      itemIds: [item.id],
       fromLocationId: from.id,
       toLocationId: to.id,
     });
@@ -503,17 +527,7 @@ describe('Routes API (integration)', () => {
       shipmentIds: [child.id],
       serviceDate: '2026-11-18',
       slot: RouteSlot.MORNING,
-      items: [
-        {
-          itemId: item.id,
-          shipmentId: child.id,
-          itemCode: item.itemCode,
-          barcode: 'old-barcode',
-          itemUnit: ItemUnit.BOX,
-          weight: 1,
-          weightUnit: WeightUnit.KG,
-        },
-      ],
+      items: [{ itemId: item.id, shipmentId: child.id }],
     });
     const target = await makeRoute({
       routeNumber: 'R-0002-1126',
@@ -551,9 +565,12 @@ describe('Routes API (integration)', () => {
       }),
     ]);
 
+    // The stored row only says which item travels on which leg.
     const stored = await routeModel.findOne({ id: target.id }).lean();
-    expect(stored?.items).toEqual([
-      expect.objectContaining({
+    expect(stored?.items).toEqual([{ itemId: item.id, shipmentId: child.id }]);
+    // The item's own data is read from the Item.
+    expect(response.body.route.items).toEqual([
+      {
         itemId: item.id,
         shipmentId: child.id,
         itemCode: 'T-0001-1126',
@@ -562,7 +579,7 @@ describe('Routes API (integration)', () => {
         itemUnit: 'BOX',
         weight: 2.5,
         weightUnit: 'KG',
-      }),
+      },
     ]);
 
     const emptied = await routeModel.findOne({ id: source.id }).lean();
@@ -577,7 +594,6 @@ describe('Routes API (integration)', () => {
     expect(still).toMatchObject({
       status: 'CREATED',
       parentId: root.id,
-      itemIds: [item.id],
     });
     expect(await dockTaskModel.countDocuments()).toBe(0);
   });
@@ -641,17 +657,17 @@ describe('Routes API (integration)', () => {
   ) {
     const from = await makeLocation('A', LocationType.CROSS_DOCK, 'Hanoi');
     const to = await makeLocation('B', LocationType.CROSS_DOCK, 'Da Nang');
-    const item = await makeItem('T-0009-1126', 'Tea');
-    const root = await shipmentModel.create({
-      code: 'S-0009-1126',
-      customerName: 'Cong ty ABC',
-      cost: 1000,
-      itemIds: [item.id],
-    });
+    const root = (
+      await shipmentModel.create({
+        code: 'S-0009-1126',
+        customerName: 'Cong ty ABC',
+        cost: 1000,
+      })
+    ).toObject();
+    const item = await makeItem('T-0009-1126', root.id, 'Tea');
     const child = await makeChild({
       code: 'S-0010-1126',
       parentId: root.id,
-      itemIds: [item.id],
       fromLocationId: from.id,
       toLocationId: to.id,
       status: childStatus,

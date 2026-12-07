@@ -186,6 +186,29 @@ describe('Shipment summary, view and edits API (integration)', () => {
     return response.body as ShipmentResponse;
   }
 
+  /** The ids of a booking's Items, in item code order. */
+  async function itemIdsOf(shipmentId: string): Promise<string[]> {
+    const items = await itemModel
+      .find({ shipmentId })
+      .sort({ itemCode: 1 })
+      .lean();
+    return items.map((item) => item.id);
+  }
+
+  /** The rows of one item on every route, as `GET /routes/:id` shows them. */
+  async function routeRowsOf(itemId: string) {
+    const routes = await routeModel.find().lean<Route[]>();
+    const rows: Array<Record<string, unknown>> = [];
+    for (const route of routes) {
+      const body = (await http().get(`/routes/${route.id}`).expect(200))
+        .body as {
+        route: { items: Array<Record<string, unknown>> };
+      };
+      rows.push(...body.route.items.filter((row) => row.itemId === itemId));
+    }
+    return rows;
+  }
+
   async function view(id: string): Promise<ShipmentViewResponse> {
     return (await http().get(`/shipments/${id}/view`).expect(200))
       .body as ShipmentViewResponse;
@@ -209,6 +232,7 @@ describe('Shipment summary, view and edits API (integration)', () => {
   describe('GET /shipments (summaries)', () => {
     it('describes each booking by its stores, appointments and items', async () => {
       const routed = await book('R');
+      const itemIds = await itemIdsOf(routed.id);
       const page = (await http().get('/shipments?isRoot=true').expect(200))
         .body as ShipmentPageResponse;
 
@@ -236,13 +260,13 @@ describe('Shipment summary, view and edits API (integration)', () => {
         dropoffAppointment: DROPOFF,
         items: [
           expect.objectContaining({
-            id: routed.itemIds[0],
+            id: itemIds[0],
             itemUnit: 'BOX',
             weight: 2.5,
             weightUnit: 'KG',
           }),
           expect.objectContaining({
-            id: routed.itemIds[1],
+            id: itemIds[1],
             itemUnit: 'PALLET',
           }),
         ],
@@ -301,15 +325,18 @@ describe('Shipment summary, view and edits API (integration)', () => {
         routed.id,
         routed.id,
       ]);
-      expect(body.items.map((item) => item.id)).toEqual(routed.itemIds);
+      expect(body.items.map((item) => item.id)).toEqual(
+        await itemIdsOf(routed.id),
+      );
       expect(body.items[0]).toMatchObject({
         barcode: null,
         description: 'Carton of books',
         itemUnit: 'BOX',
         status: 'CREATED',
         currentLocationId: routed.deliveryInfos[0].locationId,
-        currentShipmentId: routed.id,
+        shipmentId: routed.id,
       });
+      expect(body.items[0]).not.toHaveProperty('currentLegId');
       expect(body.locations.map((location) => location.id).sort()).toEqual(
         routed.deliveryInfos.map((info) => info.locationId).sort(),
       );
@@ -568,9 +595,9 @@ describe('Shipment summary, view and edits API (integration)', () => {
   });
 
   describe('PUT /shipments/:id/items/:itemId', () => {
-    it('saves the item, recalculates the cost and rewrites the route snapshots', async () => {
+    it('saves the item and recalculates the cost; the routes show the new data at once', async () => {
       const routed = await book('R');
-      const itemId = routed.itemIds[1];
+      const [firstId, itemId] = await itemIdsOf(routed.id);
 
       const response = await asAdmin()
         .put(`/shipments/${routed.id}/items/${itemId}`)
@@ -595,10 +622,14 @@ describe('Shipment summary, view and edits API (integration)', () => {
         dimensions: { length: 120, width: 100, height: 90, unit: 'CM' },
       });
 
-      const routes = await routeModel.find().lean<Route[]>();
-      const rows = routes.flatMap((route) =>
-        route.items.filter((row) => row.itemId === itemId),
-      );
+      // The routes store no item data: they read it from the Item.
+      const stored = await routeModel.find().lean<Route[]>();
+      for (const route of stored) {
+        for (const row of route.items) {
+          expect(Object.keys(row).sort()).toEqual(['itemId', 'shipmentId']);
+        }
+      }
+      const rows = await routeRowsOf(itemId);
       expect(rows).toHaveLength(3);
       for (const row of rows) {
         expect(row).toMatchObject({
@@ -609,15 +640,14 @@ describe('Shipment summary, view and edits API (integration)', () => {
           weightUnit: 'KG',
         });
       }
-      const untouched = routes.flatMap((route) =>
-        route.items.filter((row) => row.itemId !== itemId),
-      );
+      const untouched = await routeRowsOf(firstId);
+      expect(untouched).toHaveLength(3);
       expect(untouched.every((row) => row.weight === 2.5)).toBe(true);
     });
 
-    it('removes the description from the item and its snapshot rows with null', async () => {
+    it('removes the description from the item with null; the routes show none either', async () => {
       const routed = await book('R');
-      const itemId = routed.itemIds[0];
+      const [itemId] = await itemIdsOf(routed.id);
 
       const body = (
         await asAdmin()
@@ -629,29 +659,28 @@ describe('Shipment summary, view and edits API (integration)', () => {
       expect(body.items[0]).not.toHaveProperty('description');
       expect(body.items[0]).toMatchObject({ itemUnit: 'BAG', weight: 2.5 });
       expect(body.shipment.cost).toBe(routed.cost);
-      const rows = (await routeModel.find().lean<Route[]>()).flatMap((r) =>
-        r.items.filter((row) => row.itemId === itemId),
-      );
+      const rows = await routeRowsOf(itemId);
       expect(rows.map((row) => [row.itemUnit, row.description])).toEqual([
-        ['BAG', undefined],
-        ['BAG', undefined],
-        ['BAG', undefined],
+        ['BAG', null],
+        ['BAG', null],
+        ['BAG', null],
       ]);
     });
 
     it('answers 404 for an item of another booking', async () => {
       const routed = await book('R');
       const other = await book('O', false);
+      const [otherItemId] = await itemIdsOf(other.id);
 
       const response = await asAdmin()
-        .put(`/shipments/${routed.id}/items/${other.itemIds[0]}`)
+        .put(`/shipments/${routed.id}/items/${otherItemId}`)
         .send({ weight: 5, weightUnit: 'KG' })
         .expect(404);
 
       expect((response.body as { message: string }).message).toBe(
-        `Item ${other.itemIds[0]} is not on booking ${routed.code}`,
+        `Item ${otherItemId} is not on booking ${routed.code}`,
       );
-      const item = await itemModel.findOne({ id: other.itemIds[0] }).lean();
+      const item = await itemModel.findOne({ id: otherItemId }).lean();
       expect(item!.weight).toBe(2.5);
     });
 
@@ -664,9 +693,10 @@ describe('Shipment summary, view and edits API (integration)', () => {
       ],
     ])('rejects %s with 400', async (_case, body, message) => {
       const routed = await book('R');
+      const [itemId] = await itemIdsOf(routed.id);
 
       const response = await asAdmin()
-        .put(`/shipments/${routed.id}/items/${routed.itemIds[0]}`)
+        .put(`/shipments/${routed.id}/items/${itemId}`)
         .send(body)
         .expect(400);
 
@@ -678,13 +708,14 @@ describe('Shipment summary, view and edits API (integration)', () => {
     it('answers 409 when the booking is not CREATED, and leaves the item', async () => {
       const routed = await book('R');
       await setStatus(routed.id, 'AT_DOCK');
+      const [itemId] = await itemIdsOf(routed.id);
 
       await asAdmin()
-        .put(`/shipments/${routed.id}/items/${routed.itemIds[0]}`)
+        .put(`/shipments/${routed.id}/items/${itemId}`)
         .send({ weight: 9, weightUnit: 'KG' })
         .expect(409);
 
-      const item = await itemModel.findOne({ id: routed.itemIds[0] }).lean();
+      const item = await itemModel.findOne({ id: itemId }).lean();
       expect(item!.weight).toBe(2.5);
     });
   });

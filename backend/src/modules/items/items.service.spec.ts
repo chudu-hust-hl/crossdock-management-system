@@ -18,7 +18,6 @@ function event(action: DockEventType): ItemActionEvent {
     routeId: generateUlid(),
     locationId: generateUlid(),
     legId: generateUlid(),
-    rootId: generateUlid(),
   };
 }
 
@@ -39,9 +38,9 @@ describe('ItemsService.applyHandled', () => {
   const write = () => {
     const [filter, update] = updateOne.mock.calls[0] as [
       Record<string, unknown>,
-      { $set: Record<string, unknown> },
+      { $set: Record<string, unknown>; $unset?: Record<string, unknown> },
     ];
-    return { filter, set: update.$set };
+    return { filter, set: update.$set, unset: update.$unset };
   };
 
   it('writes a scan-in only from IN_TRANSIT on the leg of the event', async () => {
@@ -50,13 +49,13 @@ describe('ItemsService.applyHandled', () => {
     expect(write().filter).toMatchObject({
       id: scanIn.itemId,
       status: ItemStatus.IN_TRANSIT,
-      currentShipmentId: scanIn.legId,
+      currentLegId: scanIn.legId,
     });
     expect(write().set).toEqual({
       status: ItemStatus.AT_DOCK,
       currentLocationId: scanIn.locationId,
-      currentShipmentId: scanIn.rootId,
     });
+    expect(write().unset).toEqual({ currentLegId: 1 });
   });
 
   it('writes a scan-out and a pickup only from CREATED or AT_DOCK at the Location', async () => {
@@ -73,26 +72,29 @@ describe('ItemsService.applyHandled', () => {
       });
       expect(write().set).toEqual({
         status: ItemStatus.IN_TRANSIT,
-        currentShipmentId: out.legId,
+        currentLegId: out.legId,
       });
+      expect(write().unset).toBeUndefined();
     }
   });
 
-  it('writes a delivery only from IN_TRANSIT on the leg, and a missing mark unless DELIVERED', async () => {
+  it('writes a delivery only from IN_TRANSIT on the leg, and a missing mark unless DELIVERED or EXCEPTION', async () => {
     const delivery = event(DockEventType.MANUAL_DELIVERY);
     await service.applyHandled(delivery);
     expect(write().filter).toMatchObject({
       status: ItemStatus.IN_TRANSIT,
-      currentShipmentId: delivery.legId,
+      currentLegId: delivery.legId,
     });
     expect(write().set.status).toBe(ItemStatus.DELIVERED);
+    expect(write().unset).toEqual({ currentLegId: 1 });
 
     updateOne.mockClear();
     await service.applyHandled(event(DockEventType.MISSING));
     expect(write().filter).toMatchObject({
-      status: { $ne: ItemStatus.DELIVERED },
+      status: { $nin: [ItemStatus.DELIVERED, ItemStatus.EXCEPTION] },
     });
     expect(write().set).toEqual({ status: ItemStatus.EXCEPTION });
+    expect(write().unset).toBeUndefined();
   });
 
   it('does nothing when the item is already past the action', async () => {
@@ -117,5 +119,56 @@ describe('ItemsService.applyHandled', () => {
     await expect(
       service.applyHandled(event(DockEventType.SCAN_INBOUND)),
     ).rejects.toBeInstanceOf(NotFoundException);
+  });
+});
+
+describe('ItemsService finders by booking', () => {
+  const sort = jest.fn();
+  const find = jest.fn();
+  const aggregate = jest.fn();
+  const model = { find, aggregate } as unknown as Model<Item>;
+  const service = new ItemsService(model, {} as MetadataService);
+
+  beforeEach(() => {
+    jest.resetAllMocks();
+    sort.mockReturnValue({
+      lean: () => ({ exec: () => Promise.resolve(['row']) }),
+    });
+    find.mockReturnValue({ sort });
+  });
+
+  it('reads the Items of one booking in item code order', async () => {
+    await expect(service.findByShipmentId('BOOKING')).resolves.toEqual(['row']);
+    expect(find).toHaveBeenCalledWith({
+      shipmentId: 'BOOKING',
+      deletedAt: null,
+    });
+    expect(sort).toHaveBeenCalledWith({ itemCode: 1 });
+  });
+
+  it('reads the Items of several bookings with one query, and none without ids', async () => {
+    await service.findByShipmentIds(['A', 'B']);
+    expect(find).toHaveBeenCalledWith({
+      shipmentId: { $in: ['A', 'B'] },
+      deletedAt: null,
+    });
+    find.mockClear();
+    await expect(service.findByShipmentIds([])).resolves.toEqual([]);
+    expect(find).not.toHaveBeenCalled();
+  });
+
+  it('counts the Items of each booking', async () => {
+    aggregate.mockReturnValue({
+      exec: () =>
+        Promise.resolve([
+          { _id: 'A', count: 2 },
+          { _id: 'B', count: 5 },
+        ]),
+    });
+    const counts = await service.countByShipmentIds(['A', 'B', 'C']);
+    expect(counts.get('A')).toBe(2);
+    expect(counts.get('B')).toBe(5);
+    expect(counts.has('C')).toBe(false);
+    await expect(service.countByShipmentIds([])).resolves.toEqual(new Map());
   });
 });

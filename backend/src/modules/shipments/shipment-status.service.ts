@@ -101,8 +101,7 @@ export class ShipmentStatusService {
       active.some((row) => {
         const item = items.get(row.itemId);
         return (
-          item?.status === ItemStatus.IN_TRANSIT &&
-          item.currentShipmentId === legId
+          item?.status === ItemStatus.IN_TRANSIT && item.currentLegId === legId
         );
       })
     ) {
@@ -146,7 +145,7 @@ export class ShipmentStatusService {
       this.shipmentModel
         .find({ id: { $in: root.childrenIds }, deletedAt: null })
         .lean<Shipment[]>(),
-      this.itemsService.findByIds(root.itemIds),
+      this.itemsService.findByShipmentId(rootId),
     ]);
     const legStatus = new Map(
       [...children, ...routeLegs].map((leg) => [leg.id, leg.status]),

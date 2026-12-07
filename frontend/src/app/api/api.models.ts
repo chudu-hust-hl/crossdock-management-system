@@ -97,7 +97,6 @@ export interface Shipment {
   customerName?: string;
   /** Whole VND. */
   cost?: number;
-  itemIds: string[];
   deliveryInfos: DeliveryInfo[];
   status: ShipmentStatus;
   metadata?: Record<string, unknown>;
@@ -128,7 +127,7 @@ export interface ShipmentSummary {
   destination: ShipmentEnd | null;
   pickupAppointment: TimeWindow;
   dropoffAppointment: TimeWindow;
-  /** In `itemIds` order. */
+  /** In item code order. */
   items: {
     id: string;
     itemCode: string;
@@ -153,7 +152,10 @@ export interface Item {
   dimensions?: Dimensions;
   status: 'CREATED' | 'IN_TRANSIT' | 'AT_DOCK' | 'DELIVERED' | 'EXCEPTION';
   currentLocationId?: string;
-  currentShipmentId?: string;
+  /** The booking (root shipment) the item belongs to. */
+  shipmentId: string;
+  /** The leg carrying the item; only set while it is IN_TRANSIT. */
+  currentLegId?: string;
 }
 
 export const ROUTE_STATUSES = ['PLANNED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'] as const;
@@ -371,7 +373,7 @@ export interface ShipmentView {
   shipment: Shipment;
   /** Every Location the booking and its legs reference; match by `id`. */
   locations: Location[];
-  /** In `itemIds` order. */
+  /** In item code order. */
   items: Item[];
   /** In `childrenIds` order. */
   children: Shipment[];

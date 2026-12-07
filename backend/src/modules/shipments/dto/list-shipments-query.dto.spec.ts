@@ -20,7 +20,6 @@ describe('ListShipmentsQueryDto', () => {
   it('accepts every filter with ULID references', async () => {
     const ids = {
       parentId: generateUlid(),
-      itemId: generateUlid(),
       locationId: generateUlid(),
     };
 
@@ -35,6 +34,14 @@ describe('ListShipmentsQueryDto', () => {
 
     expect(errors).toEqual([]);
     expect(value).toMatchObject({ ...ids, code: 's-0001', sortBy: 'cost' });
+  });
+
+  it('no longer filters by item: the Item knows its booking', async () => {
+    const { errors } = await validateBody(ListShipmentsQueryDto, {
+      itemId: generateUlid(),
+    });
+
+    expect(errors).toEqual(['property itemId should not exist']);
   });
 
   it.each([
@@ -52,7 +59,6 @@ describe('ListShipmentsQueryDto', () => {
     [{ isRoot: 'yes' }, 'isRoot must be a boolean value'],
     [{ isRoot: '1' }, 'isRoot must be a boolean value'],
     [{ parentId: new Types.ObjectId().toString() }, 'parentId must be a ULID'],
-    [{ itemId: generateUlid().toLowerCase() }, 'itemId must be a ULID'],
     [{ locationId: 'abc' }, 'locationId must be a ULID'],
     [
       { status: 'LOST' },

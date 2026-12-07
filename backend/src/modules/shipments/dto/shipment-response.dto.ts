@@ -70,9 +70,6 @@ export class ShipmentResponse {
   })
   cost?: number;
 
-  @ApiProperty({ type: [String] })
-  itemIds!: string[];
-
   @ApiProperty({ type: [DeliveryInfoResponse] })
   deliveryInfos!: DeliveryInfoResponse[];
 
@@ -120,7 +117,6 @@ export function toShipmentResponse(shipment: Shipment): ShipmentResponse {
     childrenIds: shipment.childrenIds,
     customerName: shipment.customerName,
     cost: shipment.cost,
-    itemIds: shipment.itemIds,
     deliveryInfos: shipment.deliveryInfos.map(toDeliveryInfoResponse),
     status: shipment.status,
     metadata: shipment.metadata,

@@ -39,7 +39,7 @@ describe('ShipmentSchema', () => {
       expect(ShipmentSchema.get('timestamps')).toBe(true);
     });
 
-    it('declares unique id and code plus parent, item, and status query indexes', () => {
+    it('declares unique id and code plus parent and status query indexes', () => {
       const indexes = ShipmentSchema.indexes().map(([fields, options]) => ({
         fields,
         unique: options.unique === true,
@@ -50,11 +50,10 @@ describe('ShipmentSchema', () => {
           { fields: { id: 1 }, unique: true },
           { fields: { code: 1 }, unique: true },
           { fields: { parentId: 1 }, unique: false },
-          { fields: { itemIds: 1 }, unique: false },
           { fields: { status: 1, updatedAt: -1 }, unique: false },
         ]),
       );
-      expect(indexes).toHaveLength(5);
+      expect(indexes).toHaveLength(4);
     });
 
     it('generates id with the shared ULID utility', () => {
@@ -64,15 +63,12 @@ describe('ShipmentSchema', () => {
       });
     });
 
-    it('references parent shipments, children, items, and locations by their ULID id', () => {
+    it('references parent shipments, children, and locations by their ULID id', () => {
       expect(ShipmentSchema.path('parentId').instance).toBe('String');
       expect(ShipmentSchema.path('parentId').options.ref).toBeUndefined();
       expect(ShipmentSchema.path('childrenIds').options).toMatchObject({
         type: [{ type: String, validate: ulidValidator }],
         default: [],
-      });
-      expect(ShipmentSchema.path('itemIds').options).toMatchObject({
-        type: [{ type: String, validate: ulidValidator }],
       });
       expect(DeliveryInfoSchema.path('locationId').instance).toBe('String');
       expect(DeliveryInfoSchema.path('locationId').options).toMatchObject({
@@ -89,7 +85,6 @@ describe('ShipmentSchema', () => {
           code: 'S-0001-1026',
           parentId: objectId,
           childrenIds: [objectId],
-          itemIds: [generateUlid(), objectId],
           deliveryInfos: [
             {
               sequence: 1,
@@ -98,12 +93,7 @@ describe('ShipmentSchema', () => {
             },
           ],
         }),
-      ).toEqual([
-        'childrenIds.0',
-        'deliveryInfos.0.locationId',
-        'itemIds.1',
-        'parentId',
-      ]);
+      ).toEqual(['childrenIds.0', 'deliveryInfos.0.locationId', 'parentId']);
     });
 
     it('does not define obsolete or duplicate sources of truth', () => {
@@ -113,6 +103,7 @@ describe('ShipmentSchema', () => {
         'destinationLocationId',
         'origin',
         'destination',
+        'itemIds',
       ]) {
         expect(ShipmentSchema.path(field)).toBeUndefined();
       }
@@ -138,7 +129,7 @@ describe('ShipmentSchema', () => {
   });
 
   describe('new documents', () => {
-    it('is a root shipment with no items by default', () => {
+    it('is a root shipment with no children by default', () => {
       const shipment = new ShipmentModel({
         code: 'S-0001-1026',
         customerName: 'Cong ty TNHH ABC',
@@ -148,7 +139,6 @@ describe('ShipmentSchema', () => {
       expect(shipment.validateSync()).toBeUndefined();
       expect(shipment.parentId).toBeNull();
       expect(shipment.childrenIds).toEqual([]);
-      expect(shipment.itemIds).toEqual([]);
       expect(shipment.deliveryInfos).toEqual([]);
       expect(shipment.status).toBe(ShipmentStatus.CREATED);
     });
@@ -169,7 +159,6 @@ describe('ShipmentSchema', () => {
         validationErrorPaths({
           ...validShipmentInput(),
           parentId: generateUlid(),
-          itemIds: [generateUlid(), generateUlid()],
         }),
       ).toEqual([]);
     });

@@ -17,12 +17,12 @@ import { Item } from './schemas/item.schema';
 
 /** A new item with every system-assigned value already decided. */
 export type NewItem = CreateItemDto &
-  Pick<Item, 'id' | 'itemCode' | 'currentLocationId' | 'currentShipmentId'>;
+  Pick<Item, 'id' | 'itemCode' | 'shipmentId' | 'currentLocationId'>;
 
 /** The fields of an Item shown in a shipment list row. */
 export type ItemSummary = Pick<
   Item,
-  'id' | 'itemCode' | 'itemUnit' | 'weight' | 'weightUnit'
+  'id' | 'itemCode' | 'itemUnit' | 'weight' | 'weightUnit' | 'shipmentId'
 >;
 
 @Injectable()
@@ -88,7 +88,7 @@ export class ItemsService {
 
   /**
    * The Item half of a handled dock action (docs/scanning-flows.md §4.7): it sets `status`,
-   * `currentLocationId` and `currentShipmentId`. The write only happens from the state the
+   * `currentLocationId` and `currentLegId`. The write only happens from the state the
    * action expects, so a message that arrives twice, or late after the item has moved on,
    * changes nothing and the item never goes backwards:
    *
@@ -97,11 +97,13 @@ export class ItemsService {
    * - missing: the item is not `DELIVERED`.
    */
   async applyHandled(event: ItemActionEvent): Promise<void> {
-    const { expected, changes } = transitionOf(event);
+    const { expected, changes, leavesLeg } = transitionOf(event);
     const result = await this.itemModel
       .updateOne(
         { id: event.itemId, deletedAt: null, ...expected },
-        { $set: changes },
+        leavesLeg
+          ? { $set: changes, $unset: { currentLegId: 1 } }
+          : { $set: changes },
         { runValidators: true },
       )
       .exec();
@@ -122,16 +124,64 @@ export class ItemsService {
       .exec();
   }
 
-  /** Like `findByIds()`, but reads only the fields of `ItemSummary`. */
-  async findSummariesByIds(ids: string[]): Promise<ItemSummary[]> {
-    if (ids.length === 0) {
+  /** The non-deleted Items of one booking, in item code order. */
+  async findByShipmentId(shipmentId: string): Promise<Item[]> {
+    return this.itemModel
+      .find({ shipmentId, deletedAt: null })
+      .sort({ itemCode: 1 })
+      .lean<Item[]>()
+      .exec();
+  }
+
+  /** The non-deleted Items of several bookings, one query, in item code order. */
+  async findByShipmentIds(shipmentIds: string[]): Promise<Item[]> {
+    if (shipmentIds.length === 0) {
+      return [];
+    }
+    return this.itemModel
+      .find({ shipmentId: { $in: shipmentIds }, deletedAt: null })
+      .sort({ itemCode: 1 })
+      .lean<Item[]>()
+      .exec();
+  }
+
+  /** How many Items each of these bookings has. A booking without Items is omitted. */
+  async countByShipmentIds(
+    shipmentIds: string[],
+  ): Promise<Map<string, number>> {
+    if (shipmentIds.length === 0) {
+      return new Map();
+    }
+    const rows = await this.itemModel
+      .aggregate<{ _id: string; count: number }>([
+        { $match: { shipmentId: { $in: shipmentIds }, deletedAt: null } },
+        { $group: { _id: '$shipmentId', count: { $sum: 1 } } },
+      ])
+      .exec();
+    return new Map(rows.map((row) => [row._id, row.count]));
+  }
+
+  /** Like `findByShipmentIds()`, but reads only the fields of `ItemSummary`. */
+  async findSummariesByShipmentIds(
+    shipmentIds: string[],
+  ): Promise<ItemSummary[]> {
+    if (shipmentIds.length === 0) {
       return [];
     }
     return this.itemModel
       .find(
-        { id: { $in: ids }, deletedAt: null },
-        { _id: 0, id: 1, itemCode: 1, itemUnit: 1, weight: 1, weightUnit: 1 },
+        { shipmentId: { $in: shipmentIds }, deletedAt: null },
+        {
+          _id: 0,
+          id: 1,
+          itemCode: 1,
+          itemUnit: 1,
+          weight: 1,
+          weightUnit: 1,
+          shipmentId: 1,
+        },
       )
+      .sort({ itemCode: 1 })
       .lean<ItemSummary[]>()
       .exec();
   }
@@ -204,10 +254,14 @@ export class ItemsService {
   }
 }
 
-/** The state an item must be in for the action, and the values the action writes. */
+/**
+ * The state an item must be in for the action, the values the action writes, and whether
+ * it leaves the leg (`currentLegId` is emptied once the item is no longer on a leg).
+ */
 function transitionOf(event: ItemActionEvent): {
   expected: FilterQuery<Item>;
   changes: Partial<Item>;
+  leavesLeg: boolean;
 } {
   switch (event.action) {
     case DockEventType.MANUAL_PICKUP:
@@ -219,37 +273,41 @@ function transitionOf(event: ItemActionEvent): {
         },
         changes: {
           status: ItemStatus.IN_TRANSIT,
-          currentShipmentId: event.legId,
+          currentLegId: event.legId,
         },
+        leavesLeg: false,
       };
     case DockEventType.SCAN_INBOUND:
       return {
         expected: {
           status: ItemStatus.IN_TRANSIT,
-          currentShipmentId: event.legId,
+          currentLegId: event.legId,
         },
         changes: {
           status: ItemStatus.AT_DOCK,
           currentLocationId: event.locationId,
-          currentShipmentId: event.rootId,
         },
+        leavesLeg: true,
       };
     case DockEventType.MANUAL_DELIVERY:
       return {
         expected: {
           status: ItemStatus.IN_TRANSIT,
-          currentShipmentId: event.legId,
+          currentLegId: event.legId,
         },
         changes: {
           status: ItemStatus.DELIVERED,
           currentLocationId: event.locationId,
-          currentShipmentId: event.rootId,
         },
+        leavesLeg: true,
       };
     case DockEventType.MISSING:
       return {
-        expected: { status: { $ne: ItemStatus.DELIVERED } },
+        expected: {
+          status: { $nin: [ItemStatus.DELIVERED, ItemStatus.EXCEPTION] },
+        },
         changes: { status: ItemStatus.EXCEPTION },
+        leavesLeg: false,
       };
   }
 }

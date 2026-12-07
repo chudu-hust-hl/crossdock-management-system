@@ -7,15 +7,15 @@ import { MetadataModule } from '../metadata/metadata.module';
 import { RoutesModule } from '../routes/routes.module';
 import { ShipmentsModule } from '../shipments/shipments.module';
 import { UsersModule } from '../users/users.module';
-import { DockTaskConsumer } from './dock-task.consumer';
+import { ItemHandledConsumer } from './item-handled.consumer';
 import { DockTasksController } from './dock-tasks.controller';
 import { DockTasksService } from './dock-tasks.service';
 import { DockTask, DockTaskSchema } from './schemas/dock-task.schema';
 
 /**
- * The dock actions and the consumer of `dock.task.completed`. It owns `dock_tasks` and
+ * The dock actions and the consumer of `dock.item.handled`. It owns `dock_tasks` and
  * registers no other model: items, routes and shipments are read and written through
- * their own services and their own consumers (docs/architecture.md §3).
+ * their own services (docs/architecture.md §3).
  */
 @Module({
   imports: [
@@ -32,6 +32,6 @@ import { DockTask, DockTaskSchema } from './schemas/dock-task.schema';
     UsersModule,
   ],
   controllers: [DockTasksController],
-  providers: [DockTasksService, DockTaskConsumer],
+  providers: [DockTasksService, ItemHandledConsumer],
 })
 export class DockTasksModule {}

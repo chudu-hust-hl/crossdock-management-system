@@ -31,7 +31,7 @@ export class ShipmentViewResponse {
 
   @ApiProperty({
     type: [ItemResponse],
-    description: "The root's Items, in `itemIds` order.",
+    description: "The booking's Items, in item code order.",
   })
   items!: ItemResponse[];
 
@@ -60,11 +60,21 @@ export interface ShipmentView {
 export function toShipmentViewResponse(
   view: ShipmentView,
 ): ShipmentViewResponse {
+  const legIds = new Set(view.children.map((child) => child.id));
   return {
     shipment: toShipmentResponse(view.shipment),
     locations: view.locations.map(toLocationResponse),
     items: view.items.map(toItemResponse),
     children: view.children.map(toShipmentResponse),
-    routes: view.routes.map(toRouteResponse),
+    // Only the rows of this booking's legs: a shared route also carries other bookings.
+    routes: view.routes.map((route) =>
+      toRouteResponse(
+        {
+          ...route,
+          items: route.items.filter((row) => legIds.has(row.shipmentId)),
+        },
+        view.items,
+      ),
+    ),
   };
 }

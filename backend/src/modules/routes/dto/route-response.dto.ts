@@ -5,6 +5,7 @@ import { DeliveryPointType } from '../../../common/enums/delivery-point-type.enu
 import { TimeWindow } from '../../../common/schemas/time-window.schema';
 import { ItemUnit } from '../../items/enums/item-unit.enum';
 import { WeightUnit } from '../../items/enums/weight-unit.enum';
+import { Item } from '../../items/schemas/item.schema';
 import { RouteSlot } from '../enums/route-slot.enum';
 import { RouteStatus } from '../enums/route-status.enum';
 import { RouteItem } from '../schemas/route-item.schema';
@@ -37,7 +38,7 @@ export class RouteStopResponse {
   status!: DeliveryPointStatus;
 }
 
-/** One row of the route's item snapshot, as far as a booking view needs it. */
+/** One item on one leg of the route, with the item's own data. */
 export class RouteItemResponse {
   @ApiProperty({ description: 'ULID of the Item.' })
   itemId!: string;
@@ -52,7 +53,7 @@ export class RouteItemResponse {
     type: String,
     nullable: true,
     example: 'B-0001-1026',
-    description: 'Absent until the first inbound copies it onto this row.',
+    description: 'Absent until the first inbound assigns it.',
   })
   barcode?: string | null;
 
@@ -122,7 +123,15 @@ export class RouteResponse {
   items!: RouteItemResponse[];
 }
 
-export function toRouteResponse(route: Route): RouteResponse {
+/**
+ * The route as the API returns it. The data of each row's item comes from `items`; a row
+ * whose item is not in `items` is left out.
+ */
+export function toRouteResponse(
+  route: Route,
+  items: readonly Item[],
+): RouteResponse {
+  const itemsById = new Map(items.map((item) => [item.id, item]));
   return {
     id: route.id,
     routeNumber: route.routeNumber,
@@ -136,7 +145,10 @@ export function toRouteResponse(route: Route): RouteResponse {
     toLocationId: route.toLocationId,
     shipmentIds: route.shipmentIds,
     stops: route.stops.map(toRouteStopResponse),
-    items: route.items.map(toRouteItemResponse),
+    items: route.items.flatMap((row) => {
+      const item = itemsById.get(row.itemId);
+      return item ? [toRouteItemResponse(row, item)] : [];
+    }),
   };
 }
 
@@ -152,16 +164,16 @@ function toRouteStopResponse(stop: RouteStop): RouteStopResponse {
   };
 }
 
-function toRouteItemResponse(item: RouteItem): RouteItemResponse {
+function toRouteItemResponse(row: RouteItem, item: Item): RouteItemResponse {
   return {
-    itemId: item.itemId,
-    shipmentId: item.shipmentId,
+    itemId: row.itemId,
+    shipmentId: row.shipmentId,
     itemCode: item.itemCode,
     barcode: item.barcode ?? null,
     description: item.description ?? null,
     itemUnit: item.itemUnit,
-    weight: item.weight,
-    weightUnit: item.weightUnit,
+    weight: item.weight ?? 0,
+    weightUnit: item.weightUnit ?? WeightUnit.KG,
   };
 }
 

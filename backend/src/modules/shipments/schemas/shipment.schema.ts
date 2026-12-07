@@ -84,10 +84,6 @@ export class Shipment {
   })
   cost?: number;
 
-  /** ULID `id`s of the Items in this shipment or segment. */
-  @Prop({ type: [{ type: String, validate: ulidValidator }], default: [] })
-  itemIds!: string[];
-
   @Prop({
     type: [DeliveryInfoSchema],
     default: [],
@@ -120,5 +116,4 @@ export class Shipment {
 export const ShipmentSchema = SchemaFactory.createForClass(Shipment);
 
 ShipmentSchema.index({ parentId: 1 });
-ShipmentSchema.index({ itemIds: 1 });
 ShipmentSchema.index({ status: 1, updatedAt: -1 });

@@ -108,8 +108,8 @@ export class ShipmentsService {
           ...item,
           id: writes.createdItemIds[index],
           itemCode: itemCodes[index],
+          shipmentId,
           currentLocationId: pickup.id,
-          currentShipmentId: shipmentId,
         })),
       );
 
@@ -120,7 +120,6 @@ export class ShipmentsService {
           customerName: dto.customerName,
           cost,
           parentId: null,
-          itemIds: writes.createdItemIds,
           deliveryInfos: [
             deliveryInfo(1, pickup, DeliveryPointType.PICKUP, dto.pickup),
             deliveryInfo(2, dropoff, DeliveryPointType.DROPOFF, dto.dropoff),
@@ -207,7 +206,6 @@ export class ShipmentsService {
           id: generateUlid(),
           code: codes[codeIndex],
           parentId: root.id,
-          itemIds: [...root.itemIds],
           status: ShipmentStatus.CREATED,
           deliveryInfos: [childPoint(1, from), childPoint(2, to)],
         };
@@ -262,10 +260,11 @@ export class ShipmentsService {
         .filter((info) => info.type !== DeliveryPointType.TRANSIT)
         .map((info) => info.locationId),
     );
-    const itemIds = page.items.flatMap((shipment) => shipment.itemIds);
     const [locations, items] = await Promise.all([
       this.locationsService.findSummariesByIds(unique(locationIds)),
-      this.itemsService.findSummariesByIds(unique(itemIds)),
+      this.itemsService.findSummariesByShipmentIds(
+        page.items.map((shipment) => shipment.id),
+      ),
     ]);
     return { page, locations, items };
   }
@@ -291,12 +290,6 @@ export class ShipmentsService {
       .lean<{ id: string; code: string }[]>()
       .exec();
     return new Map(shipments.map((shipment) => [shipment.id, shipment.code]));
-  }
-
-  /** The booking a leg (child shipment) belongs to. A root is its own booking. */
-  async rootIdOf(legId: string): Promise<string> {
-    const leg = await this.findById(legId);
-    return leg.parentId ?? leg.id;
   }
 
   /** The leg after this one in the booking's path order, or `null` for the last leg. */
@@ -330,7 +323,7 @@ export class ShipmentsService {
     const shipment = await this.findRootById(id);
     const [children, items, routes] = await Promise.all([
       this.findChildren(shipment),
-      this.itemsService.findByIds(shipment.itemIds),
+      this.itemsService.findByShipmentId(shipment.id),
       this.routesService.findForShipments(shipment.childrenIds),
     ]);
     const locationIds = [shipment, ...children].flatMap((s) =>
@@ -342,7 +335,7 @@ export class ShipmentsService {
     return {
       shipment,
       locations,
-      items: inIdOrder(items, shipment.itemIds),
+      items,
       children,
       routes,
     };
@@ -378,7 +371,6 @@ export class ShipmentsService {
         parentId: query.isRoot ? null : { $ne: null },
       }),
       ...(query.parentId && { parentId: query.parentId }),
-      ...(query.itemId && { itemIds: query.itemId }),
       ...(query.locationId && {
         'deliveryInfos.locationId': query.locationId,
       }),

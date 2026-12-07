@@ -66,14 +66,6 @@ export class ListShipmentsQueryDto extends PaginationQueryDto {
   parentId?: string;
 
   @ApiPropertyOptional({
-    description: 'Only shipments that contain this Item (ULID).',
-    example: ULID_EXAMPLE,
-  })
-  @IsOptional()
-  @IsUlid()
-  itemId?: string;
-
-  @ApiPropertyOptional({
     description:
       'Only shipments with a delivery point (pickup, transit or drop-off) at this Location (ULID).',
     example: ULID_EXAMPLE,

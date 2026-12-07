@@ -169,8 +169,9 @@ describe('Shipments API (integration)', () => {
     };
   }
 
-  function findItem(id: string) {
-    return itemModel.findOne({ id }).lean<Item>();
+  /** The Items of a booking, in item code order. */
+  function itemsOf(shipmentId: string) {
+    return itemModel.find({ shipmentId }).sort({ itemCode: 1 }).lean<Item[]>();
   }
 
   function findStore(name: string) {
@@ -228,8 +229,8 @@ describe('Shipments API (integration)', () => {
       const shipment = response.body as ShipmentResponse;
 
       const pickup = await findStore('Store A');
-      expect(shipment.itemIds).toHaveLength(2);
-      const items = await Promise.all(shipment.itemIds.map(findItem));
+      const items = await itemsOf(shipment.id);
+      expect(items).toHaveLength(2);
       expect(items[0]).toMatchObject({
         itemCode: code('T', 1),
         itemUnit: 'BOX',
@@ -239,15 +240,16 @@ describe('Shipments API (integration)', () => {
         dimensions: { length: 40, width: 30, height: 20, unit: 'CM' },
         status: 'CREATED',
         currentLocationId: pickup!.id,
-        currentShipmentId: shipment.id,
+        shipmentId: shipment.id,
         deletedAt: null,
       });
       expect(items[1]).toMatchObject({
         itemCode: code('T', 2),
         itemUnit: 'PALLET',
         currentLocationId: pickup!.id,
-        currentShipmentId: shipment.id,
+        shipmentId: shipment.id,
       });
+      expect(items[0].currentLegId).toBeUndefined();
       expect(await itemModel.countDocuments()).toBe(2);
     });
 
@@ -256,8 +258,9 @@ describe('Shipments API (integration)', () => {
       const { id } = response.body as ShipmentResponse;
 
       const stored = await shipmentModel.findOne({ id }).lean<Shipment>();
+      const items = await itemsOf(id);
       const references = [
-        ...stored!.itemIds,
+        ...items.map((item) => item.shipmentId),
         ...stored!.deliveryInfos.map((info) => info.locationId),
       ];
       expect(references).toHaveLength(4);
@@ -283,20 +286,20 @@ describe('Shipments API (integration)', () => {
         }),
       ).expect(201);
 
-      const firstIds = (first.body as ShipmentResponse).itemIds;
-      const secondIds = (second.body as ShipmentResponse).itemIds;
-      expect(secondIds.some((id) => firstIds.includes(id))).toBe(false);
+      const firstItems = await itemsOf((first.body as ShipmentResponse).id);
+      const secondItems = await itemsOf((second.body as ShipmentResponse).id);
+      const firstIds = firstItems.map((item) => item.id);
+      expect(secondItems.some((item) => firstIds.includes(item.id))).toBe(
+        false,
+      );
+      expect(firstItems).toHaveLength(2);
+      expect(secondItems).toHaveLength(2);
       expect(await itemModel.countDocuments()).toBe(4);
-      for (const id of firstIds) {
-        expect(await findItem(id)).toMatchObject({
-          currentShipmentId: (first.body as ShipmentResponse).id,
-        });
-      }
     });
 
     it('gives concurrent bookings distinct codes and creates each store once', async () => {
       const responses = await Promise.all(
-        [1, 2, 3, 4, 5].map((n) =>
+        [1, 2, 3, 4, 5].map(() =>
           post(
             bookingBody({
               items: [newItem(), newItem()],
@@ -545,7 +548,9 @@ describe('Shipments API (integration)', () => {
 
       const retry = await post(bookingBody()).expect(201);
 
-      expect((retry.body as ShipmentResponse).itemIds).toHaveLength(2);
+      expect(await itemsOf((retry.body as ShipmentResponse).id)).toHaveLength(
+        2,
+      );
     });
 
     it('keeps a new store that another shipment started using in the meantime', async () => {
@@ -746,7 +751,7 @@ describe('Shipments API (integration)', () => {
       expect(stored!.deliveryInfos.map((info) => info.sequence)).toEqual([
         1, 2, 3, 4,
       ]);
-      expect(stored!.itemIds).toEqual(shipment.itemIds);
+      expect(await itemsOf(shipment.id)).toHaveLength(2);
 
       const children = await childrenInOrder(shipment.id);
       expect(shipment.childrenIds).toEqual(children.map((child) => child.id));
@@ -758,7 +763,6 @@ describe('Shipments API (integration)', () => {
       for (const child of children) {
         expect(child).toMatchObject({
           parentId: shipment.id,
-          itemIds: shipment.itemIds,
           status: 'CREATED',
           childrenIds: [],
         });
@@ -793,10 +797,8 @@ describe('Shipments API (integration)', () => {
       );
       expect(await shipmentModel.countDocuments()).toBe(4);
       expect(await itemModel.countDocuments()).toBe(2);
-      for (const itemId of shipment.itemIds) {
-        expect(await findItem(itemId)).toMatchObject({
-          currentShipmentId: shipment.id,
-        });
+      for (const item of await itemsOf(shipment.id)) {
+        expect(item).toMatchObject({ shipmentId: shipment.id });
       }
     });
 
@@ -959,31 +961,13 @@ describe('Shipments API (integration)', () => {
         }
       }
 
-      async function itemSnapshots(child: Shipment) {
-        const items = await itemModel
-          .find({ id: { $in: child.itemIds } })
-          .lean<Item[]>();
-        const byId = new Map(items.map((item) => [item.id, item]));
-        return child.itemIds.map((id) => {
-          const item = byId.get(id)!;
-          return {
-            itemId: item.id,
-            shipmentId: child.id,
-            itemCode: item.itemCode,
-            ...(item.barcode ? { barcode: item.barcode } : {}),
-            ...(item.description ? { description: item.description } : {}),
-            itemUnit: item.itemUnit,
-            weight: item.weight,
-            weightUnit: item.weightUnit,
-          };
-        });
+      /** The rows a leg has on its route: its booking's items, one row each. */
+      async function itemRows(child: Shipment) {
+        const items = await itemsOf(child.parentId!);
+        return items.map((item) => ({ itemId: item.id, shipmentId: child.id }));
       }
 
-      function bookingBetween(
-        pickupName: string,
-        dropoffName: string,
-        barcodePrefix: string,
-      ) {
+      function bookingBetween(pickupName: string, dropoffName: string) {
         const body = withProvinces('Hanoi', 'Ho Chi Minh City');
         body.pickup.location.name = pickupName;
         body.pickup.location.contactName = pickupName;
@@ -1053,20 +1037,13 @@ describe('Shipments API (integration)', () => {
           [hubToHub.id],
           [hubToHub.id],
         ]);
-        expect(trunk.items).toEqual(await itemSnapshots(hubToHub));
-        expect(
-          trunk.items.every(
-            (item) => !('status' in item) && !('currentLocationId' in item),
-          ),
-        ).toBe(true);
+        expect(trunk.items).toEqual(await itemRows(hubToHub));
         expectPlaceholders(routes);
         expect(routes.flatMap((route) => route.shipmentIds)).not.toContain(
           shipment.id,
         );
-        for (const itemId of shipment.itemIds) {
-          expect(await findItem(itemId)).toMatchObject({
-            currentShipmentId: shipment.id,
-          });
+        for (const item of await itemsOf(shipment.id)) {
+          expect(item).toMatchObject({ shipmentId: shipment.id });
         }
       });
 
@@ -1076,10 +1053,10 @@ describe('Shipments API (integration)', () => {
         const hcmcDock = await crossDock('HCMC Cross-Dock', 'Ho Chi Minh City');
 
         const first = (
-          await post(bookingBetween('Store A', 'Store B', 'BC-A')).expect(201)
+          await post(bookingBetween('Store A', 'Store B')).expect(201)
         ).body as ShipmentResponse;
         const second = (
-          await post(bookingBetween('Store C', 'Store D', 'BC-B')).expect(201)
+          await post(bookingBetween('Store C', 'Store D')).expect(201)
         ).body as ShipmentResponse;
         const firstHub = (await childrenInOrder(first.id))[1];
         const secondHub = (await childrenInOrder(second.id))[1];
@@ -1099,8 +1076,8 @@ describe('Shipments API (integration)', () => {
           [firstHub.id, secondHub.id],
         ]);
         expect(lane[0].items).toEqual([
-          ...(await itemSnapshots(firstHub)),
-          ...(await itemSnapshots(secondHub)),
+          ...(await itemRows(firstHub)),
+          ...(await itemRows(secondHub)),
         ]);
         expect(routes.filter((route) => route.slot == null)).toHaveLength(4);
         expect(routes).toHaveLength(5);

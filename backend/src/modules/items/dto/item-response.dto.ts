@@ -40,6 +40,11 @@ export class ItemResponse {
   @ApiPropertyOptional({ type: DimensionsDto })
   dimensions?: Dimensions;
 
+  @ApiProperty({
+    description: 'ULID of the booking (root shipment) of the item.',
+  })
+  shipmentId!: string;
+
   @ApiProperty({ enum: ItemStatus, enumName: 'ItemStatus' })
   status!: ItemStatus;
 
@@ -47,9 +52,10 @@ export class ItemResponse {
   currentLocationId?: string;
 
   @ApiPropertyOptional({
-    description: 'ULID of the Shipment currently carrying it.',
+    description:
+      'ULID of the leg carrying it; only set while it is IN_TRANSIT.',
   })
-  currentShipmentId?: string;
+  currentLegId?: string;
 }
 
 export function toItemResponse(item: Item): ItemResponse {
@@ -64,6 +70,7 @@ export function toItemResponse(item: Item): ItemResponse {
     dimensions: item.dimensions,
     status: item.status,
     currentLocationId: item.currentLocationId,
-    currentShipmentId: item.currentShipmentId,
+    currentLegId: item.currentLegId,
+    shipmentId: item.shipmentId,
   };
 }

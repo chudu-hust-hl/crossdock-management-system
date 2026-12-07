@@ -382,7 +382,6 @@ describe('Swagger document', () => {
       '401',
       '403',
       '404',
-      '409',
       '413',
       '503',
     ]);
@@ -427,6 +426,13 @@ describe('Swagger document', () => {
       $ref: '#/components/schemas/BarcodeResponse',
     });
     expect(schema('ItemResponse').required).not.toContain('barcode');
+    expect(Object.keys(schema('ItemResponse').properties!)).toEqual(
+      expect.arrayContaining(['shipmentId', 'currentLegId']),
+    );
+    expect(schema('ItemResponse').properties).not.toHaveProperty(
+      'currentShipmentId',
+    );
+    expect(schema('ItemResponse').required).toContain('shipmentId');
     expect(schema('RouteItemResponse').required ?? []).not.toContain('barcode');
     expect(body('/dock-tasks/scan').content).toEqual({
       'application/json': {
@@ -609,7 +615,6 @@ describe('Swagger document', () => {
       'customerName',
       'isRoot',
       'parentId',
-      'itemId',
       'locationId',
       'sortBy',
       'sortOrder',
@@ -801,10 +806,11 @@ describe('Swagger document', () => {
         'code',
         'customerName',
         'cost',
-        'itemIds',
         'deliveryInfos',
       ]),
     );
+    // The Items know their booking; the shipment no longer lists them.
+    expect(properties).not.toContain('itemIds');
     expect(properties).not.toContain('_id');
     expect(properties).not.toContain('deletedAt');
   });

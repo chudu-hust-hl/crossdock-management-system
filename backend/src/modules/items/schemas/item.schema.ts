@@ -57,6 +57,15 @@ export class Item {
   })
   barcode?: string;
 
+  /** ULID `id` of the booking (root shipment) this item belongs to. Never changes. */
+  @Prop({
+    type: String,
+    required: true,
+    immutable: true,
+    validate: ulidValidator,
+  })
+  shipmentId!: string;
+
   @Prop({ type: String, trim: true })
   description?: string;
 
@@ -76,9 +85,12 @@ export class Item {
   @Prop({ type: String, validate: ulidValidator })
   currentLocationId?: string;
 
-  /** ULID `id` of the Shipment (segment) currently carrying the item. */
+  /**
+   * ULID `id` of the leg (child shipment) that is carrying the item. Only set while the
+   * item is `IN_TRANSIT`; empty while it waits, at a dock, or after delivery.
+   */
   @Prop({ type: String, validate: ulidValidator })
-  currentShipmentId?: string;
+  currentLegId?: string;
 
   @Prop({ type: Number, min: 0 })
   weight?: number;
@@ -109,3 +121,4 @@ export class Item {
 export const ItemSchema = SchemaFactory.createForClass(Item);
 
 ItemSchema.index({ currentLocationId: 1, status: 1 });
+ItemSchema.index({ shipmentId: 1 });

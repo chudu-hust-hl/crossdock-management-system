@@ -66,7 +66,6 @@ describe('ShipmentEditsService checks before writing', () => {
     id: generateUlid(),
     code: 'S-0001-1026',
     status: ShipmentStatus.CREATED,
-    itemIds: [itemId],
     childrenIds: [],
     deliveryInfos: [],
   };
@@ -76,14 +75,13 @@ describe('ShipmentEditsService checks before writing', () => {
     updateOne: jest.fn(),
   };
   const itemsService = {
-    findByIds: jest
+    findByShipmentId: jest
       .fn()
       .mockResolvedValue([{ id: itemId, weight: 1, weightUnit: 'KG' }]),
     correct: jest.fn(),
   };
   const routesService = {
     setDedicatedRouteAppointment: jest.fn(),
-    updateItemSnapshots: jest.fn(),
   };
   const costService = { calculate: jest.fn() };
   const shipmentsService = { findRootById: jest.fn() };
@@ -104,7 +102,6 @@ describe('ShipmentEditsService checks before writing', () => {
     expect(shipmentModel.updateOne).not.toHaveBeenCalled();
     expect(itemsService.correct).not.toHaveBeenCalled();
     expect(routesService.setDedicatedRouteAppointment).not.toHaveBeenCalled();
-    expect(routesService.updateItemSnapshots).not.toHaveBeenCalled();
   });
 
   it.each([

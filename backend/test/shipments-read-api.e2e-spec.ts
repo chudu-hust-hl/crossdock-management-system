@@ -31,9 +31,6 @@ process.env.PRICING_FEE_PER_KG = '3000';
 const STORE_A = generateUlid();
 const STORE_B = generateUlid();
 const CROSS_DOCK = generateUlid();
-const ITEM_1 = generateUlid();
-const ITEM_2 = generateUlid();
-const ITEM_3 = generateUlid();
 
 function stops(...locationIds: string[]) {
   return locationIds.map((locationId, index) => ({
@@ -99,7 +96,6 @@ describe('Shipments read API (integration)', () => {
         code: 'S-0001-1026',
         customerName: 'Cong ty TNHH ABC',
         cost: 40500,
-        itemIds: [ITEM_1, ITEM_2],
         deliveryInfos: stops(STORE_A, STORE_B),
       },
       '2026-10-01T00:00:00Z',
@@ -110,7 +106,6 @@ describe('Shipments read API (integration)', () => {
         customerName: 'Cong ty XYZ',
         cost: 25000,
         status: 'IN_TRANSIT',
-        itemIds: [ITEM_3],
         deliveryInfos: stops(STORE_A, CROSS_DOCK, STORE_B),
       },
       '2026-10-02T00:00:00Z',
@@ -120,7 +115,6 @@ describe('Shipments read API (integration)', () => {
         code: 'S-0003-1026',
         parentId: rootId,
         status: 'IN_TRANSIT',
-        itemIds: [ITEM_1, ITEM_2],
         deliveryInfos: stops(STORE_A, CROSS_DOCK),
       },
       '2026-10-03T00:00:00Z',
@@ -129,7 +123,6 @@ describe('Shipments read API (integration)', () => {
       {
         code: 'S-0004-1026',
         parentId: rootId,
-        itemIds: [ITEM_1, ITEM_2],
         deliveryInfos: stops(CROSS_DOCK, STORE_B),
       },
       '2026-10-04T00:00:00Z',
@@ -139,7 +132,6 @@ describe('Shipments read API (integration)', () => {
         code: 'S-0005-1026',
         customerName: 'Cong ty ABC (deleted)',
         cost: 30000,
-        itemIds: [ITEM_1],
         deliveryInfos: stops(STORE_A, STORE_B),
         deletedAt: new Date(),
       },
@@ -185,7 +177,6 @@ describe('Shipments read API (integration)', () => {
       ['?customerName=abc', ['S-0001-1026']],
       ['?isRoot=true', ['S-0002-1026', 'S-0001-1026']],
       ['?isRoot=false', ['S-0004-1026', 'S-0003-1026']],
-      [`?itemId=${ITEM_1}`, ['S-0004-1026', 'S-0003-1026', 'S-0001-1026']],
       [
         `?locationId=${CROSS_DOCK}`,
         ['S-0004-1026', 'S-0003-1026', 'S-0002-1026'],
@@ -246,9 +237,9 @@ describe('Shipments read API (integration)', () => {
 
     it.each([
       [
-        'an ObjectId as itemId',
+        'the removed itemId filter',
         `?itemId=${new Types.ObjectId().toString()}`,
-        'itemId must be a ULID',
+        'property itemId should not exist',
       ],
       [
         'an unknown status',
@@ -292,7 +283,6 @@ describe('Shipments read API (integration)', () => {
         parentId: null,
         customerName: 'Cong ty TNHH ABC',
         cost: 40500,
-        itemIds: [ITEM_1, ITEM_2],
         status: 'CREATED',
       });
       expect(shipment.deliveryInfos.map((info) => info.locationId)).toEqual([
@@ -330,9 +320,7 @@ describe('Shipments read API (integration)', () => {
               to: '2026-10-29T17:00:00+07:00',
             },
           },
-          items: [
-            { itemUnit: 'BAG', weight: 1, weightUnit: 'KG' },
-          ],
+          items: [{ itemUnit: 'BAG', weight: 1, weightUnit: 'KG' }],
         })
         .expect(201);
       const { routingStoppedReason, ...bookedShipment } =

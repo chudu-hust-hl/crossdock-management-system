@@ -13,6 +13,7 @@ function validItemInput() {
   return {
     itemCode: 'T-0001-1026',
     itemUnit: ItemUnit.BOX,
+    shipmentId: generateUlid(),
   };
 }
 
@@ -45,9 +46,10 @@ describe('ItemSchema', () => {
             unique: false,
             sparse: false,
           },
+          { fields: { shipmentId: 1 }, unique: false, sparse: false },
         ]),
       );
-      expect(indexes).toHaveLength(4);
+      expect(indexes).toHaveLength(5);
     });
 
     it('generates id with the shared ULID utility', () => {
@@ -57,8 +59,8 @@ describe('ItemSchema', () => {
       });
     });
 
-    it('references Location and Shipment by their ULID id', () => {
-      for (const field of ['currentLocationId', 'currentShipmentId']) {
+    it('references the Location, the booking and the leg by their ULID id', () => {
+      for (const field of ['currentLocationId', 'shipmentId', 'currentLegId']) {
         expect(ItemSchema.path(field).instance).toBe('String');
         expect(ItemSchema.path(field).options).toMatchObject({
           validate: ulidValidator,
@@ -72,16 +74,17 @@ describe('ItemSchema', () => {
         validationErrorPaths({
           ...validItemInput(),
           currentLocationId: generateUlid(),
-          currentShipmentId: generateUlid(),
+          currentLegId: generateUlid(),
         }),
       ).toEqual([]);
       expect(
         validationErrorPaths({
           ...validItemInput(),
           currentLocationId: '507f1f77bcf86cd799439011',
-          currentShipmentId: '507f1f77bcf86cd799439011',
+          shipmentId: '507f1f77bcf86cd799439011',
+          currentLegId: '507f1f77bcf86cd799439011',
         }),
-      ).toEqual(['currentLocationId', 'currentShipmentId']);
+      ).toEqual(['currentLegId', 'currentLocationId', 'shipmentId']);
     });
 
     it('embeds dimensions without an _id and stores no shipment history', () => {
@@ -109,8 +112,12 @@ describe('ItemSchema', () => {
       expect(item.dimensions).toBeUndefined();
     });
 
-    it('requires itemCode and itemUnit, and leaves barcode unset', () => {
-      expect(validationErrorPaths({})).toEqual(['itemCode', 'itemUnit']);
+    it('requires itemCode, itemUnit and shipmentId, and leaves barcode unset', () => {
+      expect(validationErrorPaths({})).toEqual([
+        'itemCode',
+        'itemUnit',
+        'shipmentId',
+      ]);
       expect(new ItemModel(validItemInput()).barcode).toBeUndefined();
     });
 

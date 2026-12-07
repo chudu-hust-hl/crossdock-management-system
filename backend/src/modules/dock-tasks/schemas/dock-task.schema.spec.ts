@@ -58,14 +58,13 @@ describe('DockTaskSchema', () => {
             unique: false,
           },
           { fields: { shipmentId: 1, type: 1, status: 1 }, unique: false },
-          { fields: { status: 1, committedAt: 1 }, unique: false },
           {
             fields: { itemId: 1, routeId: 1, locationId: 1, type: 1 },
             unique: false,
           },
         ]),
       );
-      expect(indexes).toHaveLength(7);
+      expect(indexes).toHaveLength(6);
     });
 
     it('generates id with the shared ULID utility', () => {
