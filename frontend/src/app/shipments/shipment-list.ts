@@ -2,7 +2,7 @@ import { DecimalPipe } from '@angular/common';
 import { Component, computed, inject, signal } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import { of, switchMap } from 'rxjs';
+import { switchMap } from 'rxjs';
 import { SHIPMENT_STATUSES, ShipmentEnd, ShipmentSummary } from '../api/api.models';
 import { ApiService, errorMessage } from '../api/api.service';
 import { load, LOADING } from '../api/load-state';
@@ -13,9 +13,6 @@ import { windowLabel } from '../shared/time-window';
 
 /** Query parameters of `GET /shipments` offered as filters. */
 const FILTERS = ['code', 'customerName', 'status'] as const;
-
-/** The list shows bookings (root shipments) only; this is always in the URL. */
-const ROOTS_ONLY = { isRoot: 'true' };
 
 /** Items shown by name in a row; the rest are counted as "+N". */
 const ITEMS_SHOWN = 3;
@@ -45,24 +42,10 @@ export class ShipmentList {
   protected readonly params = toSignal(this.route.queryParamMap, {
     requireSync: true,
   });
-  /**
-   * Every change of the URL query (filters, page) requests the list again. A URL
-   * without `isRoot=true` is first replaced by one with it, which then loads.
-   */
+  /** Every change of the URL query (filters, page) requests the list again. */
   protected readonly state = toSignal(
     this.route.queryParamMap.pipe(
-      switchMap((params) => {
-        if (params.get('isRoot') !== 'true') {
-          void this.router.navigate([], {
-            relativeTo: this.route,
-            queryParams: ROOTS_ONLY,
-            queryParamsHandling: 'merge',
-            replaceUrl: true,
-          });
-          return of(LOADING);
-        }
-        return load(this.api.getShipments(queryFromUrl(params, [...FILTERS, 'isRoot'])));
-      }),
+      switchMap((params) => load(this.api.getShipments(queryFromUrl(params, FILTERS)))),
     ),
     { initialValue: LOADING },
   );
@@ -71,13 +54,13 @@ export class ShipmentList {
     event.preventDefault();
     void this.router.navigate([], {
       relativeTo: this.route,
-      queryParams: { ...filtersFromForm(event.target as HTMLFormElement, FILTERS), ...ROOTS_ONLY },
+      queryParams: filtersFromForm(event.target as HTMLFormElement, FILTERS),
       queryParamsHandling: 'merge',
     });
   }
 
   protected clear(): void {
-    void this.router.navigate([], { relativeTo: this.route, queryParams: ROOTS_ONLY });
+    void this.router.navigate([], { relativeTo: this.route, queryParams: {} });
   }
 
   protected downloadTemplate(): void {

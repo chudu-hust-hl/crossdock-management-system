@@ -151,18 +151,18 @@ Who may call an endpoint:
 | Endpoint | Who |
 | --- | --- |
 | `POST /auth/login`, `GET /health`, Swagger `/docs` and `/docs-json` | Anyone, no token |
-| `GET /locations`, `GET /locations/:id`, `GET /shipments`, `GET /shipments/:id`, `GET /shipments/:id/view` | Anyone, no token, until the frontend has a login screen |
+| `GET /locations`, `GET /locations/:id`, `GET /shipments`, `GET /shipments/:id` | Anyone, no token, until the frontend has a login screen |
 | `POST /locations` | `SYS_ADMIN` |
-| `POST /shipments/book` and the three booking `PUT`s | `SYS_ADMIN` or `ADMIN` |
+| `POST /shipments/book` and `PUT /shipments/:id` | `SYS_ADMIN` or `ADMIN` |
 | `GET /shipments/book/template`, `POST /shipments/book/import`, `GET /shipments/book/imports/:id` | `SYS_ADMIN` or `ADMIN`. One Excel file books many one-item shipments for the customer named in that file. The file has no barcode. Each booked row is planned on `shipment.booked` ([`business-workflows.md` §4.5](./business-workflows.md#45-bulk-booking-from-excel)). |
 | `POST /users`, `GET /users`, `GET /users/:id`, `PUT /users/:id` | `SYS_ADMIN` |
-| `POST /dock-tasks/pickup`, `POST /dock-tasks/delivery` | `SYS_ADMIN` or `DOCK_MANAGER` |
+| `POST /dock-tasks/confirm` | `SYS_ADMIN` or `DOCK_MANAGER`. Pickup of a route that starts at a store, delivery of a route that ends at a store. |
 | `POST /dock-tasks/missing` | `SYS_ADMIN`, `DOCK_MANAGER`, or `DOCK_OPERATOR` |
 | `POST /dock-tasks/barcode` | `SYS_ADMIN` or `DOCK_OPERATOR`. Assigns `barcode` once, on a pending scan-in whose item has none. A second call returns the existing value and writes nothing ([`scanning-flows.md` §4.2](./scanning-flows.md#42-scan-in-at-a-dock)). |
 | `POST /dock-tasks/scan` | `SYS_ADMIN` or `DOCK_OPERATOR`. JSON `{ taskId, barcode }`. Completes the scan task; the item does not change until its photo task is also completed ([`scanning-flows.md` §4.2](./scanning-flows.md#42-scan-in-at-a-dock)). |
 | `POST /dock-tasks/photo` | `SYS_ADMIN` or `DOCK_OPERATOR`. Multipart `{ taskId, photo }` with the id of the `PHOTO` task. Completes that task. When both tasks of the pair are completed, the same request creates the next pair and publishes one message; one consumer then lets the items, routes, and shipments services update their status ([`scanning-flows.md` §4.6](./scanning-flows.md#46-photograph-an-item)). |
 | `GET /dock-tasks` | `SYS_ADMIN`, `DOCK_MANAGER`, or `DOCK_OPERATOR` |
-| `GET /docks/:locationId/routes` | Anyone, no token. Lists inbound or outbound routes of one `CROSS_DOCK` ([`scanning-flows.md` §12](./scanning-flows.md#12-dock-desk)). |
+| `GET /routes`, `GET /routes/:id`, `GET /routes/:id/candidates` | Anyone, no token. `GET /routes` lists routes; `toLocationId` and `fromLocationId` give the inbound and outbound routes of one dock, with the stop status and the pending task count of each end ([`scanning-flows.md` §12](./scanning-flows.md#12-dock-desk)). |
 
 The dock actions are implemented ([`scanning-flows.md` §11](./scanning-flows.md#11-implementation)). `performedBy` on every task they complete is the id from the token. Booking still writes the placeholder ULID on a route's `createdBy`.
 

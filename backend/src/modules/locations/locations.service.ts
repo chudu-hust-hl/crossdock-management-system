@@ -83,7 +83,7 @@ export class LocationsService {
     return findPage(
       this.locationModel,
       this.buildListFilter(query),
-      this.buildListSort(query),
+      buildSort('name', SortOrder.ASC),
       query,
     );
   }
@@ -95,17 +95,10 @@ export class LocationsService {
       ...(query.type && { type: query.type }),
       ...(query.status && { status: query.status }),
       ...(query.name && { name: containsIgnoringCase(query.name) }),
-      ...(query.contactName && {
-        contactName: containsIgnoringCase(query.contactName),
-      }),
       ...(query.postalCode && {
         'address.postalCode': normalizeIdentityText(query.postalCode),
       }),
     };
-  }
-
-  buildListSort(query: ListLocationsQueryDto): Record<string, SortOrder> {
-    return buildSort(query.sortBy, query.sortOrder);
   }
 
   async findById(id: string): Promise<Location> {

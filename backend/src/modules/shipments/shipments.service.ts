@@ -242,7 +242,7 @@ export class ShipmentsService {
     return findPage(
       this.shipmentModel,
       this.buildListFilter(query),
-      this.buildListSort(query),
+      buildSort('createdAt', SortOrder.DESC),
       query,
     );
   }
@@ -353,32 +353,17 @@ export class ShipmentsService {
     return inIdOrder(children, root.childrenIds);
   }
 
-  /** The MongoDB filter of a Shipment list; soft-deleted Shipments never match. */
+  /** The MongoDB filter of the booking list; legs and soft-deleted shipments never match. */
   buildListFilter(query: ListShipmentsQueryDto): FilterQuery<Shipment> {
-    if (query.isRoot === true && query.parentId) {
-      throw new BadRequestException(
-        'parentId cannot be combined with isRoot=true: a root shipment has no parent',
-      );
-    }
     return {
       deletedAt: null,
+      parentId: null,
       ...(query.status && { status: query.status }),
       ...(query.code && { code: containsIgnoringCase(query.code) }),
       ...(query.customerName && {
         customerName: containsIgnoringCase(query.customerName),
       }),
-      ...(query.isRoot !== undefined && {
-        parentId: query.isRoot ? null : { $ne: null },
-      }),
-      ...(query.parentId && { parentId: query.parentId }),
-      ...(query.locationId && {
-        'deliveryInfos.locationId': query.locationId,
-      }),
     };
-  }
-
-  buildListSort(query: ListShipmentsQueryDto): Record<string, SortOrder> {
-    return buildSort(query.sortBy, query.sortOrder);
   }
 
   /** Reuses the matching STORE or creates one; a shipment may only use an ACTIVE Location. */

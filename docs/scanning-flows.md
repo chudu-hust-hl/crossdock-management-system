@@ -89,7 +89,7 @@ To move one item in or out of a dock, the pair of tasks (a scan and a photo) exi
 
 ### 4.1 Confirm pickup at the store
 
-The operator confirms that the truck has taken the goods of one store–dock route. There is no barcode scan at the store and no photo.
+The operator confirms that the truck has taken the goods of one store–dock route, with `POST /dock-tasks/confirm` (§11). There is no barcode scan at the store and no photo.
 
 Leaving the store is not a scan, so **no `DockTask` is written for it**. The request, for every expected item on that route that is still `CREATED`, creates the next pair at the dock (§5: `SCAN_INBOUND` and `PHOTO`, both `PENDING`) and publishes `dock.item.handled` with `action: MANUAL_PICKUP` and no `taskId`. The answer lists the created pair in `pendingTasks`.
 
@@ -180,7 +180,7 @@ A `COMPLETED` task is never edited afterwards. Marking missing creates the `EXCE
 
 ### 4.5 Confirm delivery at the store
 
-The operator confirms that the goods of one dock–store route were handed over at store B. There is no barcode scan at the store and no photo. Every expected item on that route must already be `IN_TRANSIT` on the last leg (they were scanned out of the last dock). Otherwise the call is rejected.
+The operator confirms that the goods of one dock–store route were handed over at store B, with the same `POST /dock-tasks/confirm`: a route that ends at a store is a delivery. There is no barcode scan at the store and no photo. Every expected item on that route must already be `IN_TRANSIT` on the last leg (they were scanned out of the last dock). Otherwise the call is rejected.
 
 Handing over at the store is not a scan either: **no `DockTask` is written**. The request publishes `dock.item.handled` with `action: MANUAL_DELIVERY` and no `taskId` for every expected item. No next pair follows.
 
@@ -357,26 +357,25 @@ The backend implements this flow. Each endpoint requires a token (`401` without 
 
 | Endpoint | Roles | Body | Published |
 | --- | --- | --- | --- |
-| `POST /dock-tasks/pickup` | `SYS_ADMIN`, `DOCK_MANAGER` | `{ routeId }` | `dock.item.handled` per item (`MANUAL_PICKUP`). No task is written; the scan-in and photo pair is created. |
+| `POST /dock-tasks/confirm` | `SYS_ADMIN`, `DOCK_MANAGER` | `{ routeId }` | `dock.item.handled` per item. A route that starts at a store is picked up (`MANUAL_PICKUP`, §4.1): no task is written and the scan-in and photo pair is created. A route that ends at a store is delivered (`MANUAL_DELIVERY`, §4.5): no task is written. |
 | `POST /dock-tasks/barcode` | `SYS_ADMIN`, `DOCK_OPERATOR` | `{ taskId }`, the `PENDING` `SCAN_INBOUND` task | none. Sets `barcode` when the item has none. Returns the existing value otherwise. |
 | `POST /dock-tasks/scan` | `SYS_ADMIN`, `DOCK_OPERATOR` | JSON: `taskId`, `barcode`. No photo. | `dock.item.handled` when the `PHOTO` task of the pair is already `COMPLETED` |
 | `POST /dock-tasks/photo` | `SYS_ADMIN`, `DOCK_OPERATOR` | multipart: `taskId` (the `PHOTO` task), file `photo` | `dock.item.handled` when the scan task of the pair is already `COMPLETED` |
 | `POST /dock-tasks/missing` | `SYS_ADMIN`, `DOCK_MANAGER`, `DOCK_OPERATOR` | `{ routeId, locationId, itemId, note }` | `dock.item.handled` (`MISSING`) |
-| `POST /dock-tasks/delivery` | `SYS_ADMIN`, `DOCK_MANAGER` | `{ routeId }` | `dock.item.handled` per item (`MANUAL_DELIVERY`). No task is written. |
-| `GET /dock-tasks?locationId=&routeId=&status=` | `SYS_ADMIN`, `DOCK_MANAGER`, `DOCK_OPERATOR` | none; `status` defaults to `PENDING` | none |
+| `GET /dock-tasks?locationId=&routeId=` | `SYS_ADMIN`, `DOCK_MANAGER`, `DOCK_OPERATOR` | none; returns every task of the route at that Location, `PENDING` and `COMPLETED`, oldest first. There is no `status` parameter (`400` if sent). | none |
 
-Assign answers `200` with `{ barcode }`. Pickup, scan, photo, missing, and delivery answer `201` with `{ completedTasks, pendingTasks }`: `completedTasks` holds the tasks the call completed or created `COMPLETED`, and `pendingTasks` lists the scan and `PHOTO` tasks the call created (after a pickup, or after the call that completed the second task of a pair) and is otherwise empty. The photo answer has no `photo` field: its `PHOTO` task is in `completedTasks`. `GET /dock-tasks` returns, for each task, `task` (with `id`, `type`, and `status`), `itemCode`, `barcode`, `shipmentCode`, `description`, `itemUnit`, `weight`, and `weightUnit`. There is no `scannedAt`. The work page pairs the scan task and the `PHOTO` task of one item (§12). Task numbers come from `MetadataService.nextBusinessCode(DOCK_TASK)`.
+Assign answers `200` with `{ barcode }`. Confirm, scan, photo, and missing answer `201` with `{ completedTasks, pendingTasks }`: `completedTasks` holds the tasks the call completed or created `COMPLETED`, and `pendingTasks` lists the scan and `PHOTO` tasks the call created (after a pickup, or after the call that completed the second task of a pair) and is otherwise empty. The photo answer has no `photo` field: its `PHOTO` task is in `completedTasks`. `GET /dock-tasks` returns, for each task, `task` (with `id`, `type`, and `status`), `itemCode`, `barcode`, `shipmentCode`, `description`, `itemUnit`, `weight`, and `weightUnit`. There is no `scannedAt`. The work page pairs the scan task and the `PHOTO` task of one item (§12). Task numbers come from `MetadataService.nextBusinessCode(DOCK_TASK)`.
 
 **Order of the checks.** A request is validated first (`400` for the body, `404` for an unknown route, task, Location, or item, `409` for a state the action does not accept). A request that publishes checks the broker (`503`) before it writes. The barcode assign does not check the broker. A request that fails a check writes nothing.
 
 **What the code adds to §4.**
 
-- Pickup takes the route's items that are still `CREATED`. A retried pickup therefore skips the items it already took, and answers `409` when none is left.
+- Confirm looks at the two ends of the route: a store at the origin means pickup, a store at the destination means delivery, and a route with a store at neither end is `409` ("has no store at either end"). Pickup takes the route's items that are still `CREATED`. A retried pickup therefore skips the items it already took, and answers `409` when none is left.
 - Assign: the task must be a non-deleted `PENDING` `SCAN_INBOUND` (`404` otherwise). An item that already has `barcode` is returned as it is. An empty one receives `B-<nnnn>-<MMYY>`, which `ItemsService` stores on the Item. The routes read it from there. A duplicate barcode is `409` and the item stays empty. The call publishes nothing.
 - Scan: a task that is not a non-deleted `SCAN_INBOUND` or `SCAN_OUTBOUND` is `404`. A barcode that is not the barcode of the task's item is `409`, and an item with no barcode yet is `404`. A task whose item is already `EXCEPTION` is `409`. A `COMPLETED` task is not rejected: it is left as it is and the pair is checked again. The call writes no file and does not change the item.
 - Photo (§4.6): the photo is checked first (`400` when it is missing or not a JPEG or PNG, `413` above 10 MB). The call then checks the broker (`503` before any write) and the task (`404` unless it is a non-deleted `PHOTO`). For a `PENDING` task the file is written, then the task is completed; the file is removed again if the update fails. For a `COMPLETED` task no file is written and the pair is checked again.
 - Missing: `DOCK_OPERATOR` is allowed, with `SYS_ADMIN` and `DOCK_MANAGER`. The Location must be a stop of the route and the item must have a row on the route (`404`). An item that is already `EXCEPTION` or `DELIVERED` is `409`. When the item has no open task there, the leg ids follow the stop: the destination stop sets `inboundLegId`, the origin stop sets `outboundLegId`.
-- Delivery answers `409` also when the route has no expected item left.
+- Delivery answers `409` when an expected item is not `IN_TRANSIT` on its leg yet, and also when the route has no expected item left.
 - If the publish fails after the writes, the request answers `503`. The task is saved; repeating the request publishes (§3, §8).
 
 **How the three services read §4 and §6.** Each works from the message and from its own module's data, so running a message twice writes the same values.
@@ -400,31 +399,26 @@ A person works at one cross-dock. The route list is how they find a trip. The do
 
 A dock–dock route is outbound at its origin dock and inbound at its destination dock. Confirm pickup and confirm delivery happen at the stores, so they stay on the route page. They are not actions of the dock desk.
 
-`GET /docks/:locationId/routes` lists the non-deleted routes for that dock. `:locationId` must be the ULID of a non-deleted `CROSS_DOCK`. Anything else is `404`. The query requires `direction`: `inbound` or `outbound`. The other filters are the same as `GET /routes`: `status`, `routeNumber`, `serviceDate`, `slot`, `page`, `limit`. Sort stays `appointment.from` ascending, then `id`.
+The dock desk has no endpoint of its own. It asks `GET /routes` with one more filter: `toLocationId=L` for the inbound routes of the dock L, `fromLocationId=L` for its outbound routes. The other filters are the ones of the route list: `status`, `routeNumber`, `serviceDate`, `slot`, `page`, `limit`. Sort stays `appointment.from` ascending, then `id`. A Location that is not a cross-dock is not an error: nothing matches. Like the rest of `GET /routes`, the list is public.
 
-Each row is a `DockRouteResponse`:
+Each row is a route summary. Beside `id`, `routeNumber`, `status`, `serviceDate`, `slot`, `appointment` and `shipmentCount` (`shipmentIds.length`), it has the two ends `from` (stop 1) and `to` (stop 2). Each end is `{ id, name, type, province, stopStatus, pendingTaskCount }`:
 
-| Field | Meaning |
+| End field | Meaning |
 | --- | --- |
-| `id`, `routeNumber`, `status` | The route. |
-| `serviceDate`, `slot` | Set on a dock–dock route. Absent on a store–dock route. |
-| `appointment` | The route window. |
-| `shipmentCount` | `shipmentIds.length`. |
-| `otherEnd` | `{ id, name, province }` of the stop that is not L. Inbound: stop 1. Outbound: stop 2. |
-| `stopSequence` | `2` for inbound, `1` for outbound. |
-| `stopStatus` | Status of the stop at L. |
-| `pendingTaskCount` | Non-deleted `PENDING` dock tasks with this `routeId` and `locationId` L. |
+| `id`, `name`, `type`, `province` | The Location. A missing Location keeps its id and has null name, type and province. |
+| `stopStatus` | Status of the route stop at this Location (`PENDING` when the route has no stop there). |
+| `pendingTaskCount` | Non-deleted `PENDING` dock tasks of this route at this Location. |
 
-Locations for the page are loaded with one `find({ id: { $in } })`. Pending counts are loaded with one query grouped by `routeId`, using the index on `routeId`, `locationId`, and `status`. A missing other end keeps its id and null name and province.
+The dock row is derived by the screen from the end that is the dock L. Inbound (L is `to`): the other end is `from`, and `stopStatus` and `pendingTaskCount` are those of `to`. Outbound (L is `from`): the other end is `to`, and they are those of `from`.
 
-The endpoint is public, like `GET /routes`. Swagger documents it. No scan behavior changes.
+The Locations of the page are loaded with one `find({ id: { $in } })`. The pending counts are loaded with one query grouped by `routeId` and `locationId`, using the index on `routeId`, `locationId`, and `status`. No scan behavior changes.
 
-**Screen.** `/docks` lists `CROSS_DOCK` locations from `GET /locations?type=CROSS_DOCK`. `/docks/:locationId` shows the inbound list and the outbound list, each calling this endpoint. A row opens `/docks/:locationId/routes/:routeId?direction=inbound` or `outbound`.
+**Screen.** `/docks` lists `CROSS_DOCK` locations from `GET /locations?type=CROSS_DOCK`. `/docks/:locationId` shows the inbound list (`GET /routes?toLocationId=`) and the outbound list (`GET /routes?fromLocationId=`). A row opens `/docks/:locationId/routes/:routeId?direction=inbound` or `outbound`; this `direction` is only a parameter of the screen's own URL, it tells the work page which end of the route is the dock, and it is not sent to the API.
 
 The work page is where a dock handles one route. Each call carries the id of the task it works on (`taskId`), not a route and a barcode to be matched to a task. It calls `POST /dock-tasks/barcode`, `POST /dock-tasks/scan`, `POST /dock-tasks/photo`, and `POST /dock-tasks/missing`. It does not call pickup or delivery. Confirm pickup and confirm delivery stay on the route detail. Scan-in and scan-out stay on this page. The printed label is produced in the browser and is not uploaded.
 
 - The heading is the route number, the direction, the other end, and `stopStatus`.
-- When the logged-in user is `SYS_ADMIN`, `DOCK_MANAGER`, or `DOCK_OPERATOR`, the page loads `GET /routes/:id` and `GET /dock-tasks` twice, once with `status=PENDING` and once with `status=COMPLETED`. Anyone else sees the heading and the text that they cannot work this dock. Those requests are not sent.
+- When the logged-in user is `SYS_ADMIN`, `DOCK_MANAGER`, or `DOCK_OPERATOR`, the page loads `GET /routes/:id` and, once, `GET /dock-tasks` (all statuses together). Anyone else sees the heading and the text that they cannot work this dock. Those requests are not sent.
 - `SYS_ADMIN` and `DOCK_OPERATOR` get the **Assign & scan** and **Scan in / Scan out** tiles, the **Photo** tile, the barcode camera, the typed barcode, the photo camera, Bulk scan, and the **Missing** tile. `DOCK_MANAGER` sees the cards, Reprint, and the **Missing** tile; its scan and photo tiles are disabled, and it has no camera or Bulk scan. Pickup and delivery stay off this page.
 - Under the heading, one progress line counts the items of this route at this dock: to label, to scan, photo due, done. An item is "to scan" while its scan task is `PENDING`, and "photo due" while its `PHOTO` task is `PENDING`; both can be true at once. "Done" counts finished and missing items. No second progress for shipments.
 - **Cards.** The page is a list of shipment cards, one per leg shipment of the route that has an item here, in the order of `shipmentIds`. A card header is a numbered badge (1, 2, …), the shipment code, and the item count. Under it are two label/value lines: **Customer** (the booking's customer name, "–" when unknown) and **Last stop** (the name and province of the booking's final drop-off store, "–" when unknown). `GET /routes/:id` gives both on each shipment: `customerName` and `lastStop` `{ id, name, address }`. A thin rule separates the header from the item rows. No ULID is shown.

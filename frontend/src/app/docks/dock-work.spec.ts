@@ -4,7 +4,13 @@ import { TestBed } from '@angular/core/testing';
 import { provideRouter, Router } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import { environment } from '../../environments/environment';
-import { DockActionResult, DockRoute, DockTask, DockTaskRow, RouteView } from '../api/api.models';
+import {
+  DockActionResult,
+  DockTask,
+  DockTaskRow,
+  RouteSummary,
+  RouteView,
+} from '../api/api.models';
 import { SESSION_STORAGE_KEY } from '../auth/session';
 import { DockCamera } from './dock-camera';
 import { DOCK_ROUTES } from './docks.routes';
@@ -66,17 +72,37 @@ function view(): RouteView {
   };
 }
 
-function dockRow(stopStatus: DockRoute['stopStatus'] = 'PENDING'): DockRoute {
+/** The route as `GET /routes` returns it: the dock is `to` when inbound, `from` when outbound. */
+function routeRow(
+  stopStatus: RouteSummary['to']['stopStatus'] = 'PENDING',
+  direction: 'inbound' | 'outbound' = 'inbound',
+): RouteSummary {
+  const here = {
+    id: DOCK,
+    name: 'Hanoi Dock',
+    type: 'CROSS_DOCK' as const,
+    province: 'Hanoi',
+    stopStatus,
+    pendingTaskCount: 2,
+  };
+  const other = {
+    id: '01FROM0000000000000000000000',
+    name: 'Bac Bo Store',
+    type: 'STORE' as const,
+    province: 'Hanoi',
+    stopStatus: 'PENDING' as const,
+    pendingTaskCount: 0,
+  };
   return {
     id: ROUTE,
     routeNumber: 'R-0001-1126',
     status: 'IN_PROGRESS',
+    driverName: 'Driver',
+    vehiclePlate: '29A-000.01',
     appointment: { from: '2026-11-18T01:00:00.000Z', to: '2026-11-18T05:00:00.000Z' },
     shipmentCount: 1,
-    otherEnd: { id: '01FROM0000000000000000000000', name: 'Bac Bo Store', province: 'Hanoi' },
-    stopSequence: 2,
-    stopStatus,
-    pendingTaskCount: 2,
+    from: direction === 'inbound' ? other : here,
+    to: direction === 'inbound' ? here : other,
   };
 }
 
@@ -236,40 +262,39 @@ describe('DockWork', () => {
     routeView: RouteView = view(),
   ): void {
     http.expectOne(`${API}/routes/${ROUTE}`).flush(routeView);
-    const list = http.expectOne((req) => req.url === `${API}/docks/${DOCK}/routes`);
-    expect(list.request.params.get('direction')).toBe(direction);
+    const list = http.expectOne((req) => req.url === `${API}/routes`);
+    expect(
+      list.request.params.get(direction === 'inbound' ? 'toLocationId' : 'fromLocationId'),
+    ).toBe(DOCK);
     expect(list.request.params.has('routeNumber')).toBe(false);
-    list.flush({ items: [dockRow()], page: 1, limit: 100, total: 1 });
+    list.flush({ items: [routeRow('PENDING', direction)], page: 1, limit: 100, total: 1 });
   }
 
   function flushTasks(pending: DockTaskRow[] = pendingRows(), completed: DockTaskRow[] = []): void {
     const requests = http.match((req) => req.url === `${API}/dock-tasks`);
-    expect(requests).toHaveLength(2);
-    for (const req of requests) {
-      expect(req.request.params.get('locationId')).toBe(DOCK);
-      expect(req.request.params.get('routeId')).toBe(ROUTE);
-      req.flush(req.request.params.get('status') === 'COMPLETED' ? completed : pending);
-    }
+    expect(requests).toHaveLength(1);
+    expect(requests[0].request.params.get('locationId')).toBe(DOCK);
+    expect(requests[0].request.params.get('routeId')).toBe(ROUTE);
+    expect(requests[0].request.params.has('status')).toBe(false);
+    requests[0].flush([...pending, ...completed]);
   }
 
   /**
-   * One reload tick after the last task of an item: the dock list and both task lists.
-   * `completed` is what the server then answers for COMPLETED, `pending` for PENDING.
+   * One reload tick after the last task of an item: the dock list and the task list.
+   * The server answers with `pending` and `completed` together, as one list.
    */
   function flushReload(
-    stopStatus: DockRoute['stopStatus'],
+    stopStatus: RouteSummary['to']['stopStatus'],
     pending: DockTaskRow[] = [],
     completed: DockTaskRow[] = [],
   ): void {
     vi.advanceTimersByTime(500);
-    const list = http.expectOne((req) => req.url === `${API}/docks/${DOCK}/routes`);
-    expect(list.request.params.get('direction')).toBe('inbound');
-    list.flush({ items: [dockRow(stopStatus)], page: 1, limit: 100, total: 1 });
+    const list = http.expectOne((req) => req.url === `${API}/routes`);
+    expect(list.request.params.get('toLocationId')).toBe(DOCK);
+    list.flush({ items: [routeRow(stopStatus)], page: 1, limit: 100, total: 1 });
     const tasks = http.match((req) => req.url === `${API}/dock-tasks`);
-    expect(tasks).toHaveLength(2);
-    for (const req of tasks) {
-      req.flush(req.request.params.get('status') === 'COMPLETED' ? completed : pending);
-    }
+    expect(tasks).toHaveLength(1);
+    tasks[0].flush([...pending, ...completed]);
   }
 
   /** Opens the inbound work page as a user with these roles, with two pending tasks. */
@@ -319,7 +344,7 @@ describe('DockWork', () => {
 
     expect(TestBed.inject(Router).url).toBe(`/docks/${DOCK}`);
     http.expectOne(`${API}/locations/${DOCK}`).flush({ id: DOCK, name: 'Hanoi Dock' });
-    const lists = http.match((req) => req.url === `${API}/docks/${DOCK}/routes`);
+    const lists = http.match((req) => req.url === `${API}/routes`);
     expect(lists).toHaveLength(2);
     for (const req of lists) {
       req.flush({ items: [], page: 1, limit: 20, total: 0 });
@@ -524,7 +549,7 @@ describe('DockWork', () => {
     scan.flush(scanResult(), { status: 201, statusText: 'Created' });
     await settle(harness);
     vi.advanceTimersByTime(5000);
-    http.expectNone((req) => req.url === `${API}/docks/${DOCK}/routes`);
+    http.expectNone((req) => req.url === `${API}/routes`);
   });
 
   it('keeps the camera open for a code that is not on this route', async () => {
@@ -572,7 +597,7 @@ describe('DockWork', () => {
     expect(root(harness).querySelector('video')).toBeNull();
 
     vi.advanceTimersByTime(5000);
-    http.expectNone((req) => req.url === `${API}/docks/${DOCK}/routes`);
+    http.expectNone((req) => req.url === `${API}/routes`);
   });
 
   it('reloads the stop at most six times after the photo', async () => {
@@ -590,7 +615,7 @@ describe('DockWork', () => {
       flushReload('PENDING', pendingRows().slice(2));
     }
     vi.advanceTimersByTime(5000);
-    http.expectNone((req) => req.url === `${API}/docks/${DOCK}/routes`);
+    http.expectNone((req) => req.url === `${API}/routes`);
     http.expectNone((req) => req.url === `${API}/dock-tasks`);
   });
 
@@ -723,7 +748,7 @@ describe('DockWork', () => {
     await settle(harness);
     expect(element.querySelector('h1 .status')?.textContent).toBe('PROCESSING');
     vi.advanceTimersByTime(5000);
-    http.expectNone((req) => req.url === `${API}/docks/${DOCK}/routes`);
+    http.expectNone((req) => req.url === `${API}/routes`);
     http.expectNone((req) => req.url === `${API}/dock-tasks`);
   });
 
@@ -743,7 +768,7 @@ describe('DockWork', () => {
     expect(tile(harness, 'Photo T-0001-1126')?.classList.contains('done')).toBe(true);
     expect(tile(harness, 'Scan in T-0001-1126')?.disabled).toBe(false);
     vi.advanceTimersByTime(5000);
-    http.expectNone((req) => req.url === `${API}/docks/${DOCK}/routes`);
+    http.expectNone((req) => req.url === `${API}/routes`);
 
     tile(harness, 'Scan in T-0001-1126')?.click();
     await settle(harness);

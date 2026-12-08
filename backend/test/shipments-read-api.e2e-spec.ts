@@ -12,6 +12,7 @@ import { Location } from '../src/modules/locations/schemas/location.schema';
 import { Metadata } from '../src/modules/metadata/schemas/metadata.schema';
 import { ShipmentResponse } from '../src/modules/shipments/dto/shipment-response.dto';
 import { ShipmentPageResponse } from '../src/modules/shipments/dto/shipment-summary-response.dto';
+import { ShipmentViewResponse } from '../src/modules/shipments/dto/shipment-view-response.dto';
 import { Shipment } from '../src/modules/shipments/schemas/shipment.schema';
 import { ShipmentsModule } from '../src/modules/shipments/shipments.module';
 import { UserRole } from '../src/modules/users/enums/user-role.enum';
@@ -51,6 +52,7 @@ describe('Shipments read API (integration)', () => {
   let models: Model<unknown>[];
   let rootId: string;
   let deletedId: string;
+  let legId: string;
   let adminToken: string;
 
   beforeAll(async () => {
@@ -110,7 +112,7 @@ describe('Shipments read API (integration)', () => {
       },
       '2026-10-02T00:00:00Z',
     );
-    await seed(
+    legId = await seed(
       {
         code: 'S-0003-1026',
         parentId: rootId,
@@ -157,32 +159,21 @@ describe('Shipments read API (integration)', () => {
     page.items.map((shipment) => shipment.code);
 
   describe('GET /shipments', () => {
-    it('returns the first page of non-deleted shipments, newest first', async () => {
+    it('lists the bookings only, newest first, without legs or deleted ones', async () => {
       const page = await list('');
 
-      expect(page).toMatchObject({ page: 1, limit: 20, total: 4 });
-      expect(codes(page)).toEqual([
-        'S-0004-1026',
-        'S-0003-1026',
-        'S-0002-1026',
-        'S-0001-1026',
-      ]);
+      expect(page).toMatchObject({ page: 1, limit: 20, total: 2 });
+      expect(codes(page)).toEqual(['S-0002-1026', 'S-0001-1026']);
       expect(page.items[0]).not.toHaveProperty('_id');
       expect(page.items[0]).not.toHaveProperty('deletedAt');
     });
 
     it.each([
-      ['?status=IN_TRANSIT', ['S-0003-1026', 'S-0002-1026']],
+      ['?status=IN_TRANSIT', ['S-0002-1026']],
+      ['?status=CREATED', ['S-0001-1026']],
       ['?code=s-0001', ['S-0001-1026']],
       ['?customerName=abc', ['S-0001-1026']],
-      ['?isRoot=true', ['S-0002-1026', 'S-0001-1026']],
-      ['?isRoot=false', ['S-0004-1026', 'S-0003-1026']],
-      [
-        `?locationId=${CROSS_DOCK}`,
-        ['S-0004-1026', 'S-0003-1026', 'S-0002-1026'],
-      ],
-      [`?locationId=${STORE_A}&isRoot=true`, ['S-0002-1026', 'S-0001-1026']],
-      ['?status=CREATED&isRoot=false', ['S-0004-1026']],
+      ['?customerName=cong ty&status=IN_TRANSIT', ['S-0002-1026']],
     ])('filters with %s', async (query, expected) => {
       const page = await list(query);
 
@@ -190,44 +181,21 @@ describe('Shipments read API (integration)', () => {
       expect(page.total).toBe(expected.length);
     });
 
-    it('lists the legs of one booking by its ULID', async () => {
-      const page = await list(`?parentId=${rootId}&sortBy=code&sortOrder=asc`);
-
-      expect(codes(page)).toEqual(['S-0003-1026', 'S-0004-1026']);
-      expect(page.items.map((leg) => leg.id)).not.toContain(rootId);
-    });
-
     it('pages through the results and reports the total on every page', async () => {
-      const first = await list('?limit=3');
-      const second = await list('?limit=3&page=2');
+      const first = await list('?limit=1');
+      const second = await list('?limit=1&page=2');
 
-      expect(first).toMatchObject({ page: 1, limit: 3, total: 4 });
-      expect(codes(first)).toHaveLength(3);
-      expect(second).toMatchObject({ page: 2, limit: 3, total: 4 });
+      expect(first).toMatchObject({ page: 1, limit: 1, total: 2 });
+      expect(codes(first)).toEqual(['S-0002-1026']);
+      expect(second).toMatchObject({ page: 2, limit: 1, total: 2 });
       expect(codes(second)).toEqual(['S-0001-1026']);
-    });
-
-    it('sorts by the requested field and order', async () => {
-      expect(codes(await list('?sortBy=code&sortOrder=asc'))).toEqual([
-        'S-0001-1026',
-        'S-0002-1026',
-        'S-0003-1026',
-        'S-0004-1026',
-      ]);
-      expect(codes(await list('?isRoot=true&sortBy=cost'))).toEqual([
-        'S-0001-1026',
-        'S-0002-1026',
-      ]);
-      expect(
-        codes(await list('?isRoot=true&sortBy=cost&sortOrder=asc')),
-      ).toEqual(['S-0002-1026', 'S-0001-1026']);
     });
 
     it.each([
       ['no shipment matches', '?customerName=nobody', 0],
-      ['an unknown parent ULID is given', `?parentId=${generateUlid()}`, 0],
       ['only a deleted shipment matches', '?code=S-0005', 0],
-      ['the page is past the last one', '?page=5', 4],
+      ['only a leg matches', '?code=S-0003', 0],
+      ['the page is past the last one', '?page=5', 2],
     ])('returns an empty page when %s', async (_case, query, total) => {
       const page = await list(query);
 
@@ -237,22 +205,31 @@ describe('Shipments read API (integration)', () => {
 
     it.each([
       [
-        'the removed itemId filter',
-        `?itemId=${new Types.ObjectId().toString()}`,
-        'property itemId should not exist',
-      ],
-      [
         'an unknown status',
         '?status=LOST',
         'status must be one of the following values: CREATED, IN_TRANSIT, AT_DOCK, DELIVERED, CANCELLED, EXCEPTION',
       ],
-      ['a non-boolean isRoot', '?isRoot=yes', 'isRoot must be a boolean value'],
       ['limit 0', '?limit=0', 'limit must not be less than 1'],
       [
         'an unknown parameter',
         '?origin=Hanoi',
         'property origin should not exist',
       ],
+      ...[
+        'itemId',
+        'isRoot',
+        'parentId',
+        'locationId',
+        'sortBy',
+        'sortOrder',
+      ].map(
+        (name) =>
+          [
+            `the removed ${name} parameter`,
+            `?${name}=x`,
+            `property ${name} should not exist`,
+          ] as [string, string, string],
+      ),
     ])('rejects %s with 400', async (_case, query, message) => {
       const response = await get(`/shipments${query}`).expect(400);
 
@@ -260,24 +237,14 @@ describe('Shipments read API (integration)', () => {
         message,
       );
     });
-
-    it('rejects parentId together with isRoot=true', async () => {
-      const response = await get(
-        `/shipments?isRoot=true&parentId=${rootId}`,
-      ).expect(400);
-
-      expect((response.body as { message: string }).message).toBe(
-        'parentId cannot be combined with isRoot=true: a root shipment has no parent',
-      );
-    });
   });
 
   describe('GET /shipments/:id', () => {
-    it('returns a shipment by its ULID, with ULID references only', async () => {
+    it('returns the booking view with ULID references only', async () => {
       const response = await get(`/shipments/${rootId}`).expect(200);
-      const shipment = response.body as ShipmentResponse;
+      const view = response.body as ShipmentViewResponse;
 
-      expect(shipment).toMatchObject({
+      expect(view.shipment).toMatchObject({
         id: rootId,
         code: 'S-0001-1026',
         parentId: null,
@@ -285,11 +252,16 @@ describe('Shipments read API (integration)', () => {
         cost: 40500,
         status: 'CREATED',
       });
-      expect(shipment.deliveryInfos.map((info) => info.locationId)).toEqual([
-        STORE_A,
-        STORE_B,
-      ]);
-      expect(shipment).not.toHaveProperty('_id');
+      expect(
+        view.shipment.deliveryInfos.map((info) => info.locationId),
+      ).toEqual([STORE_A, STORE_B]);
+      expect(view.shipment).not.toHaveProperty('_id');
+      expect(view).toMatchObject({
+        locations: [],
+        items: [],
+        children: [],
+        routes: [],
+      });
     });
 
     it('returns a booked shipment exactly as the booking returned it', async () => {
@@ -327,21 +299,28 @@ describe('Shipments read API (integration)', () => {
         booked.body as ShipmentResponse & { routingStoppedReason?: string };
 
       const response = await get(`/shipments/${bookedShipment.id}`).expect(200);
+      const view = response.body as ShipmentViewResponse;
 
       // The reason is only on the booking response. The stored shipment matches otherwise.
       expect(routingStoppedReason).toBe(
         'pickup has no province; dropoff has no province',
       );
-      expect(response.body).toEqual(bookedShipment);
-      expect(response.body).not.toHaveProperty('routingStoppedReason');
+      expect(view.shipment).toEqual(bookedShipment);
+      expect(view.items).toHaveLength(1);
+      expect(view.items[0]).toMatchObject({
+        shipmentId: bookedShipment.id,
+        itemUnit: 'BAG',
+      });
+      expect(view.locations).toHaveLength(2);
     });
 
-    it('returns 404 for an unknown or soft-deleted shipment', async () => {
+    it('returns 404 for an unknown, soft-deleted, or child shipment', async () => {
       const unknown = await get(`/shipments/${generateUlid()}`).expect(404);
       await get(`/shipments/${deletedId}`).expect(404);
+      await get(`/shipments/${legId}`).expect(404);
 
       expect((unknown.body as { message: string }).message).toMatch(
-        /^Shipment [0-9A-Z]{26} not found$/,
+        /^Booking [0-9A-Z]{26} not found$/,
       );
     });
 
@@ -353,6 +332,10 @@ describe('Shipments read API (integration)', () => {
       expect((response.body as { message: string[] }).message).toEqual([
         'id must be a ULID',
       ]);
+    });
+
+    it('no longer has a /view path', async () => {
+      await get(`/shipments/${rootId}/view`).expect(404);
     });
   });
 });

@@ -1,13 +1,15 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { getModelToken } from '@nestjs/mongoose';
 import { Test } from '@nestjs/testing';
-import { Model } from 'mongoose';
+import mongoose, { Model } from 'mongoose';
 import request from 'supertest';
 import { App } from 'supertest/types';
+import { DeliveryPointStatus } from '../src/common/enums/delivery-point-status.enum';
 import { DeliveryPointType } from '../src/common/enums/delivery-point-type.enum';
 import { generateUlid } from '../src/common/utils/ulid.util';
 import { validationPipeOptions } from '../src/config/validation.config';
 import { AuthModule } from '../src/modules/auth/auth.module';
+import { DockTaskStatus } from '../src/modules/dock-tasks/enums/dock-task-status.enum';
 import { DockTaskType } from '../src/modules/dock-tasks/enums/dock-task-type.enum';
 import { DockTask } from '../src/modules/dock-tasks/schemas/dock-task.schema';
 import { ItemUnit } from '../src/modules/items/enums/item-unit.enum';
@@ -160,6 +162,8 @@ describe('Routes API (integration)', () => {
     slot?: RouteSlot;
     appointmentFrom?: string;
     items?: Route['items'];
+    fromStatus?: DeliveryPointStatus;
+    toStatus?: DeliveryPointStatus;
     deletedAt?: Date;
   }): Promise<Route> {
     const shipmentIds = input.shipmentIds ?? [];
@@ -175,10 +179,12 @@ describe('Routes API (integration)', () => {
       stops: [
         {
           ...point(1, input.fromLocationId, DeliveryPointType.TRANSIT),
+          ...(input.fromStatus && { status: input.fromStatus }),
           shipmentIds: [...shipmentIds],
         },
         {
           ...point(2, input.toLocationId, DeliveryPointType.TRANSIT),
+          ...(input.toStatus && { status: input.toStatus }),
           shipmentIds: [...shipmentIds],
         },
       ],
@@ -281,6 +287,8 @@ describe('Routes API (integration)', () => {
       name: null,
       type: null,
       province: null,
+      stopStatus: 'PENDING',
+      pendingTaskCount: 0,
     });
 
     const planned = await http().get('/routes?status=PLANNED').expect(200);
@@ -702,4 +710,356 @@ describe('Routes API (integration)', () => {
     expect(source?.shipmentIds).toEqual([childId]);
     expect(target?.shipmentIds).toEqual([]);
   }
+  async function makeTask(input: {
+    taskNumber: string;
+    routeId: string;
+    locationId: string;
+    status?: DockTaskStatus;
+    deletedAt?: Date;
+  }): Promise<void> {
+    await dockTaskModel.create({
+      taskNumber: input.taskNumber,
+      itemId: generateUlid(),
+      shipmentId: generateUlid(),
+      routeId: input.routeId,
+      locationId: input.locationId,
+      type: DockTaskType.SCAN_INBOUND,
+      ...(input.status && { status: input.status }),
+      ...(input.deletedAt && { deletedAt: input.deletedAt }),
+    });
+  }
+
+  describe('a dock asks for the routes at one of its ends', () => {
+    it('lists a dock–dock route outbound at its origin and inbound at its destination', async () => {
+      const origin = await makeLocation(
+        'Hanoi Dock',
+        LocationType.CROSS_DOCK,
+        'Hanoi',
+      );
+      const destination = await makeLocation(
+        'Hai Phong Dock',
+        LocationType.CROSS_DOCK,
+        'Hai Phong',
+      );
+      const trunk = await makeRoute({
+        routeNumber: 'R-0001-1126',
+        fromLocationId: origin.id,
+        toLocationId: destination.id,
+        fromStatus: DeliveryPointStatus.PROCESSING,
+        toStatus: DeliveryPointStatus.PENDING,
+        shipmentIds: [generateUlid()],
+        serviceDate: '2026-11-18',
+        slot: RouteSlot.MORNING,
+        appointmentFrom: '2026-11-18T01:00:00.000Z',
+      });
+
+      const outbound = await http()
+        .get('/routes')
+        .query({ fromLocationId: origin.id })
+        .expect(200);
+      expect(outbound.body).toMatchObject({ page: 1, limit: 20, total: 1 });
+      expect(outbound.body.items).toEqual([
+        expect.objectContaining({
+          id: trunk.id,
+          routeNumber: 'R-0001-1126',
+          serviceDate: '2026-11-18',
+          slot: RouteSlot.MORNING,
+          shipmentCount: 1,
+          from: expect.objectContaining({
+            id: origin.id,
+            stopStatus: DeliveryPointStatus.PROCESSING,
+            pendingTaskCount: 0,
+          }),
+          to: expect.objectContaining({
+            id: destination.id,
+            name: 'Hai Phong Dock',
+            type: LocationType.CROSS_DOCK,
+            province: 'Hai Phong',
+            stopStatus: DeliveryPointStatus.PENDING,
+          }),
+        }),
+      ]);
+
+      const inbound = await http()
+        .get('/routes')
+        .query({ toLocationId: destination.id })
+        .expect(200);
+      expect(inbound.body.items.map((row: { id: string }) => row.id)).toEqual([
+        trunk.id,
+      ]);
+      // A dock is not both ends: the origin has nothing inbound.
+      const none = await http()
+        .get('/routes')
+        .query({ toLocationId: origin.id })
+        .expect(200);
+      expect(none.body).toMatchObject({ total: 0, items: [] });
+    });
+
+    it('lists a store–dock route inbound at its dock, without a dock–dock slot', async () => {
+      const store = await makeLocation(
+        'Bac Bo Store',
+        LocationType.STORE,
+        'Hanoi',
+      );
+      const dock = await makeLocation(
+        'Hanoi Dock',
+        LocationType.CROSS_DOCK,
+        'Hanoi',
+      );
+      const dedicated = await makeRoute({
+        routeNumber: 'R-0002-1126',
+        fromLocationId: store.id,
+        toLocationId: dock.id,
+        fromStatus: DeliveryPointStatus.COMPLETED,
+        appointmentFrom: '2026-11-18T02:00:00.000Z',
+      });
+
+      const inbound = await http()
+        .get('/routes')
+        .query({ toLocationId: dock.id })
+        .expect(200);
+      expect(inbound.body.items).toEqual([
+        expect.objectContaining({
+          id: dedicated.id,
+          from: expect.objectContaining({
+            id: store.id,
+            name: 'Bac Bo Store',
+            type: LocationType.STORE,
+            stopStatus: DeliveryPointStatus.COMPLETED,
+          }),
+          to: expect.objectContaining({
+            id: dock.id,
+            stopStatus: DeliveryPointStatus.PENDING,
+          }),
+        }),
+      ]);
+      expect(inbound.body.items[0]).not.toHaveProperty('serviceDate');
+      expect(inbound.body.items[0]).not.toHaveProperty('slot');
+
+      const outbound = await http()
+        .get('/routes')
+        .query({ fromLocationId: dock.id })
+        .expect(200);
+      expect(outbound.body).toMatchObject({ total: 0, items: [] });
+    });
+
+    it('combines the end with the other filters, pages and sorts by appointment', async () => {
+      const dock = await makeLocation(
+        'Hanoi Dock',
+        LocationType.CROSS_DOCK,
+        'Hanoi',
+      );
+      const store = await makeLocation(
+        'Bac Bo Store',
+        LocationType.STORE,
+        'Hanoi',
+      );
+      const other = await makeLocation(
+        'Hue Dock',
+        LocationType.CROSS_DOCK,
+        'Hue',
+      );
+      const late = await makeRoute({
+        routeNumber: 'R-0001-1126',
+        fromLocationId: other.id,
+        toLocationId: dock.id,
+        serviceDate: '2026-11-19',
+        slot: RouteSlot.EVENING,
+        appointmentFrom: '2026-11-19T10:00:00.000Z',
+      });
+      const early = await makeRoute({
+        routeNumber: 'R-0002-1126',
+        fromLocationId: store.id,
+        toLocationId: dock.id,
+        status: RouteStatus.IN_PROGRESS,
+        appointmentFrom: '2026-11-18T01:00:00.000Z',
+      });
+      const middle = await makeRoute({
+        routeNumber: 'R-0003-1126',
+        fromLocationId: other.id,
+        toLocationId: dock.id,
+        serviceDate: '2026-11-18',
+        slot: RouteSlot.MORNING,
+        appointmentFrom: '2026-11-18T05:00:00.000Z',
+      });
+      await makeRoute({
+        routeNumber: 'R-0004-1126',
+        fromLocationId: other.id,
+        toLocationId: dock.id,
+        appointmentFrom: '2026-11-18T00:00:00.000Z',
+        deletedAt: new Date('2026-11-01T00:00:00.000Z'),
+      });
+      await makeRoute({
+        routeNumber: 'R-0005-1126',
+        fromLocationId: other.id,
+        toLocationId: other.id,
+        appointmentFrom: '2026-11-18T00:30:00.000Z',
+      });
+      const ids = (body: unknown) =>
+        (body as { items: { id: string }[] }).items.map((row) => row.id);
+
+      const all = await http()
+        .get('/routes')
+        .query({ toLocationId: dock.id })
+        .expect(200);
+      expect(all.body.total).toBe(3);
+      expect(ids(all.body)).toEqual([early.id, middle.id, late.id]);
+
+      const planned = await http()
+        .get('/routes')
+        .query({ toLocationId: dock.id, status: RouteStatus.PLANNED })
+        .expect(200);
+      expect(ids(planned.body)).toEqual([middle.id, late.id]);
+      const byNumber = await http()
+        .get('/routes')
+        .query({ toLocationId: dock.id, routeNumber: 'r-0003' })
+        .expect(200);
+      expect(ids(byNumber.body)).toEqual([middle.id]);
+      const byDate = await http()
+        .get('/routes')
+        .query({ toLocationId: dock.id, serviceDate: '2026-11-19' })
+        .expect(200);
+      expect(ids(byDate.body)).toEqual([late.id]);
+      const bySlot = await http()
+        .get('/routes')
+        .query({ toLocationId: dock.id, slot: RouteSlot.MORNING })
+        .expect(200);
+      expect(ids(bySlot.body)).toEqual([middle.id]);
+
+      const secondPage = await http()
+        .get('/routes')
+        .query({ toLocationId: dock.id, page: 2, limit: 2 })
+        .expect(200);
+      expect(secondPage.body).toMatchObject({ page: 2, limit: 2, total: 3 });
+      expect(ids(secondPage.body)).toEqual([late.id]);
+
+      // Both ends at once keep only the routes with exactly those two ends.
+      const both = await http()
+        .get('/routes')
+        .query({ fromLocationId: store.id, toLocationId: dock.id })
+        .expect(200);
+      expect(ids(both.body)).toEqual([early.id]);
+    });
+
+    it('counts only non-deleted PENDING tasks, per route and per end, in one grouped query', async () => {
+      const origin = await makeLocation(
+        'Hanoi Dock',
+        LocationType.CROSS_DOCK,
+        'Hanoi',
+      );
+      const destination = await makeLocation(
+        'Hai Phong Dock',
+        LocationType.CROSS_DOCK,
+        'Hai Phong',
+      );
+      const store = await makeLocation(
+        'Bac Bo Store',
+        LocationType.STORE,
+        'Hanoi',
+      );
+      const trunk = await makeRoute({
+        routeNumber: 'R-0001-1126',
+        fromLocationId: origin.id,
+        toLocationId: destination.id,
+        serviceDate: '2026-11-18',
+        slot: RouteSlot.MORNING,
+        shipmentIds: [generateUlid(), generateUlid()],
+        appointmentFrom: '2026-11-18T03:00:00.000Z',
+      });
+      const dedicated = await makeRoute({
+        routeNumber: 'R-0002-1126',
+        fromLocationId: store.id,
+        toLocationId: destination.id,
+        toStatus: DeliveryPointStatus.PROCESSING,
+        appointmentFrom: '2026-11-18T01:00:00.000Z',
+      });
+      const removed = new Date('2026-11-01T00:00:00.000Z');
+      for (const [number, routeId, locationId, status, deletedAt] of [
+        ['0001-1126', trunk.id, origin.id, undefined, undefined],
+        ['0002-1126', trunk.id, origin.id, undefined, undefined],
+        ['0003-1126', trunk.id, origin.id, DockTaskStatus.COMPLETED, undefined],
+        ['0004-1126', trunk.id, origin.id, undefined, removed],
+        ['0005-1126', trunk.id, destination.id, undefined, undefined],
+        ['0006-1126', dedicated.id, store.id, undefined, undefined],
+        [
+          '0007-1126',
+          dedicated.id,
+          destination.id,
+          DockTaskStatus.COMPLETED,
+          undefined,
+        ],
+      ] as const) {
+        await makeTask({
+          taskNumber: number,
+          routeId,
+          locationId,
+          status,
+          deletedAt,
+        });
+      }
+
+      const queries: string[] = [];
+      const previous = mongoose.get('debug');
+      mongoose.set('debug', (collection: string, method: string) => {
+        queries.push(`${collection}.${method}`);
+      });
+      let inbound: request.Response;
+      try {
+        inbound = await http()
+          .get('/routes')
+          .query({ toLocationId: destination.id })
+          .expect(200);
+      } finally {
+        mongoose.set('debug', previous);
+      }
+
+      const byId = new Map(
+        (
+          inbound.body.items as {
+            id: string;
+            from: { pendingTaskCount: number };
+            to: { pendingTaskCount: number };
+          }[]
+        ).map((row) => [row.id, row]),
+      );
+      expect(byId.get(trunk.id)).toMatchObject({
+        from: { pendingTaskCount: 2 },
+        to: { pendingTaskCount: 1 },
+      });
+      expect(byId.get(dedicated.id)).toMatchObject({
+        from: { pendingTaskCount: 1 },
+        to: { pendingTaskCount: 0 },
+      });
+      expect(queries.filter((query) => query === 'locations.find')).toEqual([
+        'locations.find',
+      ]);
+      expect(queries.filter((query) => query.startsWith('dock_tasks'))).toEqual(
+        ['dock_tasks.aggregate'],
+      );
+    });
+
+    it('answers an unknown end with an empty page, and rejects a bad id or the old parameters', async () => {
+      const empty = await http()
+        .get('/routes')
+        .query({ toLocationId: generateUlid() })
+        .expect(200);
+      expect(empty.body).toMatchObject({ total: 0, items: [] });
+      await http()
+        .get('/routes')
+        .query({ toLocationId: 'not-a-ulid' })
+        .expect(400);
+      await http()
+        .get('/routes')
+        .query({ fromLocationId: 'not-a-ulid' })
+        .expect(400);
+      const direction = await http()
+        .get('/routes')
+        .query({ toLocationId: generateUlid(), direction: 'inbound' })
+        .expect(400);
+      expect(JSON.stringify(direction.body)).toContain(
+        'property direction should not exist',
+      );
+      await http().get(`/docks/${generateUlid()}/routes`).expect(404);
+    });
+  });
 });

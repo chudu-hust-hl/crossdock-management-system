@@ -6,13 +6,15 @@ import {
   IsString,
   Matches,
 } from 'class-validator';
+import { IsUlid } from '../../../common/decorators/is-ulid.decorator';
 import { Trim } from '../../../common/decorators/trim.decorator';
 import { PaginationQueryDto } from '../../../common/dto/pagination-query.dto';
 import { RouteSlot } from '../enums/route-slot.enum';
 import { RouteStatus } from '../enums/route-status.enum';
 
 /**
- * Filters and paging of `GET /routes`.
+ * Filters and paging of `GET /routes`. A dock screen asks for `toLocationId` (inbound)
+ * or `fromLocationId` (outbound).
  * Sort is fixed: `appointment.from` ascending, then `id`.
  */
 export class ListRoutesQueryDto extends PaginationQueryDto {
@@ -45,4 +47,20 @@ export class ListRoutesQueryDto extends PaginationQueryDto {
   @IsOptional()
   @IsEnum(RouteSlot)
   slot?: RouteSlot;
+
+  @ApiPropertyOptional({
+    description:
+      'Only routes that start at this Location (ULID): the dock a route leaves from.',
+  })
+  @IsOptional()
+  @IsUlid()
+  fromLocationId?: string;
+
+  @ApiPropertyOptional({
+    description:
+      'Only routes that end at this Location (ULID): the dock a route arrives at.',
+  })
+  @IsOptional()
+  @IsUlid()
+  toLocationId?: string;
 }

@@ -1,4 +1,8 @@
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import {
+  INestApplication,
+  ServiceUnavailableException,
+  ValidationPipe,
+} from '@nestjs/common';
 import { getModelToken } from '@nestjs/mongoose';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Model, Types } from 'mongoose';
@@ -18,6 +22,7 @@ import { ShipmentResponse } from '../src/modules/shipments/dto/shipment-response
 import { ShipmentPageResponse } from '../src/modules/shipments/dto/shipment-summary-response.dto';
 import { ShipmentViewResponse } from '../src/modules/shipments/dto/shipment-view-response.dto';
 import { Shipment } from '../src/modules/shipments/schemas/shipment.schema';
+import { ShipmentCostService } from '../src/modules/shipments/shipment-cost.service';
 import { ShipmentsModule } from '../src/modules/shipments/shipments.module';
 import { UserRole } from '../src/modules/users/enums/user-role.enum';
 import { bearer, tokenFor } from './utils/test-auth';
@@ -88,7 +93,7 @@ function booking(_barcodePrefix: string, routed: boolean) {
   };
 }
 
-describe('Shipment summary, view and edits API (integration)', () => {
+describe('Shipment summary, view and update API (integration)', () => {
   let app: INestApplication<App>;
   let shipmentModel: Model<Shipment>;
   let locationModel: Model<Location>;
@@ -210,7 +215,7 @@ describe('Shipment summary, view and edits API (integration)', () => {
   }
 
   async function view(id: string): Promise<ShipmentViewResponse> {
-    return (await http().get(`/shipments/${id}/view`).expect(200))
+    return (await http().get(`/shipments/${id}`).expect(200))
       .body as ShipmentViewResponse;
   }
 
@@ -233,7 +238,7 @@ describe('Shipment summary, view and edits API (integration)', () => {
     it('describes each booking by its stores, appointments and items', async () => {
       const routed = await book('R');
       const itemIds = await itemIdsOf(routed.id);
-      const page = (await http().get('/shipments?isRoot=true').expect(200))
+      const page = (await http().get('/shipments').expect(200))
         .body as ShipmentPageResponse;
 
       expect(page.total).toBe(1);
@@ -281,7 +286,7 @@ describe('Shipment summary, view and edits API (integration)', () => {
       const locationFind = jest.spyOn(locationModel, 'find');
       const itemFind = jest.spyOn(itemModel, 'find');
 
-      const page = (await http().get('/shipments?isRoot=true').expect(200))
+      const page = (await http().get('/shipments').expect(200))
         .body as ShipmentPageResponse;
 
       expect(page.items.map((row) => row.routed)).toEqual([false, true]);
@@ -297,7 +302,7 @@ describe('Shipment summary, view and edits API (integration)', () => {
         { $set: { deletedAt: new Date() } },
       );
 
-      const page = (await http().get('/shipments?isRoot=true').expect(200))
+      const page = (await http().get('/shipments').expect(200))
         .body as ShipmentPageResponse;
 
       expect(page.items[0].origin).toEqual({
@@ -310,7 +315,7 @@ describe('Shipment summary, view and edits API (integration)', () => {
     });
   });
 
-  describe('GET /shipments/:id/view', () => {
+  describe('GET /shipments/:id (booking view)', () => {
     it('assembles the booking with its Locations, Items, legs and routes', async () => {
       const routed = await book('R');
 
@@ -362,6 +367,27 @@ describe('Shipment summary, view and edits API (integration)', () => {
       ]);
     });
 
+    it('leaves the items of other bookings off a route they share', async () => {
+      const first = await book('R');
+      const second = await book('S');
+
+      const body = await view(first.id);
+      const trunk = body.routes.find((route) => route.slot)!;
+      const full = await routeModel.findOne({ id: trunk.id }).lean<Route>();
+
+      // Both bookings ride the same dock–dock route, but each view lists only its own rows.
+      expect(full!.items).toHaveLength(4);
+      expect(trunk.items).toHaveLength(2);
+      expect(
+        trunk.items.every((row) =>
+          body.children.some((child) => child.id === row.shipmentId),
+        ),
+      ).toBe(true);
+      expect(
+        (await view(second.id)).routes.find((r) => r.slot)!.items,
+      ).toHaveLength(2);
+    });
+
     it('returns empty children and routes for a booking routing could not route', async () => {
       const direct = await book('U', false);
 
@@ -375,10 +401,10 @@ describe('Shipment summary, view and edits API (integration)', () => {
     it('answers a child id or an unknown id with 404, and a non-ULID with 400', async () => {
       const routed = await book('R');
 
-      await http().get(`/shipments/${routed.childrenIds[0]}/view`).expect(404);
-      await http().get(`/shipments/${generateUlid()}/view`).expect(404);
+      await http().get(`/shipments/${routed.childrenIds[0]}`).expect(404);
+      await http().get(`/shipments/${generateUlid()}`).expect(404);
       const invalid = await http()
-        .get(`/shipments/${new Types.ObjectId().toString()}/view`)
+        .get(`/shipments/${new Types.ObjectId().toString()}`)
         .expect(400);
       expect((invalid.body as { message: string[] }).message).toEqual([
         'id must be a ULID',
@@ -387,42 +413,431 @@ describe('Shipment summary, view and edits API (integration)', () => {
   });
 
   describe('PUT /shipments/:id', () => {
-    it("changes only the booking's customer name", async () => {
-      const routed = await book('R');
+    const pickup = {
+      from: '2026-11-11T01:00:00.000Z',
+      to: '2026-11-11T02:30:00.000Z',
+    };
+    const dropoff = {
+      from: '2026-11-13T07:00:00.000Z',
+      to: '2026-11-13T09:00:00.000Z',
+    };
+    const asDates = (w: { from: string; to: string }) => ({
+      from: new Date(w.from),
+      to: new Date(w.to),
+    });
+    const put = (id: string, body: object) =>
+      asAdmin().put(`/shipments/${id}`).send(body);
+    const messageOf = (response: { body: unknown }) =>
+      (response.body as { message: string | string[] }).message;
 
-      const response = await asAdmin()
-        .put(`/shipments/${routed.id}`)
-        .send({ customerName: '  Cong ty XYZ ' })
-        .expect(200);
+    describe('customer name only', () => {
+      it('changes the name and nothing else; the response is the booking view', async () => {
+        const routed = await book('R');
 
-      expect(response.body).toMatchObject({
-        id: routed.id,
-        customerName: 'Cong ty XYZ',
-        cost: routed.cost,
-        deliveryInfos: routed.deliveryInfos,
+        const response = await put(routed.id, {
+          customerName: '  Cong ty XYZ ',
+        }).expect(200);
+        const body = response.body as ShipmentViewResponse;
+
+        expect(body).toEqual(await view(routed.id));
+        expect(body.shipment).toMatchObject({
+          id: routed.id,
+          customerName: 'Cong ty XYZ',
+          cost: routed.cost,
+          deliveryInfos: routed.deliveryInfos,
+        });
+        expect(body.children).toHaveLength(3);
+        expect(body.items).toHaveLength(2);
       });
     });
 
-    it('rejects a blank name, a child id, and a booking that is not CREATED', async () => {
-      const routed = await book('R');
+    describe('appointments only', () => {
+      it('writes the windows to the root, the store legs and their dedicated routes', async () => {
+        const routed = await book('R');
+        const before = await routesOf(await view(routed.id));
 
-      await asAdmin()
-        .put(`/shipments/${routed.id}`)
-        .send({ customerName: ' ' })
-        .expect(400);
-      await asAdmin()
-        .put(`/shipments/${routed.childrenIds[0]}`)
-        .send({ customerName: 'X' })
-        .expect(404);
+        const response = await put(routed.id, { pickup, dropoff }).expect(200);
+        const body = response.body as ShipmentViewResponse;
 
-      await setStatus(routed.id, 'IN_TRANSIT');
-      const conflict = await asAdmin()
-        .put(`/shipments/${routed.id}`)
-        .send({ customerName: 'X' })
-        .expect(409);
-      expect((conflict.body as { message: string }).message).toBe(
-        `Booking ${routed.code} is IN_TRANSIT; the booking can no longer be edited`,
+        expect(body.shipment.customerName).toBe('Cong ty TNHH ABC');
+        expect(body.shipment.deliveryInfos.map((i) => i.appointment)).toEqual([
+          pickup,
+          { from: null, to: null },
+          { from: null, to: null },
+          dropoff,
+        ]);
+        const [storeToHub, hubToHub, hubToStore] = body.children;
+        expect(storeToHub.deliveryInfos.map((i) => i.appointment)).toEqual([
+          pickup,
+          { from: null, to: null },
+        ]);
+        expect(hubToHub.deliveryInfos.map((i) => i.appointment)).toEqual([
+          { from: null, to: null },
+          { from: null, to: null },
+        ]);
+        expect(hubToStore.deliveryInfos.map((i) => i.appointment)).toEqual([
+          { from: null, to: null },
+          dropoff,
+        ]);
+
+        const after = await routesOf(body);
+        expect(after.pickupRoute.appointment).toEqual(asDates(pickup));
+        expect(after.pickupRoute.stops.map((s) => s.appointment)).toEqual([
+          asDates(pickup),
+          before.pickupRoute.stops[1].appointment,
+        ]);
+        expect(after.dropoffRoute.appointment).toEqual(asDates(dropoff));
+        expect(after.dropoffRoute.stops[1].appointment).toEqual(
+          asDates(dropoff),
+        );
+        for (const route of [after.pickupRoute, after.dropoffRoute]) {
+          expect(route.actualWindow).toEqual({ from: null, to: null });
+          expect(route.stops.map((s) => s.status)).toEqual([
+            'PENDING',
+            'PENDING',
+          ]);
+        }
+      });
+
+      it('leaves a dock–dock route with its slot, day and window', async () => {
+        const routed = await book('R');
+        const { trunkRoute: before } = await routesOf(await view(routed.id));
+
+        const body = (await put(routed.id, { pickup, dropoff }).expect(200))
+          .body as ShipmentViewResponse;
+        const { trunkRoute: after } = await routesOf(body);
+
+        expect(after.appointment).toEqual(TRUNK_WINDOW);
+        expect(after).toMatchObject({
+          slot: 'MORNING',
+          serviceDate: '2026-11-07',
+          appointment: before.appointment,
+          stops: before.stops,
+          updatedAt: before.updatedAt,
+        });
+      });
+
+      it('updates only the two root points of a booking that was not routed', async () => {
+        const direct = await book('U', false);
+
+        const body = (await put(direct.id, { pickup, dropoff }).expect(200))
+          .body as ShipmentViewResponse;
+
+        expect(body.shipment.deliveryInfos.map((i) => i.appointment)).toEqual([
+          pickup,
+          dropoff,
+        ]);
+        expect(await shipmentModel.countDocuments()).toBe(1);
+      });
+    });
+
+    describe('items only', () => {
+      it('saves the item and recalculates the cost; the routes show the new data at once', async () => {
+        const routed = await book('R');
+        const [firstId, itemId] = await itemIdsOf(routed.id);
+
+        const response = await put(routed.id, {
+          items: [
+            {
+              itemId,
+              description: 'Pallet of paper',
+              weight: 11,
+              weightUnit: 'KG',
+              dimensions: { length: 120, width: 100, height: 90, unit: 'CM' },
+            },
+          ],
+        }).expect(200);
+        const body = response.body as ShipmentViewResponse;
+
+        // 20000 + 5000 × 2 + 3000 × (2.5 + 11) = 70500
+        expect(body.shipment.cost).toBe(70500);
+        expect(body.shipment.customerName).toBe('Cong ty TNHH ABC');
+        expect(body.items[1]).toMatchObject({
+          id: itemId,
+          barcode: null,
+          description: 'Pallet of paper',
+          itemUnit: 'PALLET',
+          weight: 11,
+          weightUnit: 'KG',
+          dimensions: { length: 120, width: 100, height: 90, unit: 'CM' },
+        });
+
+        // The routes store no item data: they read it from the Item.
+        const stored = await routeModel.find().lean<Route[]>();
+        for (const route of stored) {
+          for (const row of route.items) {
+            expect(Object.keys(row).sort()).toEqual(['itemId', 'shipmentId']);
+          }
+        }
+        const rows = await routeRowsOf(itemId);
+        expect(rows).toHaveLength(3);
+        for (const row of rows) {
+          expect(row).toMatchObject({
+            itemCode: body.items[1].itemCode,
+            description: 'Pallet of paper',
+            itemUnit: 'PALLET',
+            weight: 11,
+            weightUnit: 'KG',
+          });
+        }
+        const untouched = await routeRowsOf(firstId);
+        expect(untouched).toHaveLength(3);
+        expect(untouched.every((row) => row.weight === 2.5)).toBe(true);
+      });
+
+      it('changes several items at once and prices them together', async () => {
+        const routed = await book('R');
+        const [firstId, secondId] = await itemIdsOf(routed.id);
+
+        const body = (
+          await put(routed.id, {
+            items: [
+              { itemId: firstId, weight: 4, weightUnit: 'KG' },
+              { itemId: secondId, weight: 6, weightUnit: 'KG' },
+            ],
+          }).expect(200)
+        ).body as ShipmentViewResponse;
+
+        // 20000 + 5000 × 2 + 3000 × (4 + 6) = 60000
+        expect(body.shipment.cost).toBe(60000);
+        expect(body.items.map((item) => item.weight)).toEqual([4, 6]);
+      });
+
+      it('removes the description from the item with null; the routes show none either', async () => {
+        const routed = await book('R');
+        const [itemId] = await itemIdsOf(routed.id);
+
+        const body = (
+          await put(routed.id, {
+            items: [{ itemId, description: null, itemUnit: 'BAG' }],
+          }).expect(200)
+        ).body as ShipmentViewResponse;
+
+        expect(body.items[0]).not.toHaveProperty('description');
+        expect(body.items[0]).toMatchObject({ itemUnit: 'BAG', weight: 2.5 });
+        expect(body.shipment.cost).toBe(routed.cost);
+        const rows = await routeRowsOf(itemId);
+        expect(rows.map((row) => [row.itemUnit, row.description])).toEqual([
+          ['BAG', null],
+          ['BAG', null],
+          ['BAG', null],
+        ]);
+      });
+    });
+
+    describe('customer, appointments and items together', () => {
+      it('applies all three parts and answers with the updated view', async () => {
+        const routed = await book('R');
+        const [itemId] = await itemIdsOf(routed.id);
+
+        const response = await put(routed.id, {
+          customerName: 'Cong ty ALL',
+          pickup,
+          dropoff,
+          items: [{ itemId, weight: 10, weightUnit: 'KG' }],
+        }).expect(200);
+        const body = response.body as ShipmentViewResponse;
+
+        expect(body).toEqual(await view(routed.id));
+        expect(body.shipment.customerName).toBe('Cong ty ALL');
+        // 20000 + 5000 × 2 + 3000 × (10 + 1) = 63000
+        expect(body.shipment.cost).toBe(63000);
+        expect(body.shipment.deliveryInfos.map((i) => i.appointment)).toEqual([
+          pickup,
+          { from: null, to: null },
+          { from: null, to: null },
+          dropoff,
+        ]);
+        expect(body.items[0].weight).toBe(10);
+        const { pickupRoute, dropoffRoute } = await routesOf(body);
+        expect(pickupRoute.appointment).toEqual(asDates(pickup));
+        expect(dropoffRoute.appointment).toEqual(asDates(dropoff));
+      });
+    });
+
+    describe('rejected requests', () => {
+      it('answers 400 for an empty body, and changes nothing', async () => {
+        const routed = await book('R');
+
+        const response = await put(routed.id, {}).expect(400);
+
+        expect(messageOf(response)).toEqual([
+          'Send at least one of customerName, pickup and dropoff, items',
+        ]);
+        expect((await view(routed.id)).shipment).toEqual(routed);
+      });
+
+      it.each([
+        [
+          'a pickup without a drop-off',
+          { pickup },
+          'pickup and dropoff must be sent together',
+        ],
+        [
+          'a drop-off without a pickup',
+          { dropoff },
+          'pickup and dropoff must be sent together',
+        ],
+        [
+          'an empty pickup window',
+          { pickup: { from: pickup.from, to: pickup.from }, dropoff },
+          'pickup.from must be before pickup.to',
+        ],
+        [
+          'a pickup that ends after the drop-off starts',
+          { pickup: { from: pickup.from, to: dropoff.to }, dropoff },
+          'pickup.to must not be later than dropoff.from',
+        ],
+      ])(
+        'rejects %s with 400, and changes nothing',
+        async (_case, body, text) => {
+          const routed = await book('R');
+
+          const response = await put(routed.id, {
+            customerName: 'Never saved',
+            ...body,
+          }).expect(400);
+
+          expect(messageOf(response)).toEqual(expect.arrayContaining([text]));
+          expect((await view(routed.id)).shipment).toEqual(routed);
+        },
       );
+
+      it('rejects a repeated itemId with 400', async () => {
+        const routed = await book('R');
+        const [itemId] = await itemIdsOf(routed.id);
+
+        const response = await put(routed.id, {
+          items: [
+            { itemId, weight: 3, weightUnit: 'KG' },
+            { itemId, weight: 4, weightUnit: 'KG' },
+          ],
+        }).expect(400);
+
+        expect(messageOf(response)).toEqual([
+          'items must not repeat an itemId',
+        ]);
+        const item = await itemModel.findOne({ id: itemId }).lean();
+        expect(item!.weight).toBe(2.5);
+      });
+
+      it.each([
+        [
+          'a blank name',
+          { customerName: ' ' },
+          'customerName should not be empty',
+        ],
+        ['an empty items list', { items: [] }, 'items should not be empty'],
+        [
+          'an item without itemId',
+          { items: [{ weight: 5, weightUnit: 'KG' }] },
+          'items.0.itemId must be a ULID',
+        ],
+        [
+          'a barcode',
+          { items: [{ itemId: generateUlid(), barcode: 'NEW' }] },
+          'items.0.property barcode should not exist',
+        ],
+        [
+          'a weight without its unit',
+          { items: [{ itemId: generateUlid(), weight: 5 }] },
+          'items.0.weightUnit must be one of the following values: KG, LB',
+        ],
+        [
+          'another field',
+          { customerName: 'X', cost: 1 },
+          'property cost should not exist',
+        ],
+      ])('rejects %s with 400', async (_case, body, text) => {
+        const routed = await book('R');
+
+        const response = await put(routed.id, body).expect(400);
+
+        expect(messageOf(response)).toEqual(expect.arrayContaining([text]));
+      });
+
+      it('answers 404 for an item of another booking and writes nothing else', async () => {
+        const routed = await book('R');
+        const other = await book('O', false);
+        const [otherItemId] = await itemIdsOf(other.id);
+
+        const response = await put(routed.id, {
+          customerName: 'Never saved',
+          pickup,
+          dropoff,
+          items: [{ itemId: otherItemId, weight: 5, weightUnit: 'KG' }],
+        }).expect(404);
+
+        expect(messageOf(response)).toBe(
+          `Item ${otherItemId} is not on booking ${routed.code}`,
+        );
+        const item = await itemModel.findOne({ id: otherItemId }).lean();
+        expect(item!.weight).toBe(2.5);
+        expect((await view(routed.id)).shipment).toEqual(routed);
+      });
+
+      it('answers 404 for a child id', async () => {
+        const routed = await book('R');
+
+        await put(routed.childrenIds[0], { customerName: 'X' }).expect(404);
+      });
+
+      it('answers 400 for an id that is not a ULID', async () => {
+        const response = await put(new Types.ObjectId().toString(), {
+          customerName: 'X',
+        }).expect(400);
+
+        expect(messageOf(response)).toEqual(['id must be a ULID']);
+      });
+
+      it.each([
+        ['IN_TRANSIT', { customerName: 'X' }],
+        ['CANCELLED', { pickup, dropoff }],
+        ['AT_DOCK', { items: [{ weight: 9, weightUnit: 'KG' }] }],
+      ])(
+        'answers 409 when the booking is %s, and changes nothing',
+        async (status, body) => {
+          const routed = await book('R');
+          const [itemId] = await itemIdsOf(routed.id);
+          await setStatus(routed.id, status);
+          const sent =
+            'items' in body ? { items: [{ itemId, ...body.items[0] }] } : body;
+
+          const response = await put(routed.id, sent).expect(409);
+
+          expect(messageOf(response)).toBe(
+            `Booking ${routed.code} is ${status}; the booking can no longer be edited`,
+          );
+          const root = await shipmentModel.findOne({ id: routed.id }).lean();
+          expect(root!.customerName).toBe('Cong ty TNHH ABC');
+          expect(root!.deliveryInfos[0].appointment.from).toEqual(
+            new Date(PICKUP.from),
+          );
+          const item = await itemModel.findOne({ id: itemId }).lean();
+          expect(item!.weight).toBe(2.5);
+        },
+      );
+
+      it('answers 503 when pricing is not configured, and writes nothing', async () => {
+        const routed = await book('R');
+        const [itemId] = await itemIdsOf(routed.id);
+        jest
+          .spyOn(moduleRef.get(ShipmentCostService), 'calculate')
+          .mockImplementation(() => {
+            throw new ServiceUnavailableException('pricing');
+          });
+
+        await put(routed.id, {
+          customerName: 'Never saved',
+          pickup,
+          dropoff,
+          items: [{ itemId, weight: 9, weightUnit: 'KG' }],
+        }).expect(503);
+
+        expect((await view(routed.id)).shipment).toEqual(routed);
+        const item = await itemModel.findOne({ id: itemId }).lean();
+        expect(item!.weight).toBe(2.5);
+      });
     });
 
     it('needs a token of a SYS_ADMIN or ADMIN: 401 without one, 403 for a dock role', async () => {
@@ -450,273 +865,13 @@ describe('Shipment summary, view and edits API (integration)', () => {
 
       expect((await view(routed.id)).shipment.customerName).toBe('Cong ty SYS');
     });
-  });
 
-  describe('PUT /shipments/:id/appointments', () => {
-    const pickup = {
-      from: '2026-11-11T01:00:00.000Z',
-      to: '2026-11-11T02:30:00.000Z',
-    };
-    const dropoff = {
-      from: '2026-11-13T07:00:00.000Z',
-      to: '2026-11-13T09:00:00.000Z',
-    };
-
-    it('writes the windows to the root, the store legs and their dedicated routes', async () => {
-      const routed = await book('R');
-      const before = await routesOf(await view(routed.id));
-
-      const response = await asAdmin()
-        .put(`/shipments/${routed.id}/appointments`)
-        .send({ pickup, dropoff })
-        .expect(200);
-      const body = response.body as ShipmentViewResponse;
-
-      expect(body.shipment.deliveryInfos.map((i) => i.appointment)).toEqual([
-        pickup,
-        { from: null, to: null },
-        { from: null, to: null },
-        dropoff,
-      ]);
-      const [storeToHub, hubToHub, hubToStore] = body.children;
-      expect(storeToHub.deliveryInfos.map((i) => i.appointment)).toEqual([
-        pickup,
-        { from: null, to: null },
-      ]);
-      expect(hubToHub.deliveryInfos.map((i) => i.appointment)).toEqual([
-        { from: null, to: null },
-        { from: null, to: null },
-      ]);
-      expect(hubToStore.deliveryInfos.map((i) => i.appointment)).toEqual([
-        { from: null, to: null },
-        dropoff,
-      ]);
-
-      const after = await routesOf(body);
-      const asDates = (w: { from: string; to: string }) => ({
-        from: new Date(w.from),
-        to: new Date(w.to),
-      });
-      expect(after.pickupRoute.appointment).toEqual(asDates(pickup));
-      expect(after.pickupRoute.stops.map((s) => s.appointment)).toEqual([
-        asDates(pickup),
-        before.pickupRoute.stops[1].appointment,
-      ]);
-      expect(after.dropoffRoute.appointment).toEqual(asDates(dropoff));
-      expect(after.dropoffRoute.stops[1].appointment).toEqual(asDates(dropoff));
-      for (const route of [after.pickupRoute, after.dropoffRoute]) {
-        expect(route.actualWindow).toEqual({ from: null, to: null });
-        expect(route.stops.map((s) => s.status)).toEqual([
-          'PENDING',
-          'PENDING',
-        ]);
-      }
-    });
-
-    it('leaves a dock–dock route with its slot, day and window', async () => {
-      const routed = await book('R');
-      const { trunkRoute: before } = await routesOf(await view(routed.id));
-
-      const body = (
-        await asAdmin()
-          .put(`/shipments/${routed.id}/appointments`)
-          .send({ pickup, dropoff })
-          .expect(200)
-      ).body as ShipmentViewResponse;
-      const { trunkRoute: after } = await routesOf(body);
-
-      expect(after.appointment).toEqual(TRUNK_WINDOW);
-      expect(after).toMatchObject({
-        slot: 'MORNING',
-        serviceDate: '2026-11-07',
-        appointment: before.appointment,
-        stops: before.stops,
-        updatedAt: before.updatedAt,
-      });
-    });
-
-    it('updates only the two root points of a booking that was not routed', async () => {
-      const direct = await book('U', false);
-
-      const body = (
-        await asAdmin()
-          .put(`/shipments/${direct.id}/appointments`)
-          .send({ pickup, dropoff })
-          .expect(200)
-      ).body as ShipmentViewResponse;
-
-      expect(body.shipment.deliveryInfos.map((i) => i.appointment)).toEqual([
-        pickup,
-        dropoff,
-      ]);
-      expect(await shipmentModel.countDocuments()).toBe(1);
-    });
-
-    it.each([
-      [
-        'an empty pickup window',
-        { pickup: { from: pickup.from, to: pickup.from }, dropoff },
-        ['pickup.from must be before pickup.to'],
-      ],
-      [
-        'a pickup that ends after the drop-off starts',
-        { pickup: { from: pickup.from, to: dropoff.to }, dropoff },
-        ['pickup.to must not be later than dropoff.from'],
-      ],
-      ['a missing drop-off', { pickup }, ['dropoff must be an object']],
-    ])('rejects %s with 400', async (_case, body, message) => {
-      const routed = await book('R');
-
-      const response = await asAdmin()
-        .put(`/shipments/${routed.id}/appointments`)
-        .send(body)
-        .expect(400);
-
-      expect((response.body as { message: string[] }).message).toEqual(
-        expect.arrayContaining(message),
-      );
-      expect((await view(routed.id)).shipment).toEqual(routed);
-    });
-
-    it('answers 409 when the booking is not CREATED, and changes nothing', async () => {
-      const routed = await book('R');
-      await setStatus(routed.id, 'CANCELLED');
-
-      await asAdmin()
-        .put(`/shipments/${routed.id}/appointments`)
-        .send({ pickup, dropoff })
-        .expect(409);
-
-      const root = await shipmentModel.findOne({ id: routed.id }).lean();
-      expect(root!.deliveryInfos[0].appointment.from).toEqual(
-        new Date(PICKUP.from),
-      );
-    });
-  });
-
-  describe('PUT /shipments/:id/items/:itemId', () => {
-    it('saves the item and recalculates the cost; the routes show the new data at once', async () => {
-      const routed = await book('R');
-      const [firstId, itemId] = await itemIdsOf(routed.id);
-
-      const response = await asAdmin()
-        .put(`/shipments/${routed.id}/items/${itemId}`)
-        .send({
-          description: 'Pallet of paper',
-          weight: 11,
-          weightUnit: 'KG',
-          dimensions: { length: 120, width: 100, height: 90, unit: 'CM' },
-        })
-        .expect(200);
-      const body = response.body as ShipmentViewResponse;
-
-      // 20000 + 5000 × 2 + 3000 × (2.5 + 11) = 70500
-      expect(body.shipment.cost).toBe(70500);
-      expect(body.items[1]).toMatchObject({
-        id: itemId,
-        barcode: null,
-        description: 'Pallet of paper',
-        itemUnit: 'PALLET',
-        weight: 11,
-        weightUnit: 'KG',
-        dimensions: { length: 120, width: 100, height: 90, unit: 'CM' },
-      });
-
-      // The routes store no item data: they read it from the Item.
-      const stored = await routeModel.find().lean<Route[]>();
-      for (const route of stored) {
-        for (const row of route.items) {
-          expect(Object.keys(row).sort()).toEqual(['itemId', 'shipmentId']);
-        }
-      }
-      const rows = await routeRowsOf(itemId);
-      expect(rows).toHaveLength(3);
-      for (const row of rows) {
-        expect(row).toMatchObject({
-          itemCode: body.items[1].itemCode,
-          description: 'Pallet of paper',
-          itemUnit: 'PALLET',
-          weight: 11,
-          weightUnit: 'KG',
-        });
-      }
-      const untouched = await routeRowsOf(firstId);
-      expect(untouched).toHaveLength(3);
-      expect(untouched.every((row) => row.weight === 2.5)).toBe(true);
-    });
-
-    it('removes the description from the item with null; the routes show none either', async () => {
+    it('no longer has the separate appointments and item endpoints', async () => {
       const routed = await book('R');
       const [itemId] = await itemIdsOf(routed.id);
 
-      const body = (
-        await asAdmin()
-          .put(`/shipments/${routed.id}/items/${itemId}`)
-          .send({ description: null, itemUnit: 'BAG' })
-          .expect(200)
-      ).body as ShipmentViewResponse;
-
-      expect(body.items[0]).not.toHaveProperty('description');
-      expect(body.items[0]).toMatchObject({ itemUnit: 'BAG', weight: 2.5 });
-      expect(body.shipment.cost).toBe(routed.cost);
-      const rows = await routeRowsOf(itemId);
-      expect(rows.map((row) => [row.itemUnit, row.description])).toEqual([
-        ['BAG', null],
-        ['BAG', null],
-        ['BAG', null],
-      ]);
-    });
-
-    it('answers 404 for an item of another booking', async () => {
-      const routed = await book('R');
-      const other = await book('O', false);
-      const [otherItemId] = await itemIdsOf(other.id);
-
-      const response = await asAdmin()
-        .put(`/shipments/${routed.id}/items/${otherItemId}`)
-        .send({ weight: 5, weightUnit: 'KG' })
-        .expect(404);
-
-      expect((response.body as { message: string }).message).toBe(
-        `Item ${otherItemId} is not on booking ${routed.code}`,
-      );
-      const item = await itemModel.findOne({ id: otherItemId }).lean();
-      expect(item!.weight).toBe(2.5);
-    });
-
-    it.each([
-      ['a barcode', { barcode: 'NEW' }, 'property barcode should not exist'],
-      [
-        'a weight without its unit',
-        { weight: 5 },
-        'weightUnit must be one of the following values: KG, LB',
-      ],
-    ])('rejects %s with 400', async (_case, body, message) => {
-      const routed = await book('R');
-      const [itemId] = await itemIdsOf(routed.id);
-
-      const response = await asAdmin()
-        .put(`/shipments/${routed.id}/items/${itemId}`)
-        .send(body)
-        .expect(400);
-
-      expect((response.body as { message: string[] }).message).toEqual([
-        message,
-      ]);
-    });
-
-    it('answers 409 when the booking is not CREATED, and leaves the item', async () => {
-      const routed = await book('R');
-      await setStatus(routed.id, 'AT_DOCK');
-      const [itemId] = await itemIdsOf(routed.id);
-
-      await asAdmin()
-        .put(`/shipments/${routed.id}/items/${itemId}`)
-        .send({ weight: 9, weightUnit: 'KG' })
-        .expect(409);
-
-      const item = await itemModel.findOne({ id: itemId }).lean();
-      expect(item!.weight).toBe(2.5);
+      await put(`${routed.id}/appointments`, { pickup, dropoff }).expect(404);
+      await put(`${routed.id}/items/${itemId}`, { weight: 5 }).expect(404);
     });
   });
 });

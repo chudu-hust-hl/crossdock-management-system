@@ -323,7 +323,7 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
 
   /** Picks up route 1 and runs the chain: the scan-in pairs now wait at dock A'. */
   async function pickedUp(b: Booked) {
-    await post('/dock-tasks/pickup', managerToken, {
+    await post('/dock-tasks/confirm', managerToken, {
       routeId: b.pickupRoute.id,
     }).expect(201);
     await drain();
@@ -376,7 +376,7 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     // Confirm pickup at store A: leaving the store writes no task for the pickup itself.
     // The request creates the scan and photo pair of each item at dock A'.
     const pickup = (
-      await post('/dock-tasks/pickup', managerToken, {
+      await post('/dock-tasks/confirm', managerToken, {
         routeId: b.pickupRoute.id,
       }).expect(201)
     ).body as DockActionResponse;
@@ -596,7 +596,7 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     expect((await shipmentNow(b.legs.leg3)).status).toBe('IN_TRANSIT');
 
     // Confirm delivery at store B.
-    await post('/dock-tasks/delivery', managerToken, {
+    await post('/dock-tasks/confirm', managerToken, {
       routeId: b.dropoffRoute.id,
     }).expect(201);
     await drain();
@@ -610,7 +610,7 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     expect((await shipmentNow(b.root.id)).status).toBe('EXCEPTION');
 
     // Delivering again is refused: nothing is left to deliver.
-    await post('/dock-tasks/delivery', managerToken, {
+    await post('/dock-tasks/confirm', managerToken, {
       routeId: b.dropoffRoute.id,
     }).expect(409);
 
@@ -722,7 +722,7 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     expect((denied.body as { message: string }).message).toBe(
       'Requires one of the roles: SYS_ADMIN, DOCK_OPERATOR',
     );
-    await post('/dock-tasks/pickup', operatorToken, {
+    await post('/dock-tasks/confirm', operatorToken, {
       routeId: b.pickupRoute.id,
     }).expect(403);
     await assign(generateUlid(), managerToken).expect(403);
@@ -883,7 +883,7 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     expect((await itemNow(b.box1)).status).toBe('IN_TRANSIT');
 
     const b2 = await book();
-    await post('/dock-tasks/pickup', managerToken, {
+    await post('/dock-tasks/confirm', managerToken, {
       routeId: b2.pickupRoute.id,
     }).expect(503);
     expect(
@@ -896,19 +896,19 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
 
     // Pickup: the first publish fails after the pair was created.
     rabbit.publishEvent.mockRejectedValueOnce(new Error('no confirm'));
-    const failed = await post('/dock-tasks/pickup', managerToken, {
+    const failed = await post('/dock-tasks/confirm', managerToken, {
       routeId: b.pickupRoute.id,
     }).expect(503);
     expect((failed.body as { message: string }).message).toContain(
       'was not published',
     );
     expect(await dockTaskModel.countDocuments()).toBe(2);
-    await post('/dock-tasks/pickup', managerToken, {
+    await post('/dock-tasks/confirm', managerToken, {
       routeId: b.pickupRoute.id,
     }).expect(201);
     expect(await dockTaskModel.countDocuments()).toBe(4);
     rabbit.queue = [];
-    await post('/dock-tasks/pickup', managerToken, {
+    await post('/dock-tasks/confirm', managerToken, {
       routeId: b.pickupRoute.id,
     }).expect(201);
     await drain();
@@ -935,12 +935,80 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     expect((await itemNow(b.box1)).status).toBe('AT_DOCK');
   }, 30_000);
 
+  it('confirms a pickup or a delivery with one endpoint, by the store end of the route', async () => {
+    const b = await book();
+    await http()
+      .post('/dock-tasks/confirm')
+      .send({ routeId: b.pickupRoute.id })
+      .expect(401);
+    await post('/dock-tasks/confirm', operatorToken, {
+      routeId: b.pickupRoute.id,
+    }).expect(403);
+    await post('/dock-tasks/confirm', adminToken, {
+      routeId: b.pickupRoute.id,
+    }).expect(403);
+
+    // The dock–dock route has a cross-dock at both ends: there is nothing to confirm.
+    const none = await post('/dock-tasks/confirm', managerToken, {
+      routeId: b.trunkRoute.id,
+    }).expect(409);
+    expect((none.body as { message: string }).message).toContain(
+      'no store at either end',
+    );
+    await post('/dock-tasks/confirm', managerToken, {
+      routeId: generateUlid(),
+    }).expect(404);
+    expect(await dockTaskModel.countDocuments()).toBe(0);
+    expect(rabbit.publishEvent).not.toHaveBeenCalled();
+
+    // A store–dock route is a pickup (SYS_ADMIN may confirm too).
+    const sysAdminToken = await tokenFor(moduleRef, UserRole.SYS_ADMIN);
+    const pickup = (
+      await post('/dock-tasks/confirm', sysAdminToken, {
+        routeId: b.pickupRoute.id,
+      }).expect(201)
+    ).body as DockActionResponse;
+    expect(pickup.pendingTasks).toHaveLength(4);
+    expect(pickup.completedTasks).toEqual([]);
+  });
+
+  it('lists the PENDING and COMPLETED tasks together, and rejects a status parameter', async () => {
+    const b = await book();
+    await pickedUp(b);
+    const barcode = await labeled(b.box1, b.pickupRoute.id, hanoiDockId);
+    const inbound = await pair(b.box1, b.pickupRoute.id, hanoiDockId);
+    await scan(inbound.scan.id, barcode).expect(201);
+
+    const url = `/dock-tasks?locationId=${hanoiDockId}&routeId=${b.pickupRoute.id}`;
+    const rows = (
+      await http()
+        .get(url)
+        .set('Authorization', bearer(operatorToken))
+        .expect(200)
+    ).body as DockTaskRowResponse[];
+    expect(rows).toHaveLength(4);
+    expect(rows.map((row) => row.status).sort()).toEqual([
+      'COMPLETED',
+      'PENDING',
+      'PENDING',
+      'PENDING',
+    ]);
+
+    const rejected = await http()
+      .get(`${url}&status=PENDING`)
+      .set('Authorization', bearer(operatorToken))
+      .expect(400);
+    expect((rejected.body as { message: string[] }).message).toContain(
+      'property status should not exist',
+    );
+  });
+
   it('answers 409 when delivery is confirmed before the items were scanned out', async () => {
     const b = await book();
     await pickedUp(b);
     rabbit.publishEvent.mockClear();
 
-    const response = await post('/dock-tasks/delivery', managerToken, {
+    const response = await post('/dock-tasks/confirm', managerToken, {
       routeId: b.dropoffRoute.id,
     }).expect(409);
     expect((response.body as { message: string }).message).toContain(
@@ -954,19 +1022,19 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
 
   it('does not duplicate anything when a pickup is repeated, and refuses it once handled', async () => {
     const b = await book();
-    await post('/dock-tasks/pickup', managerToken, {
+    await post('/dock-tasks/confirm', managerToken, {
       routeId: b.pickupRoute.id,
     }).expect(201);
     // Before the consumer ran, the items are still CREATED: the repeat publishes again
     // but creates no second pair.
-    await post('/dock-tasks/pickup', managerToken, {
+    await post('/dock-tasks/confirm', managerToken, {
       routeId: b.pickupRoute.id,
     }).expect(201);
     expect(await dockTaskModel.countDocuments()).toBe(4);
     await drain();
     expect((await itemNow(b.box1)).status).toBe('IN_TRANSIT');
     expect(await dockTaskModel.countDocuments()).toBe(4);
-    await post('/dock-tasks/pickup', managerToken, {
+    await post('/dock-tasks/confirm', managerToken, {
       routeId: b.pickupRoute.id,
     }).expect(409);
   });

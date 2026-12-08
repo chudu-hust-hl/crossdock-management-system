@@ -41,12 +41,12 @@ describe('ApiService', () => {
   it('reads the booking view', () => {
     api.getShipmentView(ULID).subscribe();
 
-    const request = http.expectOne(`${environment.apiBaseUrl}/shipments/${ULID}/view`);
+    const request = http.expectOne(`${environment.apiBaseUrl}/shipments/${ULID}`);
     expect(request.request.method).toBe('GET');
     request.flush({});
   });
 
-  it('sends the three booking corrections with PUT', () => {
+  it('sends booking corrections with PUT /shipments/:id', () => {
     const itemId = '01M5HM0P9Q8R7S6T5V4W3X2Y1Z';
     const windows = {
       pickup: { from: '2026-11-10T01:00:00.000Z', to: '2026-11-10T03:00:00.000Z' },
@@ -59,24 +59,18 @@ describe('ApiService', () => {
       weightUnit: 'KG' as const,
     };
 
-    api.updateCustomer(ULID, 'Cong ty XYZ').subscribe();
-    api.updateAppointments(ULID, windows).subscribe();
-    api.updateItem(ULID, itemId, item).subscribe();
+    const bodies = [
+      { customerName: 'Cong ty XYZ' },
+      windows,
+      { items: [{ itemId, ...item }] },
+    ];
+    bodies.forEach((body) => api.updateShipment(ULID, body).subscribe());
 
-    const base = `${environment.apiBaseUrl}/shipments/${ULID}`;
-    const sent = [
-      http.expectOne(base),
-      http.expectOne(`${base}/appointments`),
-      http.expectOne(`${base}/items/${itemId}`),
-    ].map((request) => {
-      request.flush({});
-      return [request.request.method, request.request.body];
-    });
-    expect(sent).toEqual([
-      ['PUT', { customerName: 'Cong ty XYZ' }],
-      ['PUT', windows],
-      ['PUT', item],
-    ]);
+    const requests = http.match(`${environment.apiBaseUrl}/shipments/${ULID}`);
+    requests.forEach((request) => request.flush({}));
+    expect(requests.map((request) => [request.request.method, request.request.body])).toEqual(
+      bodies.map((body) => ['PUT', body]),
+    );
   });
 
   it('lists routes and moves shipments onto one', () => {
@@ -97,15 +91,13 @@ describe('ApiService', () => {
     move.flush({});
   });
 
-  it('lists a dock’s routes and its tasks', () => {
-    api.getDockRoutes(ULID, { direction: 'inbound', page: 1, limit: 20, status: '' }).subscribe();
+  it('lists a dock’s routes by their end and its tasks', () => {
+    api.getRoutes({ toLocationId: ULID, page: 1, limit: 20, status: '' }).subscribe();
     api.getDockTasks({ locationId: ULID, routeId: ULID }).subscribe();
 
-    const routes = http.expectOne(
-      (req) => req.url === `${environment.apiBaseUrl}/docks/${ULID}/routes`,
-    );
+    const routes = http.expectOne((req) => req.url === `${environment.apiBaseUrl}/routes`);
     expect(routes.request.method).toBe('GET');
-    expect(routes.request.params.toString()).toBe('direction=inbound&page=1&limit=20');
+    expect(routes.request.params.toString()).toBe(`toLocationId=${ULID}&page=1&limit=20`);
     routes.flush({ items: [], page: 1, limit: 20, total: 0 });
 
     const tasks = http.expectOne((req) => req.url === `${environment.apiBaseUrl}/dock-tasks`);
@@ -114,14 +106,14 @@ describe('ApiService', () => {
   });
 
   it('reports loading, then the data', async () => {
-    const states = firstValueFrom(load(api.getShipment(ULID)).pipe(toArray()));
+    const states = firstValueFrom(load(api.getShipmentView(ULID)).pipe(toArray()));
     http.expectOne(`${environment.apiBaseUrl}/shipments/${ULID}`).flush({ id: ULID });
 
     expect(await states).toEqual([{ status: 'loading' }, { status: 'loaded', data: { id: ULID } }]);
   });
 
   it('reports the message of an error body', async () => {
-    const states = firstValueFrom(load(api.getShipment(ULID)).pipe(toArray()));
+    const states = firstValueFrom(load(api.getShipmentView(ULID)).pipe(toArray()));
     http.expectOne(`${environment.apiBaseUrl}/shipments/${ULID}`).flush(
       {
         statusCode: 404,

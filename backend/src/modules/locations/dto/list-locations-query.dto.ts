@@ -2,13 +2,11 @@ import { ApiPropertyOptional } from '@nestjs/swagger';
 import { IsEnum, IsNotEmpty, IsOptional, IsString } from 'class-validator';
 import { Trim } from '../../../common/decorators/trim.decorator';
 import { PaginationQueryDto } from '../../../common/dto/pagination-query.dto';
-import { SortOrder } from '../../../common/enums/sort-order.enum';
-import { LocationSortField } from '../enums/location-sort-field.enum';
 import { LocationStatus } from '../enums/location-status.enum';
 import { LocationType } from '../enums/location-type.enum';
 
 /**
- * Filters, sorting and paging of `GET /locations`,
+ * Filters and paging of `GET /locations`, sorted by name,
  * e.g. `?type=CROSS_DOCK&status=ACTIVE&name=hanoi&page=2&limit=10`.
  */
 export class ListLocationsQueryDto extends PaginationQueryDto {
@@ -33,16 +31,6 @@ export class ListLocationsQueryDto extends PaginationQueryDto {
   name?: string;
 
   @ApiPropertyOptional({
-    description: 'Part of the contact name, ignoring case.',
-    example: 'Nguyen',
-  })
-  @IsOptional()
-  @Trim()
-  @IsString()
-  @IsNotEmpty()
-  contactName?: string;
-
-  @ApiPropertyOptional({
     description: 'Exact postal code of the address.',
     example: '100000',
   })
@@ -51,22 +39,4 @@ export class ListLocationsQueryDto extends PaginationQueryDto {
   @IsString()
   @IsNotEmpty()
   postalCode?: string;
-
-  @ApiPropertyOptional({
-    enum: LocationSortField,
-    enumName: 'LocationSortField',
-    default: LocationSortField.NAME,
-  })
-  @IsOptional()
-  @IsEnum(LocationSortField)
-  sortBy: LocationSortField = LocationSortField.NAME;
-
-  @ApiPropertyOptional({
-    enum: SortOrder,
-    enumName: 'SortOrder',
-    default: SortOrder.ASC,
-  })
-  @IsOptional()
-  @IsEnum(SortOrder)
-  sortOrder: SortOrder = SortOrder.ASC;
 }

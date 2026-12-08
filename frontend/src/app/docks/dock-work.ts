@@ -27,8 +27,8 @@ import {
 import {
   DockActionResult,
   DockDirection,
-  DockRoute,
   DockTaskRow,
+  RouteSummary,
   RouteView,
   UserRole,
 } from '../api/api.models';
@@ -37,6 +37,7 @@ import { load, LOADING } from '../api/load-state';
 import { Session } from '../auth/session';
 import { placeLabel } from '../routes/route-list';
 import { DockCamera } from './dock-camera';
+import { DockRow, dockRouteQuery, dockRow } from './dock-row';
 import { ItemLabel, printLabels } from './dock-label';
 
 /** Who may see the cards and mark a row missing. */
@@ -59,7 +60,7 @@ type CameraWanted = 'barcode' | 'photo' | null;
 /** The route, plus the dock row for this direction when the list includes it. */
 interface DockWorkView {
   routeNumber: string;
-  row: DockRoute | null;
+  row: DockRow | null;
   view: RouteView;
 }
 
@@ -136,11 +137,15 @@ export class DockWork {
         return load(
           forkJoin({
             view: this.api.getRoute(routeId),
-            page: this.api.getDockRoutes(locationId, { direction, page: 1, limit: 100 }),
+            page: this.api.getRoutes({
+              ...dockRouteQuery(locationId, direction),
+              page: 1,
+              limit: 100,
+            }),
           }).pipe(
             map(({ view, page }): DockWorkView => ({
               routeNumber: view.route.routeNumber,
-              row: page.items.find((item) => item.id === routeId) ?? null,
+              row: dockRowOf(page.items, routeId, direction),
               view,
             })),
           ),
@@ -151,7 +156,7 @@ export class DockWork {
   );
 
   /**
-   * Pending and completed tasks at this dock. Not requested unless the
+   * Every task at this dock, pending and completed. Not requested unless the
    * logged-in user may work a dock.
    */
   protected readonly tasks = toSignal(
@@ -162,12 +167,7 @@ export class DockWork {
         }
         const locationId = params.get('locationId') ?? '';
         const routeId = params.get('routeId') ?? '';
-        return load(
-          forkJoin({
-            pending: this.api.getDockTasks({ locationId, routeId, status: 'PENDING' }),
-            completed: this.api.getDockTasks({ locationId, routeId, status: 'COMPLETED' }),
-          }),
-        );
+        return load(this.api.getDockTasks({ locationId, routeId }));
       }),
     ),
     { initialValue: null },
@@ -176,7 +176,7 @@ export class DockWork {
   /** Every task of this route at this dock: scan, PHOTO and EXCEPTION, pending and completed. */
   private readonly rows = linkedSignal<DockTaskRow[]>(() => {
     const state = this.tasks();
-    return state?.status === 'loaded' ? [...state.data.pending, ...state.data.completed] : [];
+    return state?.status === 'loaded' ? [...state.data] : [];
   });
 
   /**
@@ -296,7 +296,7 @@ export class DockWork {
   });
 
   /** The dock row as the last reload after a photo or a missing mark returned it. */
-  private readonly reloadedRow = signal<DockRoute | null>(null);
+  private readonly reloadedRow = signal<DockRow | null>(null);
 
   /** The dock row of the heading: from those reloads, else from `state`. */
   protected readonly row = computed(() => {
@@ -786,29 +786,28 @@ export class DockWork {
         take(RELOAD_TIMES),
         concatMap(() =>
           forkJoin({
-            page: this.api.getDockRoutes(locationId, {
-              direction: this.direction(),
+            page: this.api.getRoutes({
+              ...dockRouteQuery(locationId, this.direction()),
               page: 1,
               limit: 100,
             }),
-            pending: this.api.getDockTasks({ locationId, routeId, status: 'PENDING' }),
-            completed: this.api.getDockTasks({ locationId, routeId, status: 'COMPLETED' }),
+            tasks: this.api.getDockTasks({ locationId, routeId }),
           }),
         ),
         takeWhile(({ page }) => {
-          const row = page.items.find((item) => item.id === routeId) ?? null;
+          const row = dockRowOf(page.items, routeId, this.direction());
           return row !== null && row.stopStatus === before;
         }, true),
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe({
-        next: ({ page, pending, completed }) => {
-          const row = page.items.find((item) => item.id === routeId) ?? null;
+        next: ({ page, tasks }) => {
+          const row = dockRowOf(page.items, routeId, this.direction());
           if (row) {
             this.reloadedRow.set(row);
           }
           if (!this.busy()) {
-            this.rows.set([...pending, ...completed]);
+            this.rows.set(tasks);
           }
         },
         error: (error: unknown) => this.error.set(errorMessage(error)),
@@ -849,4 +848,10 @@ function needsLabel(row: ItemRow, direction: DockDirection): boolean {
 function cameraError(error: unknown): string {
   const reason = error instanceof Error ? error.message : String(error);
   return `Cannot use the camera: ${reason}`;
+}
+
+/** The dock's view of one route of a `GET /routes` page, or `null` when the page lacks it. */
+function dockRowOf(routes: RouteSummary[], routeId: string, direction: string): DockRow | null {
+  const route = routes.find((item) => item.id === routeId);
+  return route ? dockRow(route, direction) : null;
 }

@@ -39,18 +39,13 @@
           type="button"
           [class.primary]="!canAdd(view)"
           [disabled]="confirming()"
-          (click)="confirm('pickup')"
+          (click)="confirm()"
         >
           Confirm pickup
         </button>
       }
       @if (canConfirmDelivery(view)) {
-        <button
-          type="button"
-          class="primary"
-          [disabled]="confirming()"
-          (click)="confirm('delivery')"
-        >
+        <button type="button" class="primary" [disabled]="confirming()" (click)="confirm()">
           Confirm delivery
         </button>
       }

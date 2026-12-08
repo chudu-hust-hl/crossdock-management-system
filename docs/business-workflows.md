@@ -300,7 +300,7 @@ Implemented in `backend/src/modules/locations/` (`LocationsController`, `Locatio
 | Endpoint | Behavior |
 | --- | --- |
 | `POST /locations` | Body: `CreateLocationDto`. Returns `201 Created` with the new Location. A `STORE` that matches an existing store (§2) returns `200 OK` with the **existing** Location, unchanged. |
-| `GET /locations` | One page of non-deleted Locations (`ListLocationsQueryDto`). Default: sorted by `name` ascending, 20 per page. |
+| `GET /locations` | One page of non-deleted Locations (`ListLocationsQueryDto`), sorted by `name` ascending, 20 per page. |
 | `GET /locations/:id` | One Location by its public ULID. `404` if unknown or soft-deleted; `400` if `id` is not a ULID. |
 
 Filters of `GET /locations`. All are optional and combined with AND:
@@ -310,10 +310,9 @@ Filters of `GET /locations`. All are optional and combined with AND:
 | `type` | `WAREHOUSE`, `CROSS_DOCK`, `STORE`, `CUSTOMER` |
 | `status` | `ACTIVE`, `INACTIVE` |
 | `name` | any part of the name, ignoring case (`?name=hanoi` finds "Hanoi Cross-Dock 1") |
-| `contactName` | any part of the contact name, ignoring case |
 | `postalCode` | the exact postal code, after the same whitespace normalization as the reuse rule (§2) |
 
-Sorting: `sortBy` is `name` (default), `createdAt` or `updatedAt`. Paging and `sortOrder` follow the common list conventions in [`architecture.md`](./architecture.md#lists-filtering-sorting-and-pagination).
+There is no sort parameter: the list is always by `name` ascending. Paging follows the common list conventions in [`architecture.md`](./architecture.md#lists-filtering-sorting-and-pagination). A `contactName`, `sortBy` or `sortOrder` parameter is `400`.
 
 - **Response body:** `LocationResponse` (`dto/location-response.dto.ts`), with the public `id` and no `_id`, `__v`, or `deletedAt`. A list returns `LocationPageResponse`: `{ items, page, limit, total }`.
 - **Errors:** validation errors, including invalid query parameters, return `400` with Nest's standard `{ statusCode, message: string[], error }` body.
@@ -328,12 +327,9 @@ Implemented in `backend/src/modules/shipments/` (`ShipmentsController`, `Shipmen
 | Endpoint | Behavior |
 | --- | --- |
 | `POST /shipments/book` | Body: `CreateShipmentDto` (§4.1). Runs the booking in §4.2, then routing and route assignment (§5), and returns `201 Created`. |
-| `GET /shipments` | One page of non-deleted Shipments as summary rows (`ListShipmentsQueryDto`). Without `isRoot` it returns roots and segments together. The shipments screen always sends `isRoot=true`, so it lists bookings only. Default: newest first (`createdAt` descending), 20 per page. |
-| `GET /shipments/:id/view` | A booking with everything its detail screen shows (§7.1). Root shipments only. |
-| `GET /shipments/:id` | One Shipment by its public ULID. `404` if unknown or soft-deleted; `400` if `id` is not a ULID. |
-| `PUT /shipments/:id` | Corrects the customer name of a booking (§7.2). |
-| `PUT /shipments/:id/appointments` | Replaces the pickup and drop-off appointments of a booking (§7.2). |
-| `PUT /shipments/:id/items/:itemId` | Corrects one Item of a booking (§7.2). |
+| `GET /shipments` | One page of the bookings (root shipments only) as summary rows (`ListShipmentsQueryDto`), newest first (`createdAt` descending), 20 per page. Legs are not listed. |
+| `GET /shipments/:id` | A booking with everything its detail screen shows (§7.1). Root shipments only. `404` if unknown, soft-deleted, or a segment; `400` if `id` is not a ULID. |
+| `PUT /shipments/:id` | Corrects a booking: customer name, the two appointments, and its Items, in one request (§7.2). Returns the booking view. |
 
 Filters of `GET /shipments`. All are optional and combined with AND:
 
@@ -342,13 +338,10 @@ Filters of `GET /shipments`. All are optional and combined with AND:
 | `status` | a `ShipmentStatus` |
 | `code` | any part of the shipment code, ignoring case (`?code=s-0001`) |
 | `customerName` | any part of the customer name, ignoring case |
-| `isRoot` | `true`: root shipments (bookings) only; `false`: segments (legs) only |
-| `parentId` | the segments of this root shipment (ULID). Combined with `isRoot=true` it is rejected with `400`, because a root has no parent. |
-| `locationId` | shipments with a delivery point (pickup, transit or drop-off) at this Location (ULID) |
 
-Sorting: `sortBy` is `createdAt` (default), `updatedAt`, `code`, `customerName` or `cost`. Segments have no `customerName` or `cost`, so they come first in an ascending sort by those fields.
+There is no sort parameter and no `isRoot`, `parentId` or `locationId` filter: the list is always the bookings, newest first. Sending one of them is `400`.
 
-- **Response body:** `ShipmentResponse` (`dto/shipment-response.dto.ts`) for `GET /shipments/:id` and `PUT /shipments/:id`. It contains `id`, `code`, `parentId`, `childrenIds`, `customerName`, `cost`, `deliveryInfos`, `status`, `metadata`, `createdAt` and `updatedAt`, with no `_id`, `__v`, or `deletedAt`. `childrenIds` lists the child shipments in path order and is `[]` until they exist. Locations appear only as ULID `locationId`s; `GET /locations/:id` returns their details. `POST /shipments/book` returns `BookShipmentResponse`, which adds `routingStoppedReason` when routing left the two delivery infos unchanged (§5). That field is not stored and is not part of a list or detail response.
+- **Response body:** `ShipmentResponse` (`dto/shipment-response.dto.ts`) for the `shipment` and `children` of the booking view. It contains `id`, `code`, `parentId`, `childrenIds`, `customerName`, `cost`, `deliveryInfos`, `status`, `metadata`, `createdAt` and `updatedAt`, with no `_id`, `__v`, or `deletedAt`. `childrenIds` lists the child shipments in path order and is `[]` until they exist. Locations appear only as ULID `locationId`s; `GET /locations/:id` returns their details. `POST /shipments/book` returns `BookShipmentResponse`, which adds `routingStoppedReason` when routing left the two delivery infos unchanged (§5). That field is not stored and is not part of a list or detail response.
 - **List rows:** a list returns `ShipmentPageResponse` (`dto/shipment-summary-response.dto.ts`): `{ items, page, limit, total }`, where each item is a `ShipmentSummaryResponse`. A row has `id`, `code`, `status`, `customerName`, `cost`, `createdAt`, and:
   - `origin` and `destination`: `{ id, name, type, province }` of the `PICKUP` and `DROPOFF` Locations. A leg has at most one of them, so the other is `null`. A Location that is not found keeps its `id`, and the other three fields are `null`.
   - `pickupAppointment` and `dropoffAppointment`: the appointments of those two points.
@@ -357,17 +350,17 @@ Sorting: `sortBy` is `createdAt` (default), `updatedAt`, `code`, `customerName` 
 
   After the page query, `findSummaryPage()` runs two more queries for the whole page: one `find({ id: { $in } })` on `locations` and one on `items`, each selecting only the fields above. It never runs one query per row.
 - **Errors** (Nest's standard `{ statusCode, message, error }` body):
-  - `400`: validation messages (`message: string[]`), including invalid query parameters and an `:id` or `:itemId` that is not a ULID; the same Location for pickup and drop-off; an `INACTIVE` endpoint Location; `parentId` with `isRoot=true`; appointment windows in the wrong order (§7.2).
-  - `404`: an unknown or soft-deleted Shipment. `/view` and the three `PUT`s also return `404` for a segment id, because they accept bookings only. An `itemId` that is not an Item of the booking (its `shipmentId` is not this booking) is `404` too.
-  - `409`: a `PUT` on a booking whose status is not `CREATED`.
-  - `503`: pricing is not configured (§4.3), for booking and for `PUT /shipments/:id/items/:itemId`.
+  - `400`: validation messages (`message: string[]`), including invalid query parameters and an `:id` or an `itemId` that is not a ULID; the same Location for pickup and drop-off; an `INACTIVE` endpoint Location; appointment windows in the wrong order (§7.2).
+  - `404`: an unknown or soft-deleted Shipment. `GET /shipments/:id` and `PUT /shipments/:id` also return `404` for a segment id, because they accept bookings only. An `itemId` that is not an Item of the booking (its `shipmentId` is not this booking) is `404` too.
+  - `409`: `PUT /shipments/:id` on a booking whose status is not `CREATED`.
+  - `503`: pricing is not configured (§4.3), for booking and for a `PUT /shipments/:id` that sends `items`.
   - `500`: any other failure. A failure in steps 4 to 8 undoes the booking (§4.4). A failure while saving routed `deliveryInfos` does not.
-- **Who may call it:** `POST /shipments/book` and the three `PUT`s need a `SYS_ADMIN` or `ADMIN` token: `401` without a valid one, `403` for another role ([`domain-model.md` §4.2](./domain-model.md#42-user)). The `GET`s are public.
-- **Not implemented yet:** cancelling shipments, changing the items of a booking (adding or removing one), and changing a route's driver or vehicle. DockTasks are not created by booking. A route's `createdBy` is still the placeholder ULID, not the caller.
+- **Who may call it:** `POST /shipments/book` and `PUT /shipments/:id` need a `SYS_ADMIN` or `ADMIN` token: `401` without a valid one, `403` for another role ([`domain-model.md` §4.2](./domain-model.md#42-user)). The `GET`s are public.
+- **Not implemented yet:** cancelling shipments, adding or removing an Item of a booking, and changing a route's driver or vehicle. DockTasks are not created by booking. A route's `createdBy` is still the placeholder ULID, not the caller.
 
 ### 7.1 Booking view
 
-`GET /shipments/:id/view` returns `ShipmentViewResponse` (`dto/shipment-view-response.dto.ts`), the data of the booking detail screen in one response:
+`GET /shipments/:id` returns `ShipmentViewResponse` (`dto/shipment-view-response.dto.ts`), the data of the booking detail screen in one response:
 
 | Field | Contents |
 | --- | --- |
@@ -377,41 +370,43 @@ Sorting: `sortBy` is `createdAt` (default), `updatedAt`, `code`, `customerName` 
 | `children` | the child shipments in `childrenIds` order, as `ShipmentResponse` |
 | `routes` | the non-deleted routes that carry any child, as `RouteResponse` (`routes/dto/route-response.dto.ts`): `routeNumber`, `status`, `driverName`, `vehiclePlate`, `serviceDate` and `slot` (dock–dock routes only), `appointment`, `fromLocationId`, `toLocationId`, `shipmentIds`, `stops`, and `items`. The items are only the rows of this booking's legs, each with `itemId`, `shipmentId` and the item's `itemCode`, `barcode`, `description`, `itemUnit`, `weight` and `weightUnit` read from the Item. |
 
-It uses five indexed queries and no `populate` or `$lookup`: the root by `id` (with `parentId: null`), then the children by `parentId`, the Items by `id`, and the routes by `shipmentIds` together, then the Locations by `id`. A segment id or an unknown id is `404`. The route is declared before `GET /shipments/:id`.
+It uses five indexed queries and no `populate` or `$lookup`: the root by `id` (with `parentId: null`), then the children by `parentId`, the Items by `id`, and the routes by `shipmentIds` together, then the Locations by `id`. A segment id or an unknown id is `404`.
 
 ### 7.2 Correcting a booking
 
-A booking can be corrected only while it is `CREATED`. All three `PUT`s:
+A booking can be corrected only while it is `CREATED`. `PUT /shipments/:id` takes `UpdateShipmentDto` (`dto/update-shipment.dto.ts`):
 
-- accept a root id only. A segment id is `404`.
-- return `409` with "… the booking can no longer be edited" when the booking is not `CREATED`. The root is written with a filter that includes `status: CREATED`, so a status change between the read and the write is also `409`.
-- write with `runValidators: true`.
+| Field | Meaning |
+| --- | --- |
+| `customerName` | the new customer name |
+| `pickup`, `dropoff` | the two appointment windows, each `{ from, to }`; always sent together |
+| `items` | a list of `{ itemId, description?, itemUnit?, weight?, weightUnit?, dimensions? }`, one entry per Item to correct (`description` may be `null` to remove it; `weight` is positive) |
 
-| Endpoint | Body | Writes | Returns |
-| --- | --- | --- | --- |
-| `PUT /shipments/:id` | `UpdateShipmentCustomerDto`: `{ customerName }` | `customerName` on the root | `ShipmentResponse` |
-| `PUT /shipments/:id/appointments` | `UpdateAppointmentsDto`: `{ pickup, dropoff }`, two `{ from, to }` windows | see below | `ShipmentViewResponse` |
-| `PUT /shipments/:id/items/:itemId` | `UpdateItemDto`: any of `description` (string, or `null` to remove it), `itemUnit`, `weight` (positive), `weightUnit`, `dimensions` | see below | `ShipmentViewResponse` |
+Every field is optional, but at least one is required, and only what is sent changes. The request:
 
-**Appointments.** Each window needs `from` before `to`, and `pickup.to` must not be later than `dropoff.from`. Otherwise the request is `400` and nothing is read or written. Both windows are always sent and written:
+- accepts a root id only. A segment id or an unknown id is `404`.
+- returns `409` with "… the booking can no longer be edited" when the booking is not `CREATED`. The root is written with a filter that includes `status: CREATED`, so a status change between the read and the write is also `409`.
+- writes with `runValidators: true`.
+- returns `ShipmentViewResponse`, the same body as `GET /shipments/:id` (§7.1).
 
-1. The root's `PICKUP` and `DROPOFF` appointments.
-2. The child that starts at the pickup store: its point 1. The child that ends at the drop-off store: its point 2.
-3. The dedicated route (a route without `slot`, §5) of each of those two children: the route `appointment` and the appointment of its stop at the store.
+**Checks.** `ShipmentEditsService.update()` runs all checks before the first write. Any failure leaves the booking unchanged:
 
-The dock–dock route keeps its slot appointment. `actualWindow` and point statuses are not changed. An unrouted booking has no children or routes, so only the root is written.
+1. `updateErrors()` (`400`, nothing is read): no field sent; `pickup` without `dropoff` or the reverse; a window whose `from` is not before `to`; `pickup.to` later than `dropoff.from`; an `itemId` that appears twice in `items`. `barcode`, `itemCode`, `status`, `currentLocationId`, `shipmentId` and `currentLegId` are not in the DTO, so sending them is `400`. `weightUnit` is required when an entry sends `weight`.
+2. The booking is read: `404` for an unknown id or a segment, `409` when it is not `CREATED`.
+3. If `items` is sent: every `itemId` must be an Item of the booking (`Item.shipmentId` is the booking), otherwise `404`. `ShipmentCostService` then calculates the new cost (§4.3) from all the booking's Items with the changes applied; when pricing is not configured this is `503`.
 
-**Item.** `itemId` must be an Item of the booking (`Item.shipmentId` is the booking). `weightUnit` is required when `weight` is sent. `barcode`, `itemCode`, `status`, `currentLocationId`, `shipmentId` and `currentLegId` are not in the DTO, so sending them is `400`. In this order:
+**Writes**, in this fixed order, only for the fields sent:
 
-1. `ShipmentCostService` recalculates the booking cost (§4.3) with the new weight. When pricing is not configured this is `503` and nothing is written.
-2. The Item is updated.
-3. The root's `cost` is set to the new cost.
+1. `customerName` and, if `pickup` and `dropoff` are sent, the root's `PICKUP` and `DROPOFF` appointments, in one update of the root.
+2. The appointments of the legs. The child that starts at the pickup store: its point 1. The child that ends at the drop-off store: its point 2. Then the dedicated route (a route without `slot`, §5) of each of those two children: the route `appointment` and the appointment of its stop at the store. The dock–dock route keeps its slot appointment. `actualWindow` and point statuses are not changed. An unrouted booking has no children or routes, so only the root is written.
+3. The Items, one update per entry of `items`.
+4. The root's `cost`, set to the cost calculated in check 3 (all Items, not only the corrected ones).
 
-No route is written: a route row holds no item data and the routes read the Item, so the correction shows there at once.
+No route item row is written: a route row holds no item data and the routes read the Item, so an Item correction shows there at once.
 
 The writes are not in a transaction (the local MongoDB is standalone). A failure part-way leaves the earlier writes in place, and the same `PUT` can be sent again.
 
-No other `PUT` exists. Items are not added to or removed from a booking.
+No other `PUT` exists on shipments. Items are not added to or removed from a booking.
 
 ## 8. Auth and User API
 

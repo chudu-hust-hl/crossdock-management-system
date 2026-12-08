@@ -3,13 +3,10 @@ import { inject, Injectable } from '@angular/core';
 import { Observable } from 'rxjs';
 import { environment } from '../../environments/environment';
 import {
-  AppointmentsUpdate,
-  ItemUpdate,
   AssignBarcodeRequest,
   AssignBarcodeResult,
   DockActionResult,
   MarkMissingRequest,
-  DockRoute,
   DockTaskRow,
   Location,
   LoginResponse,
@@ -20,7 +17,7 @@ import {
   RouteView,
   ScanRequest,
   BookingBatch,
-  Shipment,
+  ShipmentUpdate,
   ShipmentSummary,
   ShipmentView,
 } from './api.models';
@@ -70,20 +67,13 @@ export class ApiService {
     );
   }
 
-  getShipment(id: string): Observable<Shipment> {
-    return this.http.get<Shipment>(this.shipmentUrl(id));
-  }
-
   getShipmentView(id: string): Observable<ShipmentView> {
-    return this.http.get<ShipmentView>(`${this.shipmentUrl(id)}/view`);
+    return this.http.get<ShipmentView>(this.shipmentUrl(id));
   }
 
-  updateCustomer(id: string, customerName: string): Observable<Shipment> {
-    return this.http.put<Shipment>(this.shipmentUrl(id), { customerName });
-  }
-
-  updateAppointments(id: string, body: AppointmentsUpdate): Observable<ShipmentView> {
-    return this.http.put<ShipmentView>(`${this.shipmentUrl(id)}/appointments`, body);
+  /** Edits customer, appointments and/or items in one call. The answer is the booking view. */
+  updateShipment(id: string, body: ShipmentUpdate): Observable<ShipmentView> {
+    return this.http.put<ShipmentView>(this.shipmentUrl(id), body);
   }
 
   getRoutes(query: ListQuery): Observable<Page<RouteSummary>> {
@@ -100,16 +90,8 @@ export class ApiService {
     return this.http.get<RouteCandidate[]>(`${this.routeUrl(id)}/candidates`);
   }
 
-  /** Inbound or outbound routes at one cross-dock. `query.direction` is required. */
-  getDockRoutes(locationId: string, query: ListQuery): Observable<Page<DockRoute>> {
-    return this.http.get<Page<DockRoute>>(
-      `${this.baseUrl}/docks/${encodeURIComponent(locationId)}/routes`,
-      { params: toHttpParams(query) },
-    );
-  }
-
-  /** Scan and PHOTO tasks of one route at one dock, PENDING unless `query.status` says otherwise. */
-  getDockTasks(query: ListQuery): Observable<DockTaskRow[]> {
+  /** Every task (scan, PHOTO and EXCEPTION, PENDING and COMPLETED) of one route at one dock. */
+  getDockTasks(query: { locationId: string; routeId: string }): Observable<DockTaskRow[]> {
     return this.http.get<DockTaskRow[]>(`${this.baseUrl}/dock-tasks`, {
       params: toHttpParams(query),
     });
@@ -130,14 +112,12 @@ export class ApiService {
     return this.http.post<DockActionResult>(`${this.baseUrl}/dock-tasks/missing`, body);
   }
 
-  /** Confirms the truck took the goods at the store. The answer is not the route. */
-  confirmPickup(routeId: string): Observable<DockActionResult> {
-    return this.http.post<DockActionResult>(`${this.baseUrl}/dock-tasks/pickup`, { routeId });
-  }
-
-  /** Confirms the goods were handed over at the store. The answer is not the route. */
-  confirmDelivery(routeId: string): Observable<DockActionResult> {
-    return this.http.post<DockActionResult>(`${this.baseUrl}/dock-tasks/delivery`, { routeId });
+  /**
+   * Confirms a route that has a store at one end: the pickup (the route starts at a store)
+   * or the delivery (it ends at a store). The answer is not the route.
+   */
+  confirmRoute(routeId: string): Observable<DockActionResult> {
+    return this.http.post<DockActionResult>(`${this.baseUrl}/dock-tasks/confirm`, { routeId });
   }
 
   /** Completes one PHOTO task. The item changes once its scan task is also done. */
@@ -151,13 +131,6 @@ export class ApiService {
   /** Moves these child shipments onto the route. The answer is the route view. */
   addRouteShipments(id: string, shipmentIds: string[]): Observable<RouteView> {
     return this.http.post<RouteView>(`${this.routeUrl(id)}/shipments`, { shipmentIds });
-  }
-
-  updateItem(id: string, itemId: string, body: ItemUpdate): Observable<ShipmentView> {
-    return this.http.put<ShipmentView>(
-      `${this.shipmentUrl(id)}/items/${encodeURIComponent(itemId)}`,
-      body,
-    );
   }
 
   private shipmentUrl(id: string): string {

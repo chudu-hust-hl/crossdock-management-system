@@ -335,7 +335,6 @@ describe('Locations API (integration)', () => {
       ['?name=STORE', ['Beta Store', 'Gamma Store']],
       ['?name=%20cross-dock%20', ['Alpha Cross-Dock']],
       ['?name=đà%20nẵng', ['Kho Đà Nẵng']],
-      ['?contactName=nguyen', ['Beta Store']],
       ['?postalCode=700000', ['Gamma Store']],
     ])('filters with %s', async (query, expected) => {
       const page = await list(query);
@@ -354,16 +353,10 @@ describe('Locations API (integration)', () => {
       expect(names(second)).toEqual(['Gamma Store', 'Kho Đà Nẵng']);
     });
 
-    it('sorts by the requested field and order', async () => {
-      expect(names(await list('?sortBy=createdAt&sortOrder=desc'))).toEqual([
-        'Kho Đà Nẵng',
-        'Gamma Store',
+    it('is always sorted by name ascending, within a filter too', async () => {
+      expect(names(await list('?type=STORE'))).toEqual([
         'Beta Store',
-        'Alpha Cross-Dock',
-      ]);
-      expect(names(await list('?sortOrder=desc&type=STORE'))).toEqual([
         'Gamma Store',
-        'Beta Store',
       ]);
     });
 
@@ -386,11 +379,10 @@ describe('Locations API (integration)', () => {
       ['?limit=101', 'limit must not be greater than 100'],
       ['?page=0', 'page must not be less than 1'],
       ['?name=', 'name should not be empty'],
-      [
-        '?sortBy=deletedAt',
-        'sortBy must be one of the following values: name, createdAt, updatedAt',
-      ],
       ['?deletedAt=null', 'property deletedAt should not exist'],
+      ['?contactName=nguyen', 'property contactName should not exist'],
+      ['?sortBy=name', 'property sortBy should not exist'],
+      ['?sortOrder=desc', 'property sortOrder should not exist'],
     ])('rejects %s with 400', async (query, message) => {
       const response = await request(app.getHttpServer())
         .get(`/locations${query}`)

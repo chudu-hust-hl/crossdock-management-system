@@ -182,7 +182,8 @@ export class RouteDetail {
   }
 
   /** One store action at a time. The status on screen comes only from the next reload. */
-  protected confirm(action: 'pickup' | 'delivery'): void {
+  /** The pickup of a route that starts at a store, the delivery of one that ends at a store. */
+  protected confirm(): void {
     const current = this.state();
     if (this.confirming() || current.status !== 'loaded') {
       return;
@@ -191,9 +192,8 @@ export class RouteDetail {
     const routeId = current.data.route.id;
     this.actionError.set(null);
     this.confirming.set(true);
-    const request =
-      action === 'pickup' ? this.api.confirmPickup(routeId) : this.api.confirmDelivery(routeId);
-    request
+    this.api
+      .confirmRoute(routeId)
       .pipe(
         finalize(() => this.confirming.set(false)),
         takeUntilDestroyed(this.destroyRef),

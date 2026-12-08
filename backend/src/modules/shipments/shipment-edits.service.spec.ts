@@ -5,27 +5,24 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { generateUlid } from '../../common/utils/ulid.util';
-import { UpdateAppointmentsDto } from './dto/update-appointments.dto';
+import { UpdateShipmentDto } from './dto/update-shipment.dto';
 import { ShipmentStatus } from './enums/shipment-status.enum';
-import {
-  appointmentOrderErrors,
-  ShipmentEditsService,
-} from './shipment-edits.service';
+import { ShipmentEditsService, updateErrors } from './shipment-edits.service';
 
 function appointments(
   pickup: [string, string],
   dropoff: [string, string],
-): UpdateAppointmentsDto {
+): UpdateShipmentDto {
   return {
     pickup: { from: new Date(pickup[0]), to: new Date(pickup[1]) },
     dropoff: { from: new Date(dropoff[0]), to: new Date(dropoff[1]) },
   };
 }
 
-describe('appointmentOrderErrors', () => {
+describe('updateErrors', () => {
   it('accepts a pickup that ends exactly when the drop-off starts', () => {
     expect(
-      appointmentOrderErrors(
+      updateErrors(
         appointments(
           ['2026-10-27T01:00:00Z', '2026-10-27T03:00:00Z'],
           ['2026-10-27T03:00:00Z', '2026-10-27T05:00:00Z'],
@@ -36,7 +33,7 @@ describe('appointmentOrderErrors', () => {
 
   it('requires from before to in each window', () => {
     expect(
-      appointmentOrderErrors(
+      updateErrors(
         appointments(
           ['2026-10-27T03:00:00Z', '2026-10-27T03:00:00Z'],
           ['2026-10-29T05:00:00Z', '2026-10-29T04:00:00Z'],
@@ -50,13 +47,41 @@ describe('appointmentOrderErrors', () => {
 
   it('rejects a pickup that ends after the drop-off starts', () => {
     expect(
-      appointmentOrderErrors(
+      updateErrors(
         appointments(
           ['2026-10-29T01:00:00Z', '2026-10-29T06:00:00Z'],
           ['2026-10-29T05:00:00Z', '2026-10-29T08:00:00Z'],
         ),
       ),
     ).toEqual(['pickup.to must not be later than dropoff.from']);
+  });
+
+  it('requires at least one change', () => {
+    expect(updateErrors({})).toEqual([
+      'Send at least one of customerName, pickup and dropoff, items',
+    ]);
+  });
+
+  it('accepts a single part', () => {
+    expect(updateErrors({ customerName: 'X' })).toEqual([]);
+    expect(updateErrors({ items: [{ itemId: generateUlid() }] })).toEqual([]);
+  });
+
+  it('requires pickup and dropoff together', () => {
+    const { pickup, dropoff } = appointments(
+      ['2026-10-27T01:00:00Z', '2026-10-27T03:00:00Z'],
+      ['2026-10-29T05:00:00Z', '2026-10-29T08:00:00Z'],
+    );
+    const message = 'pickup and dropoff must be sent together';
+    expect(updateErrors({ pickup })).toEqual([message]);
+    expect(updateErrors({ dropoff })).toEqual([message]);
+  });
+
+  it('rejects an itemId that is repeated', () => {
+    const id = generateUlid();
+    expect(updateErrors({ items: [{ itemId: id }, { itemId: id }] })).toEqual([
+      'items must not repeat an itemId',
+    ]);
   });
 });
 
@@ -108,32 +133,34 @@ describe('ShipmentEditsService checks before writing', () => {
     ShipmentStatus.IN_TRANSIT,
     ShipmentStatus.CANCELLED,
     ShipmentStatus.DELIVERED,
-  ])('answers 409 for every PUT when the booking is %s', async (status) => {
-    shipmentsService.findRootById.mockResolvedValue({ ...root, status });
-    const valid = appointments(
-      ['2026-10-27T01:00:00Z', '2026-10-27T03:00:00Z'],
-      ['2026-10-29T05:00:00Z', '2026-10-29T08:00:00Z'],
-    );
-
-    for (const edit of [
-      service.updateCustomer(root.id, { customerName: 'X' }),
-      service.updateAppointments(root.id, valid),
-      service.updateItem(root.id, itemId, {
-        weight: 2,
-        weightUnit: 'KG',
-      } as never),
-    ]) {
-      await expect(edit).rejects.toThrow(
-        new ConflictException(
-          `Booking S-0001-1026 is ${status}; the booking can no longer be edited`,
-        ),
+  ])(
+    'answers 409 for every kind of change when the booking is %s',
+    async (status) => {
+      shipmentsService.findRootById.mockResolvedValue({ ...root, status });
+      const valid = appointments(
+        ['2026-10-27T01:00:00Z', '2026-10-27T03:00:00Z'],
+        ['2026-10-29T05:00:00Z', '2026-10-29T08:00:00Z'],
       );
-    }
-  });
+
+      const edits: UpdateShipmentDto[] = [
+        { customerName: 'X' },
+        valid,
+        { items: [{ itemId, weight: 2, weightUnit: 'KG' as never }] },
+        { customerName: 'X', ...valid, items: [{ itemId, description: 'Y' }] },
+      ];
+      for (const edit of edits) {
+        await expect(service.update(root.id, edit)).rejects.toThrow(
+          new ConflictException(
+            `Booking S-0001-1026 is ${status}; the booking can no longer be edited`,
+          ),
+        );
+      }
+    },
+  );
 
   it('rejects windows in the wrong order with 400 before reading the booking', async () => {
     await expect(
-      service.updateAppointments(
+      service.update(
         root.id,
         appointments(
           ['2026-10-29T01:00:00Z', '2026-10-29T06:00:00Z'],
@@ -148,7 +175,9 @@ describe('ShipmentEditsService checks before writing', () => {
     shipmentsService.findRootById.mockResolvedValue(root);
     const otherItem = generateUlid();
 
-    await expect(service.updateItem(root.id, otherItem, {})).rejects.toThrow(
+    await expect(
+      service.update(root.id, { items: [{ itemId: otherItem }] }),
+    ).rejects.toThrow(
       new NotFoundException(`Item ${otherItem} is not on booking S-0001-1026`),
     );
   });
@@ -160,7 +189,7 @@ describe('ShipmentEditsService checks before writing', () => {
     });
 
     await expect(
-      service.updateItem(root.id, itemId, { weight: 2 }),
+      service.update(root.id, { items: [{ itemId, weight: 2 }] }),
     ).rejects.toThrow(ServiceUnavailableException);
     expect(costService.calculate).toHaveBeenCalledWith([
       { id: itemId, weight: 2, weightUnit: 'KG' },

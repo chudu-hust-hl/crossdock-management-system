@@ -165,7 +165,7 @@ describe('ShipmentDetail', () => {
   async function open(status: 'CREATED' | 'IN_TRANSIT' = 'CREATED') {
     const harness = await RouterTestingHarness.create();
     await harness.navigateByUrl('/shipments/ROOT');
-    http.expectOne(`${API}/shipments/ROOT/view`).flush(view(status));
+    http.expectOne(`${API}/shipments/ROOT`).flush(view(status));
     await harness.fixture.whenStable();
     harness.detectChanges();
     return { harness, root: harness.routeNativeElement as HTMLElement };
@@ -194,7 +194,7 @@ describe('ShipmentDetail', () => {
     expect(request.request.method).toBe('PUT');
     expect(request.request.body).toEqual({ customerName: 'Beta' });
     request.flush({});
-    http.expectOne(`${API}/shipments/ROOT/view`).flush(view());
+    http.expectOne(`${API}/shipments/ROOT`).flush(view());
   });
 
   it('saves an item from the form of its row, and an appointment the same way', async () => {
@@ -208,11 +208,11 @@ describe('ShipmentDetail', () => {
     const weight = form.querySelector('input[name="weight"]') as HTMLInputElement;
     weight.value = '3.5';
     form.dispatchEvent(new SubmitEvent('submit', { cancelable: true }));
-    const item = http.expectOne(`${API}/shipments/ROOT/items/ITEM`);
+    const item = http.expectOne(`${API}/shipments/ROOT`);
     expect(item.request.method).toBe('PUT');
-    expect(item.request.body).toMatchObject({ itemUnit: 'BOX', weight: 3.5, weightUnit: 'KG' });
+    expect(item.request.body.items[0]).toMatchObject({ itemId: 'ITEM', itemUnit: 'BOX', weight: 3.5, weightUnit: 'KG' });
     item.flush(view());
-    http.expectOne(`${API}/shipments/ROOT/view`).flush(view());
+    http.expectOne(`${API}/shipments/ROOT`).flush(view());
     harness.detectChanges();
 
     // The pickup window: both ends are sent, the other window as it was.
@@ -224,12 +224,12 @@ describe('ShipmentDetail', () => {
       '2026-12-11T08:00';
     (appointment.querySelector('input[name="to"]') as HTMLInputElement).value = '2026-12-11T10:00';
     appointment.dispatchEvent(new SubmitEvent('submit', { cancelable: true }));
-    const request = http.expectOne(`${API}/shipments/ROOT/appointments`);
+    const request = http.expectOne(`${API}/shipments/ROOT`);
     expect(request.request.method).toBe('PUT');
     expect(request.request.body.pickup.from).toBe(fromLocalInput('2026-12-11T08:00'));
     expect(request.request.body.dropoff).toEqual(window);
     request.flush(view());
-    http.expectOne(`${API}/shipments/ROOT/view`).flush(view());
+    http.expectOne(`${API}/shipments/ROOT`).flush(view());
   });
 
   it('shows the path, the items and the legs as rows, not tables', async () => {

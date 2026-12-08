@@ -1,4 +1,3 @@
-import { BadRequestException } from '@nestjs/common';
 import { DeliveryPointStatus } from '../../common/enums/delivery-point-status.enum';
 import { DeliveryPointType } from '../../common/enums/delivery-point-type.enum';
 import { generateUlid } from '../../common/utils/ulid.util';
@@ -31,57 +30,28 @@ describe('ShipmentsService list query', () => {
     unused,
   );
 
-  it('excludes soft-deleted Shipments when no filter is given', () => {
-    expect(service.buildListFilter(query())).toEqual({ deletedAt: null });
+  it('lists bookings only, never legs or soft-deleted shipments', () => {
+    expect(service.buildListFilter(query())).toEqual({
+      deletedAt: null,
+      parentId: null,
+    });
   });
 
-  it('combines every given filter, querying references by their ULID', () => {
-    const locationId = generateUlid();
-
+  it('combines every given filter', () => {
     expect(
       service.buildListFilter(
         query({
           status: ShipmentStatus.CREATED,
           code: 's-0001',
           customerName: 'abc',
-          locationId,
         }),
       ),
     ).toEqual({
       deletedAt: null,
+      parentId: null,
       status: 'CREATED',
       code: /s-0001/i,
       customerName: /abc/i,
-      'deliveryInfos.locationId': locationId,
-    });
-  });
-
-  it('selects root shipments, segments, or the segments of one parent', () => {
-    const parentId = generateUlid();
-
-    expect(service.buildListFilter(query({ isRoot: true }))).toMatchObject({
-      parentId: null,
-    });
-    expect(service.buildListFilter(query({ isRoot: false }))).toMatchObject({
-      parentId: { $ne: null },
-    });
-    expect(
-      service.buildListFilter(query({ isRoot: false, parentId })),
-    ).toMatchObject({ parentId });
-  });
-
-  it('rejects parentId together with isRoot=true', () => {
-    expect(() =>
-      service.buildListFilter(
-        query({ isRoot: true, parentId: generateUlid() }),
-      ),
-    ).toThrow(BadRequestException);
-  });
-
-  it('sorts newest first by default, with the id as tie-breaker', () => {
-    expect(service.buildListSort(query())).toEqual({
-      createdAt: 'desc',
-      id: 'desc',
     });
   });
 });
@@ -178,7 +148,7 @@ describe('ShipmentsService summary page', () => {
   });
 
   it('reads the stores and the Items of the whole page in one batch each', async () => {
-    await service.findSummaryPage(query({ isRoot: true }));
+    await service.findSummaryPage(query());
 
     expect(locationsService.findSummariesByIds).toHaveBeenCalledTimes(1);
     expect(locationsService.findSummariesByIds).toHaveBeenCalledWith([
@@ -193,9 +163,7 @@ describe('ShipmentsService summary page', () => {
   });
 
   it('maps each row to its stores, appointments, items and routing state', async () => {
-    const page = toShipmentPageResponse(
-      await service.findSummaryPage(query({ isRoot: true })),
-    );
+    const page = toShipmentPageResponse(await service.findSummaryPage(query()));
 
     expect(page).toMatchObject({ page: 1, limit: 20, total: 2 });
     expect(page.items[0]).toEqual({

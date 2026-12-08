@@ -4,26 +4,43 @@ import { TestBed } from '@angular/core/testing';
 import { provideRouter, Router } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import { environment } from '../../environments/environment';
-import { DockRoute } from '../api/api.models';
+import { RouteSummary } from '../api/api.models';
 import { DockLocation } from './dock-location';
 
 const DOCK = '01DOCK0000000000000000000000';
 const INBOUND = '01INBOUND000000000000000000';
 const OUTBOUND = '01OUTBOUND00000000000000000';
 
-function row(id: string, routeNumber: string): DockRoute {
+/** A route as `GET /routes` returns it; the dock is `to` of an inbound row and `from` of an outbound one. */
+function row(id: string, routeNumber: string, direction: 'inbound' | 'outbound'): RouteSummary {
+  const here = {
+    id: DOCK,
+    name: 'Hanoi Dock',
+    type: 'CROSS_DOCK' as const,
+    province: 'Hanoi',
+    stopStatus: 'PROCESSING' as const,
+    pendingTaskCount: 3,
+  };
+  const other = {
+    id: '01OTHER00000000000000000000',
+    name: 'Hai Phong Dock',
+    type: 'CROSS_DOCK' as const,
+    province: 'Hai Phong',
+    stopStatus: 'PENDING' as const,
+    pendingTaskCount: 0,
+  };
   return {
     id,
     routeNumber,
     status: 'PLANNED',
+    driverName: 'Driver',
+    vehiclePlate: '29A-000.01',
     serviceDate: '2026-11-18',
     slot: 'MORNING',
     appointment: { from: '2026-11-18T01:00:00.000Z', to: '2026-11-18T05:00:00.000Z' },
     shipmentCount: 2,
-    otherEnd: { id: '01OTHER00000000000000000000', name: 'Hai Phong Dock', province: 'Hai Phong' },
-    stopSequence: 2,
-    stopStatus: 'PROCESSING',
-    pendingTaskCount: 3,
+    from: direction === 'inbound' ? other : here,
+    to: direction === 'inbound' ? here : other,
   };
 }
 
@@ -45,7 +62,7 @@ describe('DockLocation', () => {
 
   function requests(harness: RouterTestingHarness) {
     const location = http.expectOne(`${environment.apiBaseUrl}/locations/${DOCK}`);
-    const lists = http.match((req) => req.url === `${environment.apiBaseUrl}/docks/${DOCK}/routes`);
+    const lists = http.match((req) => req.url === `${environment.apiBaseUrl}/routes`);
     return { harness, location, lists };
   }
 
@@ -54,9 +71,10 @@ describe('DockLocation', () => {
     await harness.navigateByUrl(`/docks/${DOCK}?status=PLANNED&routeNumber=R-0001&page=2`);
     const { location, lists } = requests(harness);
 
-    expect(lists.map((req) => req.request.params.get('direction')).sort()).toEqual([
-      'inbound',
-      'outbound',
+    expect(lists.map((req) => req.request.params.get('toLocationId')).sort()).toEqual([DOCK, null]);
+    expect(lists.map((req) => req.request.params.get('fromLocationId')).sort()).toEqual([
+      DOCK,
+      null,
     ]);
     for (const req of lists) {
       expect(req.request.params.get('status')).toBe('PLANNED');
@@ -66,10 +84,20 @@ describe('DockLocation', () => {
     }
 
     location.flush({ id: DOCK, name: 'Hanoi Dock' });
-    const inbound = lists.find((req) => req.request.params.get('direction') === 'inbound');
-    const outbound = lists.find((req) => req.request.params.get('direction') === 'outbound');
-    inbound?.flush({ items: [row(INBOUND, 'R-0001-1126')], page: 2, limit: 20, total: 1 });
-    outbound?.flush({ items: [row(OUTBOUND, 'R-0009-1126')], page: 2, limit: 20, total: 1 });
+    const inbound = lists.find((req) => req.request.params.get('toLocationId') === DOCK);
+    const outbound = lists.find((req) => req.request.params.get('fromLocationId') === DOCK);
+    inbound?.flush({
+      items: [row(INBOUND, 'R-0001-1126', 'inbound')],
+      page: 2,
+      limit: 20,
+      total: 1,
+    });
+    outbound?.flush({
+      items: [row(OUTBOUND, 'R-0009-1126', 'outbound')],
+      page: 2,
+      limit: 20,
+      total: 1,
+    });
     await harness.fixture.whenStable();
     harness.detectChanges();
 
@@ -132,10 +160,12 @@ describe('DockLocation', () => {
     await harness.fixture.whenStable();
 
     expect(router.url).toBe(`/docks/${DOCK}`);
-    const again = http.match((req) => req.url === `${environment.apiBaseUrl}/docks/${DOCK}/routes`);
+    const again = http.match((req) => req.url === `${environment.apiBaseUrl}/routes`);
     expect(again).toHaveLength(2);
     for (const req of again) {
-      expect(req.request.params.get('direction')).toMatch(/^(inbound|outbound)$/);
+      expect(
+        req.request.params.get('toLocationId') ?? req.request.params.get('fromLocationId'),
+      ).toBe(DOCK);
       expect(req.request.params.get('limit')).toBe('20');
       expect(req.request.params.get('status')).toBeNull();
       req.flush({ items: [], page: 1, limit: 20, total: 0 });

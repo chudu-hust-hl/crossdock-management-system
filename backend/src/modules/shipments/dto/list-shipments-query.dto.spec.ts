@@ -1,74 +1,60 @@
-import { Types } from 'mongoose';
 import { validateBody } from '../../../../test/utils/validate-body';
 import { generateUlid } from '../../../common/utils/ulid.util';
 import { ListShipmentsQueryDto } from './list-shipments-query.dto';
 
 describe('ListShipmentsQueryDto', () => {
-  it('defaults to page 1 of 20, newest first', async () => {
+  it('defaults to page 1 of 20', async () => {
     const { value, errors } = await validateBody(ListShipmentsQueryDto, {});
 
     expect(errors).toEqual([]);
-    expect(value).toMatchObject({
-      page: 1,
-      limit: 20,
-      sortBy: 'createdAt',
-      sortOrder: 'desc',
-    });
-    expect(value!.isRoot).toBeUndefined();
+    expect(value).toMatchObject({ page: 1, limit: 20 });
   });
 
-  it('accepts every filter with ULID references', async () => {
-    const ids = {
-      parentId: generateUlid(),
-      locationId: generateUlid(),
-    };
-
+  it('accepts the three filters and trims the text ones', async () => {
     const { value, errors } = await validateBody(ListShipmentsQueryDto, {
-      ...ids,
       status: 'CREATED',
       code: ' s-0001 ',
       customerName: 'abc',
-      sortBy: 'cost',
-      sortOrder: 'asc',
+      page: '2',
     });
 
     expect(errors).toEqual([]);
-    expect(value).toMatchObject({ ...ids, code: 's-0001', sortBy: 'cost' });
+    expect(value).toMatchObject({
+      status: 'CREATED',
+      code: 's-0001',
+      customerName: 'abc',
+      page: 2,
+    });
   });
 
-  it('no longer filters by item: the Item knows its booking', async () => {
+  it.each(['itemId', 'isRoot', 'parentId', 'locationId'])(
+    'no longer filters by %s',
+    async (name) => {
+      const { errors } = await validateBody(ListShipmentsQueryDto, {
+        [name]: generateUlid(),
+      });
+
+      expect(errors).toEqual([`property ${name} should not exist`]);
+    },
+  );
+
+  it.each([
+    ['sortBy', 'cost'],
+    ['sortOrder', 'asc'],
+  ])('no longer sorts: %s is rejected', async (name, value) => {
     const { errors } = await validateBody(ListShipmentsQueryDto, {
-      itemId: generateUlid(),
+      [name]: value,
     });
 
-    expect(errors).toEqual(['property itemId should not exist']);
+    expect(errors).toEqual([`property ${name} should not exist`]);
   });
 
   it.each([
-    ['true', true],
-    ['false', false],
-  ])('reads isRoot=%s as a boolean', async (text, expected) => {
-    const { value } = await validateBody(ListShipmentsQueryDto, {
-      isRoot: text,
-    });
-
-    expect(value!.isRoot).toBe(expected);
-  });
-
-  it.each([
-    [{ isRoot: 'yes' }, 'isRoot must be a boolean value'],
-    [{ isRoot: '1' }, 'isRoot must be a boolean value'],
-    [{ parentId: new Types.ObjectId().toString() }, 'parentId must be a ULID'],
-    [{ locationId: 'abc' }, 'locationId must be a ULID'],
     [
       { status: 'LOST' },
       'status must be one of the following values: CREATED, IN_TRANSIT, AT_DOCK, DELIVERED, CANCELLED, EXCEPTION',
     ],
     [{ customerName: '' }, 'customerName should not be empty'],
-    [
-      { sortBy: 'deliveryInfos' },
-      'sortBy must be one of the following values: createdAt, updatedAt, code, customerName, cost',
-    ],
     [{ limit: '1000' }, 'limit must not be greater than 100'],
     [{ id: generateUlid() }, 'property id should not exist'],
   ])('rejects %j', async (query, message) => {

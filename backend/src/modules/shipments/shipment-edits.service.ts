@@ -13,8 +13,7 @@ import { ItemsService } from '../items/items.service';
 import { Item } from '../items/schemas/item.schema';
 import { RoutesService } from '../routes/routes.service';
 import { ShipmentView } from './dto/shipment-view-response.dto';
-import { UpdateAppointmentsDto } from './dto/update-appointments.dto';
-import { UpdateShipmentCustomerDto } from './dto/update-shipment-customer.dto';
+import { ItemChangeDto, UpdateShipmentDto } from './dto/update-shipment.dto';
 import { ShipmentStatus } from './enums/shipment-status.enum';
 import { Shipment } from './schemas/shipment.schema';
 import { ShipmentCostService } from './shipment-cost.service';
@@ -24,7 +23,7 @@ type AppointmentWindow = { from: Date; to: Date };
 
 /**
  * Corrections of a booking while it is still `CREATED` (docs/business-workflows.md §7):
- * the customer name, the two store appointments, and a booked item. A child id is
+ * the customer name, the two store appointments, and booked items, all through `update`. A child id is
  * `404`; any other status is `409`. Without transactions, the writes run in a fixed
  * order and every root write repeats the `CREATED` condition.
  */
@@ -39,88 +38,95 @@ export class ShipmentEditsService {
     private readonly costService: ShipmentCostService,
   ) {}
 
-  async updateCustomer(
-    id: string,
-    dto: UpdateShipmentCustomerDto,
-  ): Promise<Shipment> {
-    await this.findEditableRoot(id);
-    return this.updateEditableRoot(id, {
-      $set: { customerName: dto.customerName },
-    });
-  }
-
   /**
-   * Writes the pickup window onto the root's PICKUP point and onto point 1 of the child
-   * that starts at that store; the drop-off window onto the root's DROPOFF point and
-   * onto point 2 of the child that ends at that store. Those children's dedicated
-   * routes get the same window. Dock–dock routes keep their slot window.
+   * Applies every sent part of `PUT /shipments/:id`. All checks (a change was sent,
+   * appointment order, items on the booking, pricing) run before the first write, so a
+   * rejected request changes nothing. The writes then run in a fixed order: customer
+   * name, appointments (root, legs, dedicated routes), items, cost.
    */
-  async updateAppointments(
-    id: string,
-    dto: UpdateAppointmentsDto,
-  ): Promise<ShipmentView> {
-    const errors = appointmentOrderErrors(dto);
+  async update(id: string, dto: UpdateShipmentDto): Promise<ShipmentView> {
+    const errors = updateErrors(dto);
     if (errors.length > 0) {
       throw new BadRequestException(errors);
     }
     const root = await this.findEditableRoot(id);
-    const pickup = root.deliveryInfos.find(
-      (info) => info.type === DeliveryPointType.PICKUP,
-    );
-    const dropoff = root.deliveryInfos.find(
-      (info) => info.type === DeliveryPointType.DROPOFF,
-    );
-    if (!pickup || !dropoff) {
-      throw new Error(`Booking ${id} has no PICKUP or DROPOFF point`);
-    }
+    const cost = dto.items ? await this.costAfter(root, dto.items) : null;
 
-    await this.updateEditableRoot(
-      id,
-      {
-        $set: {
-          'deliveryInfos.$[pickup].appointment': toWindow(dto.pickup),
-          'deliveryInfos.$[dropoff].appointment': toWindow(dto.dropoff),
-        },
-      },
-      [
+    const set: Record<string, unknown> = {};
+    const arrayFilters: Record<string, unknown>[] = [];
+    if (dto.customerName !== undefined) {
+      set.customerName = dto.customerName;
+    }
+    if (dto.pickup && dto.dropoff) {
+      set['deliveryInfos.$[pickup].appointment'] = toWindow(dto.pickup);
+      set['deliveryInfos.$[dropoff].appointment'] = toWindow(dto.dropoff);
+      arrayFilters.push(
         { 'pickup.type': DeliveryPointType.PICKUP },
         { 'dropoff.type': DeliveryPointType.DROPOFF },
-      ],
-    );
-
-    const children = await this.shipmentsService.findChildren(root);
-    await this.updateChildEnd(children, 1, pickup.locationId, dto.pickup);
-    await this.updateChildEnd(children, 2, dropoff.locationId, dto.dropoff);
+      );
+    }
+    if (Object.keys(set).length > 0) {
+      await this.updateEditableRoot(id, { $set: set }, arrayFilters);
+    }
+    if (dto.pickup && dto.dropoff) {
+      await this.updateChildren(root, dto.pickup, dto.dropoff);
+    }
+    if (dto.items && cost !== null) {
+      for (const { itemId, ...changes } of dto.items) {
+        await this.itemsService.correct(itemId, changes);
+      }
+      await this.updateEditableRoot(id, { $set: { cost } });
+    }
     return this.shipmentsService.findView(id);
   }
 
   /**
-   * Corrects one booked item, then recalculates the root cost from all its items. The
-   * routes read the item's data from the Item, so they need no update.
+   * The booking cost after the item changes, from all the booking's items. Throws `404`
+   * for an item that is not on the booking, and `503` when pricing is not configured.
    */
-  async updateItem(
-    id: string,
-    itemId: string,
-    dto: UpdateItemDto,
-  ): Promise<ShipmentView> {
-    const root = await this.findEditableRoot(id);
+  private async costAfter(
+    root: Shipment,
+    changes: ItemChangeDto[],
+  ): Promise<number> {
     const items = await this.itemsService.findByShipmentId(root.id);
-    if (!items.some((item) => item.id === itemId)) {
-      throw new NotFoundException(
-        `Item ${itemId} is not on booking ${root.code}`,
-      );
+    for (const { itemId } of changes) {
+      if (!items.some((item) => item.id === itemId)) {
+        throw new NotFoundException(
+          `Item ${itemId} is not on booking ${root.code}`,
+        );
+      }
     }
-
-    // The cost is calculated before any write, so missing pricing (503) changes nothing.
-    const cost = this.costService.calculate(
-      items.map((item) =>
-        item.id === itemId ? withWeightChanges(item, dto) : item,
-      ),
+    return this.costService.calculate(
+      items.map((item) => {
+        const change = changes.find(({ itemId }) => itemId === item.id);
+        return change ? withWeightChanges(item, change) : item;
+      }),
     );
+  }
 
-    await this.itemsService.correct(itemId, dto);
-    await this.updateEditableRoot(id, { $set: { cost } });
-    return this.shipmentsService.findView(id);
+  /**
+   * The pickup window goes onto the root's PICKUP point (done by the caller) and onto
+   * point 1 of the child that starts at that store; the drop-off window onto point 2 of
+   * the child that ends at that store. Those children's dedicated routes get the same
+   * window. Dock–dock routes keep their slot window.
+   */
+  private async updateChildren(
+    root: Shipment,
+    pickup: TimeWindowDto,
+    dropoff: TimeWindowDto,
+  ): Promise<void> {
+    const pickupPoint = root.deliveryInfos.find(
+      (info) => info.type === DeliveryPointType.PICKUP,
+    );
+    const dropoffPoint = root.deliveryInfos.find(
+      (info) => info.type === DeliveryPointType.DROPOFF,
+    );
+    if (!pickupPoint || !dropoffPoint) {
+      throw new Error(`Booking ${root.id} has no PICKUP or DROPOFF point`);
+    }
+    const children = await this.shipmentsService.findChildren(root);
+    await this.updateChildEnd(children, 1, pickupPoint.locationId, pickup);
+    await this.updateChildEnd(children, 2, dropoffPoint.locationId, dropoff);
   }
 
   private async findEditableRoot(id: string): Promise<Shipment> {
@@ -194,16 +200,33 @@ export class ShipmentEditsService {
   }
 }
 
-/** Each window must have `from` before `to`; the pickup must end by the drop-off start. */
-export function appointmentOrderErrors(dto: UpdateAppointmentsDto): string[] {
+/** Problems of the request itself, found before anything is read or written. */
+export function updateErrors(dto: UpdateShipmentDto): string[] {
   const errors: string[] = [];
-  for (const name of ['pickup', 'dropoff'] as const) {
-    if (dto[name].from.getTime() >= dto[name].to.getTime()) {
-      errors.push(`${name}.from must be before ${name}.to`);
+  if (
+    dto.customerName === undefined &&
+    !dto.pickup &&
+    !dto.dropoff &&
+    !dto.items
+  ) {
+    errors.push('Send at least one of customerName, pickup and dropoff, items');
+  }
+  if (Boolean(dto.pickup) !== Boolean(dto.dropoff)) {
+    errors.push('pickup and dropoff must be sent together');
+  }
+  if (dto.pickup && dto.dropoff) {
+    for (const name of ['pickup', 'dropoff'] as const) {
+      if (dto[name]!.from.getTime() >= dto[name]!.to.getTime()) {
+        errors.push(`${name}.from must be before ${name}.to`);
+      }
+    }
+    if (dto.pickup.to.getTime() > dto.dropoff.from.getTime()) {
+      errors.push('pickup.to must not be later than dropoff.from');
     }
   }
-  if (dto.pickup.to.getTime() > dto.dropoff.from.getTime()) {
-    errors.push('pickup.to must not be later than dropoff.from');
+  const ids = (dto.items ?? []).map((change) => change.itemId);
+  if (new Set(ids).size !== ids.length) {
+    errors.push('items must not repeat an itemId');
   }
   return errors;
 }

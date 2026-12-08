@@ -12,6 +12,8 @@ const end = (name: string | null, province: string | null): RouteEnd => ({
   name,
   type: name ? 'CROSS_DOCK' : null,
   province,
+  stopStatus: 'PENDING',
+  pendingTaskCount: 0,
 });
 
 describe('route list labels', () => {

@@ -332,7 +332,7 @@ describe('RouteDetail', () => {
     harness.detectChanges();
     expect(pickup.disabled).toBe(true);
 
-    const posted = http.expectOne(`${environment.apiBaseUrl}/dock-tasks/pickup`);
+    const posted = http.expectOne(`${environment.apiBaseUrl}/dock-tasks/confirm`);
     expect(posted.request.method).toBe('POST');
     expect(posted.request.body).toEqual({ routeId: ROUTE_ID });
     posted.flush({ completedTasks: [], pendingTasks: [] }, { status: 201, statusText: 'Created' });
@@ -351,7 +351,7 @@ describe('RouteDetail', () => {
     const harness = await open('PLANNED', { from: 'STORE' });
     namedButton(root(harness), 'Confirm pickup')?.click();
     http
-      .expectOne(`${environment.apiBaseUrl}/dock-tasks/pickup`)
+      .expectOne(`${environment.apiBaseUrl}/dock-tasks/confirm`)
       .flush(
         { message: 'Route R-0001-1126 is still planned' },
         { status: 409, statusText: 'Conflict' },

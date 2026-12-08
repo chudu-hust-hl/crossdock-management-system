@@ -1,13 +1,14 @@
 import { Component, inject } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import { combineLatest, switchMap } from 'rxjs';
+import { combineLatest, map, switchMap } from 'rxjs';
 import { DockDirection, ROUTE_SLOTS, ROUTE_STATUSES } from '../api/api.models';
 import { ApiService } from '../api/api.service';
 import { load, LOADING } from '../api/load-state';
 import { filtersFromForm, queryFromUrl } from '../shared/list-query';
 import { Pager } from '../shared/pager';
 import { placeLabel, scheduleLabel } from '../routes/route-list';
+import { dockRouteQuery, dockRow } from './dock-row';
 
 /** Query parameters shared by the inbound and outbound lists. */
 const FILTERS = ['routeNumber', 'status', 'serviceDate', 'slot'] as const;
@@ -64,10 +65,17 @@ export class DockLocation {
     return combineLatest([this.route.paramMap, this.route.queryParamMap]).pipe(
       switchMap(([params, query]) =>
         load(
-          this.api.getDockRoutes(params.get('locationId') ?? '', {
-            ...queryFromUrl(query, FILTERS),
-            direction,
-          }),
+          this.api
+            .getRoutes({
+              ...queryFromUrl(query, FILTERS),
+              ...dockRouteQuery(params.get('locationId') ?? '', direction),
+            })
+            .pipe(
+              map((page) => ({
+                ...page,
+                items: page.items.map((route) => dockRow(route, direction)),
+              })),
+            ),
         ),
       ),
     );

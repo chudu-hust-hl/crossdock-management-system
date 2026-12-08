@@ -1,7 +1,7 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { IsUlid } from '../../../common/decorators/is-ulid.decorator';
 
-/** `POST /dock-tasks/pickup` and `POST /dock-tasks/delivery`: one whole route. */
+/** `POST /dock-tasks/confirm`: one whole route. */
 export class RouteActionDto {
   @ApiProperty({
     description:

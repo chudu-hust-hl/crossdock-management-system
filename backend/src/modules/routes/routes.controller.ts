@@ -43,7 +43,10 @@ export class RoutesController {
     description:
       'Non-deleted routes, paged. Sorted by `appointment.from` ascending, then `id`. ' +
       'Filters: `status`, a case-insensitive part of `routeNumber`, an exact `serviceDate` ' +
-      '(`YYYY-MM-DD`), and `slot`.',
+      '(`YYYY-MM-DD`), `slot`, and the two ends: `toLocationId` for the routes that arrive ' +
+      'at a dock (inbound), `fromLocationId` for the routes that leave it (outbound). Each ' +
+      'row has, for both ends, the status of the stop there and the number of PENDING dock ' +
+      'tasks of the route at that Location.',
   })
   @ApiOkResponse({ type: RoutePageResponse })
   @ApiBadRequestResponse({ type: ErrorResponseDto })

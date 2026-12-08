@@ -34,19 +34,15 @@ import { UlidParamDto } from '../../common/dto/ulid-param.dto';
 import { AuthGuard } from '../auth/auth.guard';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { Roles } from '../auth/roles.decorator';
-import { UpdateItemDto } from '../items/dto/update-item.dto';
 import { UserRole } from '../users/enums/user-role.enum';
 import type { AuthenticatedUser } from '../users/users.service';
 import { BookingImportService } from './booking-import.service';
 import { BOOKING_TEMPLATE_TYPE } from './booking-workbook';
 import { CreateShipmentDto } from './dto/create-shipment.dto';
 import { ListShipmentsQueryDto } from './dto/list-shipments-query.dto';
-import { ShipmentItemParamDto } from './dto/shipment-item-param.dto';
 import {
   BookShipmentResponse,
-  ShipmentResponse,
   toBookShipmentResponse,
-  toShipmentResponse,
 } from './dto/shipment-response.dto';
 import {
   ShipmentPageResponse,
@@ -56,8 +52,7 @@ import {
   ShipmentViewResponse,
   toShipmentViewResponse,
 } from './dto/shipment-view-response.dto';
-import { UpdateAppointmentsDto } from './dto/update-appointments.dto';
-import { UpdateShipmentCustomerDto } from './dto/update-shipment-customer.dto';
+import { UpdateShipmentDto } from './dto/update-shipment.dto';
 import {
   BookingBatchResponse,
   BookingImportFormDto,
@@ -248,21 +243,19 @@ export class ShipmentsController {
 
   @Get()
   @ApiOperation({
-    summary: 'List non-deleted Shipments: filtered, sorted and paginated',
+    summary: 'List the bookings: filtered and paginated',
     description:
-      'Root shipments (bookings) and segments (legs) are listed together; use `isRoot` or ' +
-      '`parentId` to choose. All filters are optional and combined with AND. `code` and ' +
-      '`customerName` match any part of the value, ignoring case. Default: newest first ' +
-      '(`createdAt` descending), page 1 of 20. A page past the last one returns no `items`. ' +
-      'Each row is a summary: the PICKUP and DROPOFF stores with their appointments, the ' +
-      'items, and whether routing inserted a hub.',
+      'Only root shipments (bookings) are listed, newest first (`createdAt` descending), ' +
+      'page 1 of 20. The filters are optional and combined with AND. `code` and ' +
+      '`customerName` match any part of the value, ignoring case. A page past the last one ' +
+      'returns no `items`. Each row is a summary: the PICKUP and DROPOFF stores with their ' +
+      'appointments, the items, and whether routing inserted a hub.',
   })
   @ApiOkResponse({ type: ShipmentPageResponse })
   @ApiBadRequestResponse({
     type: ErrorResponseDto,
     description:
-      'Invalid query, e.g. an unknown `status` or `sortBy`, an `itemId` that is not a ULID, ' +
-      '`limit` above 100, an unknown parameter, or `parentId` together with `isRoot=true`.',
+      'Invalid query, e.g. an unknown `status`, `limit` above 100, or an unknown parameter.',
   })
   async findAll(
     @Query() query: ListShipmentsQueryDto,
@@ -272,13 +265,13 @@ export class ShipmentsController {
     );
   }
 
-  // Declared before `GET :id`, so that `view` is never read as an id.
-  @Get(':id/view')
+  @Get(':id')
   @ApiOperation({
     summary: 'Get one booking with its Locations, Items, legs and routes',
     description:
-      '`id` must be a root shipment. `children` follow `childrenIds`, `items` follow ' +
-      '`itemIds`, and `routes` are the non-deleted routes carrying one of the children.',
+      '`id` must be a root shipment. `children` follow `childrenIds`, `items` are the ' +
+      "booking's Items in item code order, and `routes` are the non-deleted routes carrying " +
+      'one of the children, with only the rows of this booking.',
   })
   @ApiOkResponse({ type: ShipmentViewResponse })
   @ApiBadRequestResponse({
@@ -289,127 +282,38 @@ export class ShipmentsController {
     type: ErrorResponseDto,
     description: 'No such booking: unknown, deleted, or a child shipment.',
   })
-  async findView(@Param() params: UlidParamDto): Promise<ShipmentViewResponse> {
+  async findOne(@Param() params: UlidParamDto): Promise<ShipmentViewResponse> {
     return toShipmentViewResponse(
       await this.shipmentsService.findView(params.id),
     );
   }
 
-  @Get(':id')
-  @ApiOperation({ summary: 'Get one Shipment by its ULID' })
-  @ApiOkResponse({ type: ShipmentResponse })
-  @ApiBadRequestResponse({
-    type: ErrorResponseDto,
-    description: '`id` is not a ULID.',
-  })
-  @ApiNotFoundResponse({
-    type: ErrorResponseDto,
-    description: 'No such Shipment, or it was deleted.',
-  })
-  async findOne(@Param() params: UlidParamDto): Promise<ShipmentResponse> {
-    return toShipmentResponse(await this.shipmentsService.findById(params.id));
-  }
-
   @Put(':id')
   @ApiOperation({
-    summary: "Change a booking's customer name",
+    summary: 'Change a booking: customer name, appointments and items',
     description:
-      'Only while the booking is `CREATED`. Children have no customer.',
-  })
-  @ApiOkResponse({ type: ShipmentResponse })
-  @ApiBadRequestResponse({
-    type: ErrorResponseDto,
-    description: '`id` is not a ULID, or the customer name is empty.',
-  })
-  @ApiNotFoundResponse({
-    type: ErrorResponseDto,
-    description: 'No such booking: unknown, deleted, or a child shipment.',
-  })
-  @ApiConflictResponse({
-    type: ErrorResponseDto,
-    description: 'The booking is no longer `CREATED`.',
-  })
-  @ApiBearerAuth()
-  @ApiUnauthorizedResponse({
-    type: ErrorResponseDto,
-    description: 'Missing or invalid token, or the user is no longer ACTIVE.',
-  })
-  @ApiForbiddenResponse({
-    type: ErrorResponseDto,
-    description: 'The caller is neither a SYS_ADMIN nor an ADMIN.',
-  })
-  @UseGuards(AuthGuard)
-  @Roles(UserRole.SYS_ADMIN, UserRole.ADMIN)
-  async updateCustomer(
-    @Param() params: UlidParamDto,
-    @Body() dto: UpdateShipmentCustomerDto,
-  ): Promise<ShipmentResponse> {
-    return toShipmentResponse(
-      await this.editsService.updateCustomer(params.id, dto),
-    );
-  }
-
-  @Put(':id/appointments')
-  @ApiOperation({
-    summary: "Change a booking's pickup and drop-off appointments",
-    description:
-      'Only while the booking is `CREATED`. Both windows are required: `from` before `to`, ' +
-      'and the pickup ends no later than the drop-off starts. The pickup window is written ' +
-      'to the root PICKUP point and to point 1 of the leg starting at that store; the ' +
-      'drop-off window to the root DROPOFF point and to point 2 of the leg ending there. ' +
-      "Those legs' dedicated routes and their store stops get the same window. A dock–dock " +
-      'route keeps its slot window.',
-  })
-  @ApiOkResponse({ type: ShipmentViewResponse })
-  @ApiBadRequestResponse({
-    type: ErrorResponseDto,
-    description: 'Invalid `id` or body, or windows in the wrong order.',
-  })
-  @ApiNotFoundResponse({
-    type: ErrorResponseDto,
-    description: 'No such booking: unknown, deleted, or a child shipment.',
-  })
-  @ApiConflictResponse({
-    type: ErrorResponseDto,
-    description: 'The booking is no longer `CREATED`.',
-  })
-  @ApiBearerAuth()
-  @ApiUnauthorizedResponse({
-    type: ErrorResponseDto,
-    description: 'Missing or invalid token, or the user is no longer ACTIVE.',
-  })
-  @ApiForbiddenResponse({
-    type: ErrorResponseDto,
-    description: 'The caller is neither a SYS_ADMIN nor an ADMIN.',
-  })
-  @UseGuards(AuthGuard)
-  @Roles(UserRole.SYS_ADMIN, UserRole.ADMIN)
-  async updateAppointments(
-    @Param() params: UlidParamDto,
-    @Body() dto: UpdateAppointmentsDto,
-  ): Promise<ShipmentViewResponse> {
-    return toShipmentViewResponse(
-      await this.editsService.updateAppointments(params.id, dto),
-    );
-  }
-
-  @Put(':id/items/:itemId')
-  @ApiOperation({
-    summary: 'Correct one booked item',
-    description:
-      'Only while the booking is `CREATED`. Fields that are not sent keep their value; ' +
-      '`description: null` removes it. The booking cost is recalculated from all its items, ' +
-      "and the item's rows in the route snapshots get the new description, unit and weight.",
+      'Only while the booking is `CREATED`. Every field is optional and only what is sent ' +
+      'changes; at least one is required. `pickup` and `dropoff` (both windows, `from` ' +
+      'before `to`, the pickup ending no later than the drop-off starts) come together: ' +
+      'the pickup window is written to the root PICKUP point and to point 1 of the leg ' +
+      'starting at that store, the drop-off window to the root DROPOFF point and to ' +
+      "point 2 of the leg ending there, and those legs' dedicated routes get the same " +
+      'window (a dock–dock route keeps its slot window). `items` lists corrections ' +
+      '`{ itemId, description?, itemUnit?, weight?, weightUnit?, dimensions? }`, each ' +
+      'item once; `description: null` removes it, and the booking cost is recalculated ' +
+      'from all its items. Everything is checked before the first write.',
   })
   @ApiOkResponse({ type: ShipmentViewResponse })
   @ApiBadRequestResponse({
     type: ErrorResponseDto,
     description:
-      'Invalid ids or body, e.g. a weight without `weightUnit` or a `barcode`.',
+      'Invalid `id` or body: nothing to change, only one of `pickup`/`dropoff`, windows ' +
+      'in the wrong order, a repeated `itemId`, or a weight without `weightUnit`.',
   })
   @ApiNotFoundResponse({
     type: ErrorResponseDto,
-    description: 'No such booking, or the item is not on it.',
+    description:
+      'No such booking (unknown, deleted, or a child shipment), or an item is not on it.',
   })
   @ApiConflictResponse({
     type: ErrorResponseDto,
@@ -417,7 +321,8 @@ export class ShipmentsController {
   })
   @ApiServiceUnavailableResponse({
     type: ErrorResponseDto,
-    description: 'Pricing rates (PRICING_* variables) are not configured.',
+    description:
+      'Items were sent and pricing rates (PRICING_* variables) are not configured.',
   })
   @ApiBearerAuth()
   @ApiUnauthorizedResponse({
@@ -430,12 +335,12 @@ export class ShipmentsController {
   })
   @UseGuards(AuthGuard)
   @Roles(UserRole.SYS_ADMIN, UserRole.ADMIN)
-  async updateItem(
-    @Param() params: ShipmentItemParamDto,
-    @Body() dto: UpdateItemDto,
+  async update(
+    @Param() params: UlidParamDto,
+    @Body() dto: UpdateShipmentDto,
   ): Promise<ShipmentViewResponse> {
     return toShipmentViewResponse(
-      await this.editsService.updateItem(params.id, params.itemId, dto),
+      await this.editsService.update(params.id, dto),
     );
   }
 }

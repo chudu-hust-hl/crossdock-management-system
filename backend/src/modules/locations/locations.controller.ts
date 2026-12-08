@@ -83,9 +83,9 @@ export class LocationsController {
 
   @Get()
   @ApiOperation({
-    summary: 'List non-deleted Locations: filtered, sorted and paginated',
+    summary: 'List non-deleted Locations: filtered and paginated',
     description:
-      'All filters are optional and combined with AND. `name` and `contactName` match any part ' +
+      'All filters are optional and combined with AND. `name` matches any part ' +
       'of the value, ignoring case. Default: sorted by `name` ascending, page 1 of 20. ' +
       'A page past the last one returns no `items`.',
   })
@@ -93,7 +93,7 @@ export class LocationsController {
   @ApiBadRequestResponse({
     type: ErrorResponseDto,
     description:
-      'Invalid query, e.g. an unknown `type`, `status` or `sortBy`, a blank `name`, ' +
+      'Invalid query, e.g. an unknown `type` or `status`, a blank `name`, ' +
       '`limit` above 100, or an unknown parameter.',
   })
   async findAll(

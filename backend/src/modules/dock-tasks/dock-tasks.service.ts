@@ -26,6 +26,7 @@ import { MetadataService } from '../metadata/metadata.service';
 import { RouteStatus } from '../routes/enums/route-status.enum';
 import { routeEnds } from '../routes/route-ends';
 import { RoutesService } from '../routes/routes.service';
+import { Route } from '../routes/schemas/route.schema';
 import { ShipmentsService } from '../shipments/shipments.service';
 import { AuthenticatedUser } from '../users/users.service';
 import { AssignBarcodeDto } from './dto/assign-barcode.dto';
@@ -126,20 +127,36 @@ export class DockTasksService {
     this.podDir = configService.get('podDir', { infer: true });
   }
 
-  /** §4.1: the truck has taken every expected item of a PLANNED store–dock route. */
-  async confirmPickup(dto: RouteActionDto): Promise<DockActionResult> {
+  /**
+   * §4.1 and §4.5: the one confirmation of a route that has a store at one end. A route
+   * that starts at a store is picked up; a route that ends at a store is delivered.
+   */
+  async confirm(dto: RouteActionDto): Promise<DockActionResult> {
     const route = await this.routesService.findById(dto.routeId);
+    const { origin, destination } = routeEnds(route);
+    const [from, to] = await Promise.all([
+      this.locationsService.findById(origin.locationId),
+      this.locationsService.findById(destination.locationId),
+    ]);
+    if (from.type === LocationType.STORE) {
+      return this.confirmPickup(route);
+    }
+    if (to.type === LocationType.STORE) {
+      return this.confirmDelivery(route);
+    }
+    throw new ConflictException(
+      `Route ${route.routeNumber} has no store at either end; there is nothing to confirm`,
+    );
+  }
+
+  /** §4.1: the truck has taken every expected item of a PLANNED store–dock route. */
+  private async confirmPickup(route: Route): Promise<DockActionResult> {
     if (route.status !== RouteStatus.PLANNED) {
       throw new ConflictException(
         `Route ${route.routeNumber} is ${route.status}; only a PLANNED route can be picked up`,
       );
     }
     const { origin } = routeEnds(route);
-    await this.assertLocationType(
-      origin.locationId,
-      LocationType.STORE,
-      `Route ${route.routeNumber} does not start at a store; pickup is confirmed on a store–dock route`,
-    );
     const items = new Map(
       (
         await this.itemsService.findByIds(route.items.map((row) => row.itemId))
@@ -356,14 +373,8 @@ export class DockTasksService {
   }
 
   /** §4.5: every expected item of a dock–store route was handed over at the store. */
-  async confirmDelivery(dto: RouteActionDto): Promise<DockActionResult> {
-    const route = await this.routesService.findById(dto.routeId);
+  private async confirmDelivery(route: Route): Promise<DockActionResult> {
     const { destination } = routeEnds(route);
-    await this.assertLocationType(
-      destination.locationId,
-      LocationType.STORE,
-      `Route ${route.routeNumber} does not end at a store; delivery is confirmed on a dock–store route`,
-    );
     const items = new Map(
       (
         await this.itemsService.findByIds(route.items.map((row) => row.itemId))
@@ -404,14 +415,13 @@ export class DockTasksService {
     return { completed: [], pending: [] };
   }
 
-  /** The non-deleted tasks of one route at one Location, oldest first. */
+  /** The non-deleted tasks of one route at one Location, every status, oldest first. */
   async findTasks(query: ListDockTasksQueryDto): Promise<DockTaskRow[]> {
     const route = await this.routesService.findById(query.routeId);
     const tasks = await this.dockTaskModel
       .find({
         routeId: route.id,
         locationId: query.locationId,
-        status: query.status,
         deletedAt: null,
       })
       .sort({ createdAt: 1, id: 1 })
@@ -646,17 +656,6 @@ export class DockTasksService {
     const path = join(this.podDir, `${taskId}.${extension}`);
     await writeFile(path, content);
     return path;
-  }
-
-  private async assertLocationType(
-    locationId: string,
-    type: LocationType,
-    message: string,
-  ): Promise<void> {
-    const location = await this.locationsService.findById(locationId);
-    if (location.type !== type) {
-      throw new ConflictException(message);
-    }
   }
 }
 

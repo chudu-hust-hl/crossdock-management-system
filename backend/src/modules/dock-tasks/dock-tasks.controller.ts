@@ -73,15 +73,19 @@ const ACTION_RESULT =
 export class DockTasksController {
   constructor(private readonly dockTasksService: DockTasksService) {}
 
-  @Post('pickup')
+  @Post('confirm')
   @Roles(UserRole.SYS_ADMIN, UserRole.DOCK_MANAGER)
   @ApiOperation({
-    summary: 'Confirm pickup at the store for a whole store–dock route',
+    summary:
+      'Confirm the pickup or the delivery of a route that has a store at one end',
     description:
-      'Leaving the store is not a scan, so no task is written for it. For every expected ' +
-      'item still CREATED, the scan-in and photo tasks at the dock are created (returned in ' +
-      '`pendingTasks`) and one `dock.item.handled` message is published. The consumer then ' +
-      'makes the item IN_TRANSIT and updates the route and the shipments.',
+      'A route that starts at a store is picked up; a route that ends at a store is ' +
+      'delivered. Neither is a scan, so no task is written for it. **Pickup** (PLANNED ' +
+      'route): for every expected item still CREATED, the scan-in and photo tasks at the ' +
+      'dock are created (returned in `pendingTasks`). **Delivery**: every expected item must ' +
+      'already be IN_TRANSIT on its leg (scanned out of the last dock). Either way one ' +
+      '`dock.item.handled` message is published per item, and the consumer updates the item, ' +
+      'the route and the shipments.',
   })
   @ApiCreatedResponse({ type: DockActionResponse, description: ACTION_RESULT })
   @ApiBadRequestResponse({
@@ -100,13 +104,12 @@ export class DockTasksController {
   @ApiConflictResponse({
     type: ErrorResponseDto,
     description:
-      'The route is not PLANNED, does not start at a store, or has no item left to pick up.',
+      'The route has no store at either end; a pickup route is not PLANNED or has no item ' +
+      'left to pick up; or a delivery route has an item that is not IN_TRANSIT on it yet.',
   })
   @ApiServiceUnavailableResponse(NOT_PUBLISHED)
-  async confirmPickup(
-    @Body() dto: RouteActionDto,
-  ): Promise<DockActionResponse> {
-    return toDockActionResponse(await this.dockTasksService.confirmPickup(dto));
+  async confirm(@Body() dto: RouteActionDto): Promise<DockActionResponse> {
+    return toDockActionResponse(await this.dockTasksService.confirm(dto));
   }
 
   @Post('barcode')
@@ -270,58 +273,20 @@ export class DockTasksController {
     );
   }
 
-  @Post('delivery')
-  @Roles(UserRole.SYS_ADMIN, UserRole.DOCK_MANAGER)
-  @ApiOperation({
-    summary: 'Confirm delivery at the store for a whole dock–store route',
-    description:
-      'Every expected item must already be IN_TRANSIT on this leg (scanned out of the last ' +
-      'dock). No task is written; one `dock.item.handled` message is published per item and ' +
-      'the consumer makes it DELIVERED there.',
-  })
-  @ApiCreatedResponse({ type: DockActionResponse, description: ACTION_RESULT })
-  @ApiBadRequestResponse({
-    type: ErrorResponseDto,
-    description: '`routeId` is not a ULID.',
-  })
-  @ApiUnauthorizedResponse(UNAUTHORIZED)
-  @ApiForbiddenResponse({
-    type: ErrorResponseDto,
-    description: 'The caller is neither a SYS_ADMIN nor a DOCK_MANAGER.',
-  })
-  @ApiNotFoundResponse({
-    type: ErrorResponseDto,
-    description: 'No such route.',
-  })
-  @ApiConflictResponse({
-    type: ErrorResponseDto,
-    description:
-      'The route does not end at a store, or an expected item is not IN_TRANSIT on it yet.',
-  })
-  @ApiServiceUnavailableResponse(NOT_PUBLISHED)
-  async confirmDelivery(
-    @Body() dto: RouteActionDto,
-  ): Promise<DockActionResponse> {
-    return toDockActionResponse(
-      await this.dockTasksService.confirmDelivery(dto),
-    );
-  }
-
   @Get()
   @Roles(UserRole.SYS_ADMIN, UserRole.DOCK_MANAGER, UserRole.DOCK_OPERATOR)
   @ApiOperation({
     summary: 'List the dock tasks of one route at one Location',
     description:
-      'Non-deleted tasks with the given status (default PENDING), oldest first. Each row ' +
-      'adds the route snapshot (`itemCode`, `barcode`, `description`, `itemUnit`, `weight`, ' +
+      'Every non-deleted task, PENDING and COMPLETED, oldest first. Each row adds the ' +
+      "item's data (`itemCode`, `barcode`, `description`, `itemUnit`, `weight`, " +
       '`weightUnit`) and the shipment code. A scan task and its PHOTO task of the same ' +
       'item are two rows.',
   })
   @ApiOkResponse({ type: [DockTaskRowResponse] })
   @ApiBadRequestResponse({
     type: ErrorResponseDto,
-    description:
-      '`locationId` or `routeId` is missing or not a ULID, or `status` is unknown.',
+    description: '`locationId` or `routeId` is missing or not a ULID.',
   })
   @ApiUnauthorizedResponse(UNAUTHORIZED)
   @ApiForbiddenResponse({

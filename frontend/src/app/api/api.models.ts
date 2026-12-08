@@ -164,40 +164,20 @@ export type RouteStatus = (typeof ROUTE_STATUSES)[number];
 export const ROUTE_SLOTS = ['MORNING', 'EVENING'] as const;
 export type RouteSlot = (typeof ROUTE_SLOTS)[number];
 
-/** `RouteEndResponse`: one end of a route in a list. A missing Location keeps only its id. */
+/** `RouteEndResponse`: one end of a route in a list. A missing Location keeps only its id and the stop data. */
 export interface RouteEnd {
   id: string;
   name: string | null;
   type: LocationType | null;
   province: string | null;
+  /** Status of the route stop at this Location. */
+  stopStatus: DeliveryInfo['status'];
+  /** PENDING dock tasks of the route at this Location. */
+  pendingTaskCount: number;
 }
 
 export const DOCK_DIRECTIONS = ['inbound', 'outbound'] as const;
 export type DockDirection = (typeof DOCK_DIRECTIONS)[number];
-
-/** `DockRouteEndResponse`: the stop that is not this dock. */
-export interface DockRouteEnd {
-  id: string;
-  name: string | null;
-  province: string | null;
-}
-
-/** `DockRouteResponse`: one row of `GET /docks/:locationId/routes`. */
-export interface DockRoute {
-  id: string;
-  routeNumber: string;
-  status: RouteStatus;
-  /** Set with `slot` on a dock–dock route; absent on a dedicated route. */
-  serviceDate?: string;
-  slot?: RouteSlot;
-  appointment: TimeWindow;
-  shipmentCount: number;
-  otherEnd: DockRouteEnd;
-  /** `2` inbound, `1` outbound. */
-  stopSequence: number;
-  stopStatus: DeliveryInfo['status'];
-  pendingTaskCount: number;
-}
 
 export const DOCK_TASK_TYPES = [
   'SCAN_INBOUND',
@@ -368,7 +348,7 @@ export interface Route {
   }[];
 }
 
-/** `ShipmentViewResponse`: `GET /shipments/:id/view` and the answer of two PUTs. */
+/** `ShipmentViewResponse`: `GET /shipments/:id` and the answer of two PUTs. */
 export interface ShipmentView {
   shipment: Shipment;
   /** Every Location the booking and its legs reference; match by `id`. */
@@ -380,10 +360,15 @@ export interface ShipmentView {
   routes: Route[];
 }
 
-/** Body of `PUT /shipments/:id/appointments`. Dates are ISO 8601 strings. */
-export interface AppointmentsUpdate {
-  pickup: { from: string; to: string };
-  dropoff: { from: string; to: string };
+/**
+ * Body of `PUT /shipments/:id`. Every field is optional but at least one is required;
+ * `pickup` and `dropoff` go together. Dates are ISO 8601 strings.
+ */
+export interface ShipmentUpdate {
+  customerName?: string;
+  pickup?: { from: string; to: string };
+  dropoff?: { from: string; to: string };
+  items?: (ItemUpdate & { itemId: string })[];
 }
 
 /** `BookingBatchResponse` from `GET /shipments/book/imports/:id`. */
@@ -429,7 +414,7 @@ export interface LoginResponse {
   user: User;
 }
 
-/** Body of `PUT /shipments/:id/items/:itemId`; `description: null` removes it. */
+/** One item correction inside `ShipmentUpdate`; `description: null` removes it. */
 export interface ItemUpdate {
   description: string | null;
   itemUnit: ItemUnit;

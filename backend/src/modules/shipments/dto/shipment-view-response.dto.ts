@@ -17,7 +17,7 @@ import { Route } from '../../routes/schemas/route.schema';
 import { Shipment } from '../schemas/shipment.schema';
 import { ShipmentResponse, toShipmentResponse } from './shipment-response.dto';
 
-/** `GET /shipments/:id/view`: one booking with everything its screen shows. */
+/** `GET /shipments/:id`: one booking with everything its screen shows. */
 export class ShipmentViewResponse {
   @ApiProperty({ type: ShipmentResponse, description: 'The root shipment.' })
   shipment!: ShipmentResponse;

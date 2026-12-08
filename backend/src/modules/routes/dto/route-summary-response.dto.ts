@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { PageResponse } from '../../../common/dto/page-response.dto';
 import { TimeWindowResponse } from '../../../common/dto/time-window.dto';
+import { DeliveryPointStatus } from '../../../common/enums/delivery-point-status.enum';
 import { Page } from '../../../common/utils/pagination.util';
 import { LocationType } from '../../locations/enums/location-type.enum';
 import { LocationSummary } from '../../locations/locations.service';
@@ -25,6 +26,18 @@ export class RouteEndResponse {
 
   @ApiProperty({ type: String, nullable: true, example: 'Hanoi' })
   province!: string | null;
+
+  @ApiProperty({
+    enum: DeliveryPointStatus,
+    enumName: 'DeliveryPointStatus',
+    description: 'Status of the route stop at this Location.',
+  })
+  stopStatus!: DeliveryPointStatus;
+
+  @ApiProperty({
+    description: 'PENDING dock tasks of this route at this Location.',
+  })
+  pendingTaskCount!: number;
 }
 
 /** One row of `GET /routes`. */
@@ -76,8 +89,10 @@ export class RoutePageResponse extends PageResponse {
 }
 
 function toEnd(
+  route: Route,
   id: string,
   locations: Map<string, LocationSummary>,
+  pending: Map<string, number>,
 ): RouteEndResponse {
   const location = locations.get(id);
   return {
@@ -85,12 +100,17 @@ function toEnd(
     name: location?.name ?? null,
     type: location?.type ?? null,
     province: location?.address.province ?? null,
+    stopStatus:
+      route.stops.find((stop) => stop.locationId === id)?.status ??
+      DeliveryPointStatus.PENDING,
+    pendingTaskCount: pending.get(`${route.id}:${id}`) ?? 0,
   };
 }
 
 export function toRoutePageResponse(
   page: Page<Route>,
   locations: LocationSummary[],
+  pending: Map<string, number>,
 ): RoutePageResponse {
   const byId = new Map(locations.map((location) => [location.id, location]));
   return {
@@ -110,8 +130,8 @@ export function toRoutePageResponse(
         to: route.appointment.to,
       },
       shipmentCount: route.shipmentIds.length,
-      from: toEnd(route.fromLocationId, byId),
-      to: toEnd(route.toLocationId, byId),
+      from: toEnd(route, route.fromLocationId, byId, pending),
+      to: toEnd(route, route.toLocationId, byId, pending),
     })),
   };
 }

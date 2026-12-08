@@ -2,16 +2,11 @@ import { validateBody } from '../../../../test/utils/validate-body';
 import { ListLocationsQueryDto } from './list-locations-query.dto';
 
 describe('ListLocationsQueryDto', () => {
-  it('defaults to page 1 of 20, sorted by name ascending', async () => {
+  it('defaults to page 1 of 20', async () => {
     const { value, errors } = await validateBody(ListLocationsQueryDto, {});
 
     expect(errors).toEqual([]);
-    expect(value).toMatchObject({
-      page: 1,
-      limit: 20,
-      sortBy: 'name',
-      sortOrder: 'asc',
-    });
+    expect(value).toMatchObject({ page: 1, limit: 20 });
   });
 
   it('converts query strings and trims text filters', async () => {
@@ -21,10 +16,7 @@ describe('ListLocationsQueryDto', () => {
       type: 'STORE',
       status: 'INACTIVE',
       name: '  hanoi ',
-      contactName: 'Nguyen',
       postalCode: ' 100000 ',
-      sortBy: 'createdAt',
-      sortOrder: 'desc',
     });
 
     expect(errors).toEqual([]);
@@ -33,8 +25,6 @@ describe('ListLocationsQueryDto', () => {
       limit: 5,
       name: 'hanoi',
       postalCode: '100000',
-      sortBy: 'createdAt',
-      sortOrder: 'desc',
     });
   });
 
@@ -54,14 +44,9 @@ describe('ListLocationsQueryDto', () => {
     ],
     [{ name: '   ' }, 'name should not be empty'],
     [{ name: ['a', 'b'] }, 'name must be a string'],
-    [
-      { sortBy: 'deletedAt' },
-      'sortBy must be one of the following values: name, createdAt, updatedAt',
-    ],
-    [
-      { sortOrder: 'up' },
-      'sortOrder must be one of the following values: asc, desc',
-    ],
+    [{ contactName: 'Nguyen' }, 'property contactName should not exist'],
+    [{ sortBy: 'name' }, 'property sortBy should not exist'],
+    [{ sortOrder: 'desc' }, 'property sortOrder should not exist'],
     [{ _id: '507f1f77bcf86cd799439011' }, 'property _id should not exist'],
   ])('rejects %j', async (query, message) => {
     const { errors } = await validateBody(ListLocationsQueryDto, query);

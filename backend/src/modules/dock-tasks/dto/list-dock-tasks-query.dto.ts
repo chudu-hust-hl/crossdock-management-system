@@ -1,9 +1,7 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsEnum, IsOptional } from 'class-validator';
+import { ApiProperty } from '@nestjs/swagger';
 import { IsUlid } from '../../../common/decorators/is-ulid.decorator';
-import { DockTaskStatus } from '../enums/dock-task-status.enum';
 
-/** `GET /dock-tasks?locationId=&routeId=`: the dock screen's task list. */
+/** `GET /dock-tasks?locationId=&routeId=`: the dock screen's task list, every status. */
 export class ListDockTasksQueryDto {
   @ApiProperty({ description: 'ULID of the Location (the dock).' })
   @IsUlid()
@@ -12,13 +10,4 @@ export class ListDockTasksQueryDto {
   @ApiProperty({ description: 'ULID of the route.' })
   @IsUlid()
   routeId!: string;
-
-  @ApiPropertyOptional({
-    enum: DockTaskStatus,
-    enumName: 'DockTaskStatus',
-    default: DockTaskStatus.PENDING,
-  })
-  @IsOptional()
-  @IsEnum(DockTaskStatus)
-  status: DockTaskStatus = DockTaskStatus.PENDING;
 }

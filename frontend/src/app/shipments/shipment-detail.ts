@@ -51,7 +51,7 @@ export class ShipmentDetail {
   protected readonly windowLabel = windowLabel;
   protected readonly lockedTitle = 'This booking can no longer be edited';
 
-  /** `GET /shipments/:id/view` for the ULID in the URL; again after each saved edit. */
+  /** `GET /shipments/:id` for the ULID in the URL; again after each saved edit. */
   protected readonly state = toSignal(
     combineLatest([this.route.paramMap, this.reloads]).pipe(
       switchMap(([params]) => load(this.api.getShipmentView(params.get('id') ?? ''))),
@@ -131,7 +131,11 @@ export class ShipmentDetail {
 
   protected saveCustomer(event: SubmitEvent, shipmentId: string): void {
     const data = submittedForm(event);
-    this.save(this.api.updateCustomer(shipmentId, String(data.get('customerName') ?? '').trim()));
+    this.save(
+      this.api.updateShipment(shipmentId, {
+        customerName: String(data.get('customerName') ?? '').trim(),
+      }),
+    );
   }
 
   /** Only one window was edited, but the API always receives both. */
@@ -146,11 +150,12 @@ export class ShipmentDetail {
       from: fromLocalInput(String(data.get('from') ?? '')),
       to: fromLocalInput(String(data.get('to') ?? '')),
     };
-    this.save(this.api.updateAppointments(shipment.id, windows));
+    this.save(this.api.updateShipment(shipment.id, windows));
   }
 
   protected saveItem(event: SubmitEvent, shipmentId: string, itemId: string): void {
-    this.save(this.api.updateItem(shipmentId, itemId, itemUpdateFromForm(submittedForm(event))));
+    const item = { itemId, ...itemUpdateFromForm(submittedForm(event)) };
+    this.save(this.api.updateShipment(shipmentId, { items: [item] }));
   }
 
   private save(request: Observable<unknown>): void {
