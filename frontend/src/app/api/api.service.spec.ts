@@ -69,15 +69,13 @@ describe('ApiService', () => {
     );
   });
 
-  it('lists routes, reads one with its candidates, and changes it with one PUT', () => {
+  it('lists routes, reads one, and changes it with one PUT', () => {
     const update = {
-      addShipmentIds: ['01M5HM0P9Q8R7S6T5V4W3X2Y1Z'],
+      addShipmentCodes: ['S-0017-1226'],
       stopOrder: [{ type: 'PICKUP' as const, locationId: ULID }],
     };
     api.getRoutes({ page: 1, limit: 20, status: 'PLANNED', routeNumber: '' }).subscribe();
     api.getRoute(ULID).subscribe();
-    api.getRouteCandidates(ULID).subscribe();
-    api.getRouteCandidates(ULID, { fromLocationId: ULID, toLocationId: '' }).subscribe();
     api.updateRoute(ULID, update).subscribe();
 
     const list = http.expectOne((req) => req.url === `${environment.apiBaseUrl}/routes`);
@@ -86,12 +84,6 @@ describe('ApiService', () => {
 
     const routeUrl = `${environment.apiBaseUrl}/routes/${ULID}`;
     http.expectOne({ method: 'GET', url: routeUrl }).flush({});
-    const candidates = http.match((req) => req.url === `${routeUrl}/candidates`);
-    expect(candidates.map((request) => request.request.params.toString())).toEqual([
-      '',
-      `fromLocationId=${ULID}`,
-    ]);
-    candidates.forEach((request) => request.flush([]));
     const change = http.expectOne({ method: 'PUT', url: routeUrl });
     expect(change.request.body).toEqual(update);
     change.flush({});

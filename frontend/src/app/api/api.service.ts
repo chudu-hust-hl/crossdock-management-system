@@ -13,7 +13,6 @@ import {
   LoginResponse,
   Page,
   PhotoRequest,
-  RouteCandidate,
   RouteSummary,
   RouteUpdate,
   RouteView,
@@ -86,13 +85,6 @@ export class ApiService {
 
   getRoute(id: string): Observable<RouteView> {
     return this.http.get<RouteView>(this.routeUrl(id));
-  }
-
-  /** Legs that can be put on the route; the optional filters match the leg's two points. */
-  getRouteCandidates(id: string, query: ListQuery = {}): Observable<RouteCandidate[]> {
-    return this.http.get<RouteCandidate[]>(`${this.routeUrl(id)}/candidates`, {
-      params: toHttpParams(query),
-    });
   }
 
   /** Every task (scan, PHOTO and EXCEPTION, PENDING and COMPLETED) of one route at one dock. */

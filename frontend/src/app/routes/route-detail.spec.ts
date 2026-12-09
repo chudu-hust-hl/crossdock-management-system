@@ -13,7 +13,6 @@ const ROUTE_ID = '01ROUTE00000000000000000000';
 const FROM = '01FROM0000000000000000000000';
 const TO = '01TO000000000000000000000000';
 const CHILD = '01CHILD000000000000000000000';
-const CANDIDATE = '01CANDIDATE00000000000000000';
 
 interface Options {
   status?: RouteView['route']['status'];
@@ -88,16 +87,6 @@ function stop(
     statusChangeLog: [{ pending: { when: '2026-11-17T08:00:00.000Z' } }],
   };
 }
-
-const candidate = {
-  id: CANDIDATE,
-  code: 'S-0004-1126',
-  parentCode: 'S-0003-1126',
-  customerName: 'Cong ty XYZ',
-  itemCount: 2,
-  from: { id: FROM, name: 'Hung Yen Dock' },
-  to: { id: TO, name: 'Ninh Binh Dock' },
-};
 
 function root(harness: RouterTestingHarness): HTMLElement {
   const element = harness.routeNativeElement;
@@ -239,82 +228,53 @@ describe('RouteDetail', () => {
       const harness = await open();
       namedButton(root(harness), 'Add shipments')?.click();
       harness.detectChanges();
-      http.expectOne(`${routeUrl}/candidates`).flush([candidate]);
-      await settle(harness);
       return harness;
     }
 
-    function tick(harness: RouterTestingHarness): void {
-      const box = root(harness).querySelector('input[type="checkbox"]') as HTMLInputElement;
-      box.checked = true;
-      box.dispatchEvent(new Event('change'));
+    function type(harness: RouterTestingHarness, text: string): void {
+      const box = root(harness).querySelector('textarea[name="codes"]') as HTMLTextAreaElement;
+      box.value = text;
+      box.dispatchEvent(new Event('input'));
       harness.detectChanges();
     }
 
-    it('sends one PUT with addShipmentIds for the ticked legs and reloads the route', async () => {
+    it('sends one PUT with the typed codes, trimmed, upper case and each once, and reloads the route', async () => {
       const harness = await openAdd();
       const add = namedButton(root(harness).querySelector('section.card') as HTMLElement, 'Add')!;
       expect(add.disabled).toBe(true);
-      tick(harness);
+      type(harness, ' s-0004-1126,S-0005-1126\n s-0004-1126  ,, ');
       expect(add.disabled).toBe(false);
 
       add.click();
       const put = http.expectOne({ method: 'PUT', url: routeUrl });
-      expect(put.request.body).toEqual({ addShipmentIds: [CANDIDATE] });
+      expect(put.request.body).toEqual({ addShipmentCodes: ['S-0004-1126', 'S-0005-1126'] });
       put.flush(view());
       http.expectOne({ method: 'GET', url: routeUrl }).flush(view());
       await settle(harness);
-      expect(root(harness).textContent).not.toContain('Hung Yen Dock');
+      expect(root(harness).querySelector('textarea[name="codes"]')).toBeNull();
     });
 
-    it('filters the candidates by where they start and end', async () => {
+    it('keeps the text and shows the message when the PUT fails, and Cancel sends nothing', async () => {
       const harness = await openAdd();
-      const from = root(harness).querySelector('select[name="from"]') as HTMLSelectElement;
-      expect([...from.options].map((option) => option.textContent?.trim())).toEqual([
-        'All',
-        'Hung Yen Dock',
-      ]);
-      from.value = FROM;
-      from.dispatchEvent(new Event('change'));
-
-      const filtered = http.expectOne((req) => req.url === `${routeUrl}/candidates`);
-      expect(filtered.request.params.get('fromLocationId')).toBe(FROM);
-      expect(filtered.request.params.get('toLocationId')).toBeNull();
-      filtered.flush([candidate]);
-      await settle(harness);
-    });
-
-    it('keeps the selection and shows the message when the PUT fails, and Cancel sends nothing', async () => {
-      const harness = await openAdd();
-      tick(harness);
+      type(harness, 'S-0004-1126');
       namedButton(root(harness).querySelector('section.card') as HTMLElement, 'Add')?.click();
       http
         .expectOne({ method: 'PUT', url: routeUrl })
         .flush(
-          { message: 'Route R-0001-1126 is IN_PROGRESS, not PLANNED' },
+          { message: 'Shipment S-0004-1126 is IN_TRANSIT, not CREATED' },
           { status: 409, statusText: 'Conflict' },
         );
       await settle(harness);
 
-      expect(root(harness).textContent).toContain('409:');
+      expect(root(harness).textContent).toContain('409: Shipment S-0004-1126 is IN_TRANSIT');
       expect(
-        (root(harness).querySelector('input[type="checkbox"]') as HTMLInputElement).checked,
-      ).toBe(true);
+        (root(harness).querySelector('textarea[name="codes"]') as HTMLTextAreaElement).value,
+      ).toBe('S-0004-1126');
 
       namedButton(root(harness), 'Cancel')?.click();
       harness.detectChanges();
-      expect(root(harness).querySelector('input[type="checkbox"]')).toBeNull();
+      expect(root(harness).querySelector('textarea[name="codes"]')).toBeNull();
       http.expectNone({ method: 'PUT', url: routeUrl });
-    });
-
-    it('says when there is no candidate', async () => {
-      signIn('SYS_ADMIN');
-      const harness = await open();
-      namedButton(root(harness), 'Add shipments')?.click();
-      harness.detectChanges();
-      http.expectOne(`${routeUrl}/candidates`).flush([]);
-      await settle(harness);
-      expect(root(harness).textContent).toContain('There is no CREATED shipment to add.');
     });
   });
 

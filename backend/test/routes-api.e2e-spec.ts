@@ -637,97 +637,6 @@ describe('Routes API (integration)', () => {
     });
   });
 
-  // ---------- GET /routes/:id/candidates ----------
-
-  describe('GET /routes/:id/candidates', () => {
-    it('lists CREATED legs with any ends that can move onto the route', async () => {
-      const { hy, hn, nb, hp, one, l2, r1 } = await world();
-      const three = await makeBooking(3);
-      const l3 = await makeLeg({ parentId: three.root.id, from: hp, to: nb });
-      const four = await makeBooking(4);
-      await makeLeg({
-        parentId: four.root.id,
-        from: hp,
-        to: hn,
-        status: ShipmentStatus.IN_TRANSIT,
-      });
-      const five = await makeBooking(5);
-      const l5 = await makeLeg({ parentId: five.root.id, from: hp, to: hn });
-      await makeTask({
-        taskNumber: '0001-1126',
-        routeId: generateUlid(),
-        locationId: hp.id,
-        shipmentId: l5.id,
-      });
-      const six = await makeBooking(6);
-      const l6 = await makeLeg({ parentId: six.root.id, from: hy, to: hn });
-      await routeFor(l6, hy, hn, six.items, {
-        status: RouteStatus.IN_PROGRESS,
-      });
-      // A second leg of booking 1 cannot join its sibling's route.
-      await makeLeg({ parentId: one.root.id, from: hn, to: nb });
-      // A root shipment and a deleted leg are never candidates.
-      const deleted = await makeLeg({
-        parentId: three.root.id,
-        from: hp,
-        to: nb,
-      });
-      await shipmentModel.updateOne(
-        { id: deleted.id },
-        { deletedAt: new Date() },
-      );
-
-      const all = (await http().get(`/routes/${r1.id}/candidates`).expect(200))
-        .body as Array<{
-        id: string;
-        code: string;
-        parentCode: string;
-        customerName: string;
-        itemCount: number;
-        from: { id: string; name: string };
-        to: { id: string; name: string };
-      }>;
-
-      expect(all.map((candidate) => candidate.id)).toEqual(
-        [l2.id, l3.id].sort((left, right) =>
-          [l2, l3]
-            .find((leg) => leg.id === left)!
-            .code.localeCompare([l2, l3].find((leg) => leg.id === right)!.code),
-        ),
-      );
-      const forL2 = all.find((candidate) => candidate.id === l2.id)!;
-      expect(forL2).toEqual({
-        id: l2.id,
-        code: l2.code,
-        parentCode: 'S-0002-1126',
-        customerName: 'Customer 2',
-        itemCount: 2,
-        from: { id: hy.id, name: 'Hung Yen' },
-        to: { id: nb.id, name: 'Ninh Binh' },
-      });
-
-      const fromHy = (
-        await http()
-          .get(`/routes/${r1.id}/candidates?fromLocationId=${hy.id}`)
-          .expect(200)
-      ).body as Array<{ id: string }>;
-      expect(fromHy.map((candidate) => candidate.id)).toEqual([l2.id]);
-      const toNb = (
-        await http()
-          .get(`/routes/${r1.id}/candidates?toLocationId=${nb.id}`)
-          .expect(200)
-      ).body as Array<{ id: string }>;
-      expect(toNb.map((candidate) => candidate.id).sort()).toEqual(
-        [l2.id, l3.id].sort(),
-      );
-
-      await http()
-        .get(`/routes/${r1.id}/candidates?fromLocationId=x`)
-        .expect(400);
-      await http().get(`/routes/${generateUlid()}/candidates`).expect(404);
-    });
-  });
-
   // ---------- PUT /routes/:id ----------
 
   describe('PUT /routes/:id', () => {
@@ -739,8 +648,9 @@ describe('Routes API (integration)', () => {
         { itemIds: [two.items[0].id] },
       );
 
-      const body = (await put(r1.id, { addShipmentIds: [l2.id] }).expect(200))
-        .body as RouteViewResponse;
+      const body = (
+        await put(r1.id, { addShipmentCodes: [l2.code] }).expect(200)
+      ).body as RouteViewResponse;
 
       const rows = body.route.items
         .filter((row) => row.shipmentId === l2.id)
@@ -753,7 +663,7 @@ describe('Routes API (integration)', () => {
 
       const body = (
         await put(r1.id, {
-          addShipmentIds: [l2.id],
+          addShipmentCodes: [l2.code],
           stopOrder: [
             { type: 'PICKUP', locationId: hp.id },
             { type: 'PICKUP', locationId: hy.id },
@@ -806,11 +716,41 @@ describe('Routes API (integration)', () => {
       expect(await view(r1.id)).toEqual(body);
     });
 
+    it('lets a leg join the route of another leg of its own booking', async () => {
+      const { hp, hn, nb, one, l1, r1 } = await world();
+      const sibling = await makeLeg({
+        parentId: one.root.id,
+        from: hn,
+        to: nb,
+      });
+      const siblingRoute = await routeFor(sibling, hn, nb, one.items);
+
+      const body = (
+        await put(r1.id, { addShipmentCodes: [sibling.code] }).expect(200)
+      ).body as RouteViewResponse;
+
+      expect(body.route.shipmentIds).toEqual([l1.id, sibling.id]);
+      expect(shape(body.route)).toEqual([
+        [1, 'PICKUP', hp.id],
+        [2, 'DROPOFF', hn.id],
+        [3, 'PICKUP', hn.id],
+        [4, 'DROPOFF', nb.id],
+      ]);
+      expect(
+        body.route.items.map((row) => [row.itemId, row.shipmentId]),
+      ).toEqual([
+        ...one.items.map((item) => [item.id, l1.id]),
+        ...one.items.map((item) => [item.id, sibling.id]),
+      ]);
+      expect((await stored(siblingRoute.id))!.deletedAt).not.toBeNull();
+    });
+
     it('places the stops of a new leg at the end when no order is sent', async () => {
       const { hp, hy, hn, nb, l2, r1 } = await world();
 
-      const body = (await put(r1.id, { addShipmentIds: [l2.id] }).expect(200))
-        .body as RouteViewResponse;
+      const body = (
+        await put(r1.id, { addShipmentCodes: [l2.code] }).expect(200)
+      ).body as RouteViewResponse;
 
       expect(shape(body.route)).toEqual([
         [1, 'PICKUP', hp.id],
@@ -830,7 +770,7 @@ describe('Routes API (integration)', () => {
       const r4 = await routeFor(l4, hp, hn, four.items);
 
       const body = (
-        await put(r1.id, { addShipmentIds: [l3.id, l4.id] }).expect(200)
+        await put(r1.id, { addShipmentCodes: [l3.code, l4.code] }).expect(200)
       ).body as RouteViewResponse;
 
       expect(shape(body.route)).toEqual([
@@ -867,7 +807,7 @@ describe('Routes API (integration)', () => {
       );
 
       const moved = (
-        await put(target.id, { addShipmentIds: [l2.id] }).expect(200)
+        await put(target.id, { addShipmentCodes: [l2.code] }).expect(200)
       ).body as RouteViewResponse;
 
       expect(moved.route.shipmentIds).toHaveLength(2);
@@ -1025,9 +965,9 @@ describe('Routes API (integration)', () => {
       await routeFor(l5, hy, hn, five.items);
       const before = await snapshot();
 
-      const conflict = await put(route.id, { addShipmentIds: [l5.id] }).expect(
-        409,
-      );
+      const conflict = await put(route.id, {
+        addShipmentCodes: [l5.code],
+      }).expect(409);
       expect((conflict.body as { message: string[] }).message).toContain(
         'Send stopOrder to put the stops in an order that works',
       );
@@ -1035,7 +975,7 @@ describe('Routes API (integration)', () => {
 
       const fixed = (
         await put(route.id, {
-          addShipmentIds: [l5.id],
+          addShipmentCodes: [l5.code],
           stopOrder: [
             { type: 'PICKUP', locationId: hp.id },
             { type: 'PICKUP', locationId: hy.id },
@@ -1150,35 +1090,40 @@ describe('Routes API (integration)', () => {
     });
 
     describe('rejected requests write nothing', () => {
-      it('answers 400 for an empty body, ids in both lists, repeated ids and a bad id', async () => {
+      it('answers 400 for an empty body, a shipment added and removed, repeated codes and a bad id', async () => {
         const { l1, l2, r1 } = await world();
         const before = await snapshot();
 
         await put(r1.id, {}).expect(400);
         await put(r1.id, {
-          addShipmentIds: [l2.id],
-          removeShipmentIds: [l2.id],
+          addShipmentCodes: [l1.code],
+          removeShipmentIds: [l1.id],
         }).expect(400);
-        await put(r1.id, { addShipmentIds: [l2.id, l2.id] }).expect(400);
-        await put(r1.id, { addShipmentIds: ['nope'] }).expect(400);
-        await put(r1.id, { addShipmentIds: [] }).expect(400);
+        await put(r1.id, { addShipmentCodes: [l2.code, l2.code] }).expect(400);
+        await put(r1.id, { addShipmentCodes: [42] }).expect(400);
+        await put(r1.id, { addShipmentCodes: [] }).expect(400);
         await put(r1.id, {
           stopOrder: [{ type: 'TRANSIT', locationId: l1.id }],
         }).expect(400);
         await put(r1.id, { unknown: true }).expect(400);
-        await put('not-a-ulid', { addShipmentIds: [l2.id] }).expect(400);
+        await put('not-a-ulid', { addShipmentCodes: [l2.code] }).expect(400);
         expect(await snapshot()).toBe(before);
       });
 
-      it('answers 404 for an unknown route or leg', async () => {
+      it('answers 404 for an unknown route or shipment code', async () => {
         const { r1 } = await world();
         const before = await snapshot();
 
         await put(generateUlid(), { failStops: [] }).expect(400);
         await put(generateUlid(), {
-          addShipmentIds: [generateUlid()],
+          addShipmentCodes: ['S-0000-0000'],
         }).expect(404);
-        await put(r1.id, { addShipmentIds: [generateUlid()] }).expect(404);
+        const unknown = await put(r1.id, {
+          addShipmentCodes: ['S-0000-0000'],
+        }).expect(404);
+        expect((unknown.body as { message: string }).message).toBe(
+          'Shipment S-0000-0000 not found',
+        );
         expect(await snapshot()).toBe(before);
       });
 
@@ -1191,13 +1136,13 @@ describe('Routes API (integration)', () => {
         ]) {
           await routeModel.updateOne({ id: r1.id }, { status });
           const before = await snapshot();
-          await put(r1.id, { addShipmentIds: [l2.id] }).expect(409);
+          await put(r1.id, { addShipmentCodes: [l2.code] }).expect(409);
           await put(r1.id, { removeShipmentIds: [l2.id] }).expect(409);
           expect(await snapshot()).toBe(before);
         }
       });
 
-      it('answers 409 for a leg that is not CREATED, is a root, or is already on the route', async () => {
+      it('answers 409 for a shipment that is not CREATED, is a booking, or is already on the route', async () => {
         const { hp, hn, l1, r1 } = await world();
         const three = await makeBooking(3);
         const moving = await makeLeg({
@@ -1208,9 +1153,9 @@ describe('Routes API (integration)', () => {
         });
         const before = await snapshot();
 
-        await put(r1.id, { addShipmentIds: [moving.id] }).expect(409);
-        await put(r1.id, { addShipmentIds: [three.root.id] }).expect(409);
-        await put(r1.id, { addShipmentIds: [l1.id] }).expect(409);
+        await put(r1.id, { addShipmentCodes: [moving.code] }).expect(409);
+        await put(r1.id, { addShipmentCodes: [three.root.code] }).expect(409);
+        await put(r1.id, { addShipmentCodes: [l1.code] }).expect(409);
         expect(await snapshot()).toBe(before);
       });
 
@@ -1223,7 +1168,7 @@ describe('Routes API (integration)', () => {
           shipmentId: l2.id,
         });
         const before = await snapshot();
-        await put(r1.id, { addShipmentIds: [l2.id] }).expect(409);
+        await put(r1.id, { addShipmentCodes: [l2.code] }).expect(409);
         await put(r2.id, { removeShipmentIds: [l2.id] }).expect(409);
         expect(await snapshot()).toBe(before);
 
@@ -1233,22 +1178,41 @@ describe('Routes API (integration)', () => {
           { status: RouteStatus.IN_PROGRESS },
         );
         const again = await snapshot();
-        await put(r1.id, { addShipmentIds: [l2.id] }).expect(409);
+        await put(r1.id, { addShipmentCodes: [l2.code] }).expect(409);
         expect(await snapshot()).toBe(again);
       });
 
-      it('answers 409 when the route would carry two legs of one booking', async () => {
-        const { hn, nb, one, r1 } = await world();
-        const sibling = await makeLeg({
-          parentId: one.root.id,
-          from: hn,
-          to: nb,
+      it('names the shipment by code in the message of a rejected request', async () => {
+        const { hp, hn, l2, r1, r2 } = await world();
+        const three = await makeBooking(3);
+        const moving = await makeLeg({
+          parentId: three.root.id,
+          from: hp,
+          to: hn,
+          status: ShipmentStatus.IN_TRANSIT,
         });
-        await routeFor(sibling, hn, nb, one.items);
-        const before = await snapshot();
+        const message = async (body: object) =>
+          ((await put(r1.id, body).expect(409)).body as { message: string })
+            .message;
 
-        await put(r1.id, { addShipmentIds: [sibling.id] }).expect(409);
-        expect(await snapshot()).toBe(before);
+        expect(await message({ addShipmentCodes: [moving.code] })).toBe(
+          `Shipment ${moving.code} is IN_TRANSIT, not CREATED`,
+        );
+        expect(
+          await message({ addShipmentCodes: [three.root.code] }),
+        ).toContain(`Shipment ${three.root.code} is a booking`);
+        expect(await message({ removeShipmentIds: [l2.id] })).toBe(
+          `Shipment ${l2.code} is not on route ${r1.routeNumber}`,
+        );
+        await makeTask({
+          taskNumber: '0001-1126',
+          routeId: r2.id,
+          locationId: hp.id,
+          shipmentId: l2.id,
+        });
+        expect(await message({ addShipmentCodes: [l2.code] })).toBe(
+          `Shipment ${l2.code} already has a dock task`,
+        );
       });
 
       it('answers 409 for a leg to remove that is not on the route', async () => {
@@ -1266,9 +1230,9 @@ describe('Routes API (integration)', () => {
 
       await http()
         .put(`/routes/${r1.id}`)
-        .send({ addShipmentIds: [l2.id] })
+        .send({ addShipmentCodes: [l2.code] })
         .expect(401);
-      await put(r1.id, { addShipmentIds: [l2.id] }, adminToken).expect(403);
+      await put(r1.id, { addShipmentCodes: [l2.code] }, adminToken).expect(403);
       expect(await snapshot()).toBe(before);
     });
 

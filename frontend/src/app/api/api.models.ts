@@ -307,19 +307,6 @@ export interface RouteView {
   warnings: string[];
 }
 
-/** `RouteCandidateResponse`: a CREATED leg that may be put on the route. */
-export interface RouteCandidate {
-  id: string;
-  code: string;
-  parentCode: string | null;
-  customerName: string | null;
-  itemCount: number;
-  /** Point 1 of the leg. */
-  from: { id: string; name: string | null };
-  /** Point 2 of the leg. */
-  to: { id: string; name: string | null };
-}
-
 /** A stop is identified by its Location and type. */
 export interface StopRef {
   type: StopType;
@@ -331,7 +318,8 @@ export interface StopRef {
  * the route must be `PLANNED` except for `failStops`.
  */
 export interface RouteUpdate {
-  addShipmentIds?: string[];
+  /** Codes of the legs to put on the route, e.g. `S-0017-1226`. */
+  addShipmentCodes?: string[];
   removeShipmentIds?: string[];
   /** All stops of the route after the changes, in the new order. */
   stopOrder?: StopRef[];

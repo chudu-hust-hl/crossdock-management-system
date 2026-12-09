@@ -7,8 +7,11 @@ import {
   IsArray,
   IsIn,
   IsOptional,
+  IsString,
+  MaxLength,
   ValidateNested,
 } from 'class-validator';
+import { Transform } from 'class-transformer';
 import { IsUlid } from '../../../common/decorators/is-ulid.decorator';
 import { DeliveryPointType } from '../../../common/enums/delivery-point-type.enum';
 
@@ -30,24 +33,33 @@ export class StopRefDto {
 
 /**
  * Body of `PUT /routes/:id`. Every field is optional and only what is sent changes;
- * at least one is required. `RoutesService.update` also requires that no id is in both
- * `addShipmentIds` and `removeShipmentIds`, and that `stopOrder` lists exactly the
+ * at least one is required. `RoutesService.update` also requires that no leg is in both
+ * `addShipmentCodes` and `removeShipmentIds`, and that `stopOrder` lists exactly the
  * stops the route ends up with.
  */
 export class UpdateRouteDto {
   @ApiPropertyOptional({
     type: [String],
-    example: [ULID_EXAMPLE],
+    example: ['S-0017-1226'],
     description:
-      'ULIDs of CREATED legs (child shipments) to put on this route. Each is taken off its current route at once.',
+      'Codes of the legs (child shipments) to put on this route. A leg is taken off its current route at once. ' +
+      'Only the state of the shipment is checked, never its addresses: it must exist, be a leg, be CREATED and have no dock task.',
   })
   @IsOptional()
   @IsArray()
   @ArrayNotEmpty()
   @ArrayMaxSize(200)
+  @Transform(({ value }: { value: unknown }) =>
+    Array.isArray(value)
+      ? value.map((code: unknown) =>
+          typeof code === 'string' ? code.trim().toUpperCase() : code,
+        )
+      : value,
+  )
   @ArrayUnique()
-  @IsUlid({ each: true })
-  addShipmentIds?: string[];
+  @IsString({ each: true })
+  @MaxLength(40, { each: true })
+  addShipmentCodes?: string[];
 
   @ApiPropertyOptional({
     type: [String],

@@ -10,7 +10,7 @@ describe('UpdateRouteDto', () => {
 
   it('accepts each part alone and all together', async () => {
     const all = await validateBody(UpdateRouteDto, {
-      addShipmentIds: [leg],
+      addShipmentCodes: ['S-0017-1226'],
       removeShipmentIds: [generateUlid()],
       stopOrder: [{ type: 'PICKUP', locationId: location }],
       failStops: [{ type: 'DROPOFF', locationId: location }],
@@ -24,15 +24,19 @@ describe('UpdateRouteDto', () => {
     expect(only.errors).toEqual([]);
   });
 
-  it('rejects ids that are not ULIDs, repeats, empty lists and TRANSIT stops', async () => {
+  it('trims and upper-cases the codes, and rejects repeats, bad ids, empty lists and TRANSIT stops', async () => {
+    const codes = await validateBody(UpdateRouteDto, {
+      addShipmentCodes: [' s-0017-1226 '],
+    });
     const { errors } = await validateBody(UpdateRouteDto, {
-      addShipmentIds: ['x', leg, leg],
+      addShipmentCodes: ['S-0017-1226', 's-0017-1226'],
       removeShipmentIds: [],
       stopOrder: [{ type: 'TRANSIT', locationId: 'nope' }],
     });
 
+    expect(codes.value!.addShipmentCodes).toEqual(['S-0017-1226']);
     const text = errors.join(' | ');
-    expect(text).toContain('addShipmentIds');
+    expect(text).toContain('addShipmentCodes');
     expect(text).toContain('removeShipmentIds');
     expect(text).toContain('stopOrder.0.type');
     expect(text).toContain('stopOrder.0.locationId');
@@ -40,7 +44,7 @@ describe('UpdateRouteDto', () => {
 
   it('rejects other fields', async () => {
     const { errors } = await validateBody(UpdateRouteDto, {
-      addShipmentIds: [leg],
+      addShipmentCodes: ['S-0017-1226'],
       shipmentIds: [leg],
     });
 
@@ -49,7 +53,6 @@ describe('UpdateRouteDto', () => {
 });
 
 describe('updateRouteErrors', () => {
-  const leg = generateUlid();
   const stop = {
     type: DeliveryPointType.PICKUP,
     locationId: generateUlid(),
@@ -57,15 +60,7 @@ describe('updateRouteErrors', () => {
 
   it('needs at least one part', () => {
     expect(updateRouteErrors({})).toEqual([
-      'Send at least one of addShipmentIds, removeShipmentIds, stopOrder and failStops',
-    ]);
-  });
-
-  it('refuses a shipment to add and remove at once', () => {
-    expect(
-      updateRouteErrors({ addShipmentIds: [leg], removeShipmentIds: [leg] }),
-    ).toEqual([
-      'A shipment cannot be in both addShipmentIds and removeShipmentIds',
+      'Send at least one of addShipmentCodes, removeShipmentIds, stopOrder and failStops',
     ]);
   });
 

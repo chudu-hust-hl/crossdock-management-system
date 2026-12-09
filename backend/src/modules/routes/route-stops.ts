@@ -161,10 +161,14 @@ export function applyStopOrder(
   return renumber(ordered);
 }
 
-/** Every leg must be picked up at a stop that comes before the stop where it is dropped off. */
+/**
+ * Every leg must be picked up at a stop that comes before the stop where it is dropped off.
+ * `codeOf` names a leg by its shipment code in the message; a leg without one is named by id.
+ */
 export function orderErrors(
   stops: readonly RouteStop[],
   legIds: readonly string[],
+  codeOf: ReadonlyMap<string, string> = new Map(),
 ): string[] {
   const errors: string[] = [];
   for (const legId of legIds) {
@@ -180,7 +184,7 @@ export function orderErrors(
     );
     if (!pickup || !dropoff || pickup.sequence >= dropoff.sequence) {
       errors.push(
-        `Leg ${legId} must be picked up at a stop before the stop where it is dropped off`,
+        `Leg ${codeOf.get(legId) ?? legId} must be picked up at a stop before the stop where it is dropped off`,
       );
     }
   }

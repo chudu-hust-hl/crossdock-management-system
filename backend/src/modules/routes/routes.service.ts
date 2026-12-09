@@ -25,9 +25,7 @@ import { MetadataService } from '../metadata/metadata.service';
 import { ShipmentStatus } from '../shipments/enums/shipment-status.enum';
 import { DeliveryInfo } from '../shipments/schemas/delivery-info.schema';
 import { Shipment } from '../shipments/schemas/shipment.schema';
-import { ListRouteCandidatesQueryDto } from './dto/list-route-candidates-query.dto';
 import { ListRoutesQueryDto } from './dto/list-routes-query.dto';
-import { RouteCandidateResponse } from './dto/route-candidate-response.dto';
 import {
   RoutePageResponse,
   toRoutePageResponse,
@@ -82,9 +80,6 @@ const ROUTE_RANK: Record<RouteStatus, number> = {
   [RouteStatus.COMPLETED]: 2,
   [RouteStatus.CANCELLED]: 3,
 };
-
-/** Most legs `GET /routes/:id/candidates` returns. */
-const MAX_CANDIDATES = 200;
 
 @Injectable()
 export class RoutesService {
@@ -323,113 +318,6 @@ export class RoutesService {
   }
 
   /**
-   * CREATED legs that can be put on this route: not on it, not of a booking that already
-   * has a leg on it, without a dock task, and not on a route that has left `PLANNED`.
-   * Optionally only the legs that start at `fromLocationId` and end at `toLocationId`.
-   * At most 200, by code.
-   */
-  async findCandidates(
-    id: string,
-    query: ListRouteCandidatesQueryDto,
-  ): Promise<RouteCandidateResponse[]> {
-    const route = await this.requireRoute(id);
-    const onRoute = await this.shipmentModel
-      .find({ id: { $in: route.shipmentIds } }, { parentId: 1 })
-      .lean<Pick<Shipment, 'parentId'>[]>()
-      .exec();
-    const bookings = onRoute.flatMap((leg) =>
-      leg.parentId ? [leg.parentId] : [],
-    );
-    const ends: FilterQuery<Shipment>[] = [
-      ...(query.fromLocationId
-        ? [
-            {
-              deliveryInfos: {
-                $elemMatch: { sequence: 1, locationId: query.fromLocationId },
-              },
-            },
-          ]
-        : []),
-      ...(query.toLocationId
-        ? [
-            {
-              deliveryInfos: {
-                $elemMatch: { sequence: 2, locationId: query.toLocationId },
-              },
-            },
-          ]
-        : []),
-    ];
-    const found = await this.shipmentModel
-      .find({
-        status: ShipmentStatus.CREATED,
-        deletedAt: null,
-        parentId: { $type: 'string', $nin: bookings },
-        id: { $nin: route.shipmentIds },
-        ...(ends.length > 0 && { $and: ends }),
-      })
-      .sort({ code: 1, id: 1 })
-      .limit(MAX_CANDIDATES)
-      .lean<Shipment[]>()
-      .exec();
-    const ids = found.map((leg) => leg.id);
-    const [taskedIds, lockedRoutes] = await Promise.all([
-      this.dockTaskModel.distinct('shipmentId', {
-        shipmentId: { $in: ids },
-        deletedAt: null,
-      }) as Promise<string[]>,
-      this.routeModel
-        .find(
-          {
-            shipmentIds: { $in: ids },
-            status: { $ne: RouteStatus.PLANNED },
-            deletedAt: null,
-          },
-          { shipmentIds: 1 },
-        )
-        .lean<Pick<Route, 'shipmentIds'>[]>()
-        .exec(),
-    ]);
-    const blocked = new Set([
-      ...taskedIds,
-      ...lockedRoutes.flatMap((other) => other.shipmentIds),
-    ]);
-    const children = found.filter((leg) => !blocked.has(leg.id));
-
-    const parents = await this.rootsOf(children);
-    const [counts, locations] = await Promise.all([
-      this.itemsService.countByShipmentIds([...parents.keys()]),
-      this.locationsService.findSummariesByIds([
-        ...new Set(
-          children.flatMap((leg) =>
-            leg.deliveryInfos.map((point) => point.locationId),
-          ),
-        ),
-      ]),
-    ]);
-    const nameOf = new Map(locations.map((place) => [place.id, place.name]));
-    return children.map((child) => {
-      const parent = child.parentId ? parents.get(child.parentId) : undefined;
-      const { pickup, dropoff } = legEndsOf(child);
-      return {
-        id: child.id,
-        code: child.code,
-        parentCode: parent?.code ?? null,
-        customerName: parent?.customerName ?? null,
-        itemCount: counts.get(child.parentId ?? '') ?? 0,
-        from: {
-          id: pickup.locationId,
-          name: nameOf.get(pickup.locationId) ?? null,
-        },
-        to: {
-          id: dropoff.locationId,
-          name: nameOf.get(dropoff.locationId) ?? null,
-        },
-      };
-    });
-  }
-
-  /**
    * `PUT /routes/:id`: puts legs on the route, takes legs off, orders the stops and
    * marks stops `FAILED`, whichever is sent (docs/business-workflows.md §5). Every check
    * runs before the first write, so a rejected request changes nothing. The writes then
@@ -442,10 +330,10 @@ export class RoutesService {
       throw new BadRequestException(errors);
     }
     const route = await this.requireRoute(id);
-    const add = dto.addShipmentIds ?? [];
+    const addCodes = dto.addShipmentCodes ?? [];
     const remove = dto.removeShipmentIds ?? [];
     const changesLegsOrStops =
-      add.length > 0 || remove.length > 0 || dto.stopOrder !== undefined;
+      addCodes.length > 0 || remove.length > 0 || dto.stopOrder !== undefined;
     if (changesLegsOrStops && route.status !== RouteStatus.PLANNED) {
       throw new ConflictException(
         `Route ${route.routeNumber} is ${route.status}, not PLANNED`,
@@ -454,9 +342,20 @@ export class RoutesService {
 
     const now = new Date();
     const removeSet = new Set(remove);
-    await this.assertRemovable(route, remove);
-    const adding = await this.findAddable(route, add, removeSet);
-    const stops = this.finalStops(route, removeSet, adding.legs, dto, now);
+    const removedLegs = await this.assertRemovable(route, remove);
+    const adding = await this.findAddable(route, addCodes, removeSet);
+    const add = adding.ids;
+    const staying = await this.legsByIds(
+      route.shipmentIds.filter((legId) => !removeSet.has(legId)),
+    );
+    const stops = this.finalStops(
+      route,
+      removeSet,
+      adding.legs,
+      new Map([...staying, ...adding.found].map((leg) => [leg.id, leg.code])),
+      dto,
+      now,
+    );
     const failing = (dto.failStops ?? []).map((ref) => {
       const stop = stops.find((candidate) => sameStop(candidate, ref));
       if (!stop) {
@@ -478,7 +377,6 @@ export class RoutesService {
     const removedRows = route.items.filter((row) =>
       removeSet.has(row.shipmentId),
     );
-    const removedLegs = await this.legsByIds(remove);
     await this.detachFromSources(adding.sources, new Set(add), now);
 
     route.shipmentIds = [
@@ -521,6 +419,7 @@ export class RoutesService {
     route: RouteDocument,
     removed: ReadonlySet<string>,
     added: readonly LegEnds[],
+    codeOf: ReadonlyMap<string, string>,
     dto: UpdateRouteDto,
     now: Date,
   ): RouteStop[] {
@@ -542,7 +441,7 @@ export class RoutesService {
       ...route.shipmentIds.filter((legId) => !removed.has(legId)),
       ...added.map((leg) => leg.id),
     ];
-    const problems = orderErrors(stops, legIds);
+    const problems = orderErrors(stops, legIds, codeOf);
     if (problems.length > 0) {
       if (dto.stopOrder) {
         throw new BadRequestException(problems);
@@ -555,55 +454,85 @@ export class RoutesService {
     return stops;
   }
 
-  /** Legs to take off must be on the route and have no dock task. */
+  /** Legs to take off must be on the route and have no dock task. Returns the legs. */
   private async assertRemovable(
     route: RouteDocument,
     remove: string[],
-  ): Promise<void> {
+  ): Promise<Shipment[]> {
+    const legs = await this.legsByIds(remove);
+    const codeOf = new Map(legs.map((leg) => [leg.id, leg.code]));
     for (const legId of remove) {
       if (!route.shipmentIds.includes(legId)) {
         throw new ConflictException(
-          `Shipment ${legId} is not on route ${route.routeNumber}`,
+          `Shipment ${codeOf.get(legId) ?? legId} is not on route ${route.routeNumber}`,
         );
       }
     }
-    await this.assertNoTasks(remove);
+    await this.assertNoTasks(legs);
+    return legs;
   }
 
   /**
-   * The legs to put on the route, their item rows, and the other routes they leave.
-   * A leg must be a CREATED non-deleted child, not on this route, without a dock task,
-   * on a `PLANNED` route or none, and no two legs of one booking may end up on this route.
+   * The legs to put on the route, their item rows, and the other routes they leave. Only
+   * the state of each shipment is checked, never its addresses: the code must exist, be a
+   * leg (not a booking), be CREATED, have no dock task, and not be on this route; if it is
+   * on another route, that route must be `PLANNED`.
    */
   private async findAddable(
     route: RouteDocument,
-    add: string[],
+    codes: string[],
     removed: ReadonlySet<string>,
-  ): Promise<{ legs: LegEnds[]; rows: RouteItem[]; sources: RouteDocument[] }> {
-    if (add.length === 0) {
-      return { legs: [], rows: [], sources: [] };
+  ): Promise<{
+    found: Shipment[];
+    ids: string[];
+    legs: LegEnds[];
+    rows: RouteItem[];
+    sources: RouteDocument[];
+  }> {
+    if (codes.length === 0) {
+      return { found: [], ids: [], legs: [], rows: [], sources: [] };
     }
-    const found = await this.legsByIds(add);
-    const byId = new Map(found.map((leg) => [leg.id, leg]));
-    for (const legId of add) {
-      const leg = byId.get(legId);
+    const byCode = new Map(
+      (
+        await this.shipmentModel
+          .find({ code: { $in: codes }, deletedAt: null })
+          .lean<Shipment[]>()
+          .exec()
+      ).map((leg) => [leg.code, leg]),
+    );
+    const found = codes.map((code) => {
+      const leg = byCode.get(code);
       if (!leg) {
-        throw new NotFoundException(`Shipment ${legId} not found`);
+        throw new NotFoundException(`Shipment ${code} not found`);
       }
-      if (leg.parentId == null || leg.status !== ShipmentStatus.CREATED) {
-        throw new ConflictException(`Shipment ${legId} is not a CREATED leg`);
-      }
-      if (route.shipmentIds.includes(legId) && !removed.has(legId)) {
+      if (leg.parentId == null) {
         throw new ConflictException(
-          `Shipment ${legId} is already on route ${route.routeNumber}`,
+          `Shipment ${code} is a booking, not a leg; put its legs on the route`,
         );
       }
-    }
-    await this.assertNoTasks(add);
+      if (leg.status !== ShipmentStatus.CREATED) {
+        throw new ConflictException(
+          `Shipment ${code} is ${leg.status}, not CREATED`,
+        );
+      }
+      if (removed.has(leg.id)) {
+        throw new BadRequestException(
+          `Shipment ${code} cannot be both added and removed`,
+        );
+      }
+      if (route.shipmentIds.includes(leg.id)) {
+        throw new ConflictException(
+          `Shipment ${code} is already on route ${route.routeNumber}`,
+        );
+      }
+      return leg;
+    });
+    const ids = found.map((leg) => leg.id);
+    await this.assertNoTasks(found);
 
     const sources = await this.routeModel.find({
       id: { $ne: route.id },
-      shipmentIds: { $in: add },
+      shipmentIds: { $in: ids },
       deletedAt: null,
     });
     const notPlanned = sources.find(
@@ -615,32 +544,29 @@ export class RoutesService {
       );
     }
 
-    const staying = route.shipmentIds.filter((legId) => !removed.has(legId));
-    const stayingLegs = await this.legsByIds(staying);
-    const bookings = [...stayingLegs, ...found].map((leg) => leg.parentId);
-    if (new Set(bookings).size !== bookings.length) {
-      throw new ConflictException(
-        'A route cannot carry two legs of the same booking',
-      );
-    }
-
     const rows = found.flatMap((leg) => rowsOf(leg.id, leg.itemIds));
-    return { legs: found.map(legEndsOf), rows, sources };
+    return { found, ids, legs: found.map(legEndsOf), rows, sources };
   }
 
   /** `409` when one of the legs already has a non-deleted dock task. */
-  private async assertNoTasks(legIds: string[]): Promise<void> {
-    if (legIds.length === 0) {
+  private async assertNoTasks(
+    legs: readonly Pick<Shipment, 'id' | 'code'>[],
+  ): Promise<void> {
+    if (legs.length === 0) {
       return;
     }
     const tasked = await this.dockTaskModel
-      .findOne({ shipmentId: { $in: legIds }, deletedAt: null })
+      .findOne({
+        shipmentId: { $in: legs.map((leg) => leg.id) },
+        deletedAt: null,
+      })
       .lean<DockTask>()
       .exec();
     if (tasked) {
-      throw new ConflictException(
-        `Shipment ${tasked.shipmentId} already has a dock task`,
-      );
+      const code =
+        legs.find((leg) => leg.id === tasked.shipmentId)?.code ??
+        tasked.shipmentId;
+      throw new ConflictException(`Shipment ${code} already has a dock task`);
     }
   }
 
@@ -962,19 +888,13 @@ export class RoutesService {
 export function updateRouteErrors(dto: UpdateRouteDto): string[] {
   const errors: string[] = [];
   if (
-    !dto.addShipmentIds &&
+    !dto.addShipmentCodes &&
     !dto.removeShipmentIds &&
     !dto.stopOrder &&
     !dto.failStops
   ) {
     errors.push(
-      'Send at least one of addShipmentIds, removeShipmentIds, stopOrder and failStops',
-    );
-  }
-  const removing = new Set(dto.removeShipmentIds ?? []);
-  if ((dto.addShipmentIds ?? []).some((legId) => removing.has(legId))) {
-    errors.push(
-      'A shipment cannot be in both addShipmentIds and removeShipmentIds',
+      'Send at least one of addShipmentCodes, removeShipmentIds, stopOrder and failStops',
     );
   }
   for (const [name, list] of [

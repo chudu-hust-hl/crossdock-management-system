@@ -312,7 +312,7 @@ These rules span documents, or depend on workflow state, so the schemas cannot e
 - Every `stops[].locationId` references an existing, non-deleted Location.
 - Stops are synchronised with the segments' `deliveryInfos` by explicit service logic, not by schema middleware.
 - A segment belongs to one non-deleted route (the multikey index does not prevent a second one; the service checks).
-- A route never carries two legs of the same booking (same `parentId`).
+- Legs of one booking may share a route. An item then has one row per leg; a DockTask is keyed by item, route, location, leg (`shipmentId`) and type, so two rows of one item on a route do not clash.
 - Every segment is on one `PICKUP` stop at its delivery point 1 and one `DROPOFF` stop at its delivery point 2, with the `PICKUP` stop first. Every stop has at least one segment; `sequence` is `1..n` without gaps.
 - `status` and `statusChangeLog` of a Shipment, Route and RouteStop change only through the status-log helper (§2).
 

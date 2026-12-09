@@ -162,7 +162,7 @@ Who may call an endpoint:
 | `POST /dock-tasks/scan` | `SYS_ADMIN` or `DOCK_OPERATOR`. JSON `{ taskId, barcode }`. Completes the scan task; the item does not change until its photo task is also completed ([`scanning-flows.md` §4.2](./scanning-flows.md#42-scan-in-at-a-dock)). |
 | `POST /dock-tasks/photo` | `SYS_ADMIN` or `DOCK_OPERATOR`. Multipart `{ taskId, photo }` with the id of the `PHOTO` task. Completes that task. When both tasks of the pair are completed, the same request creates the next pair and publishes one message; one consumer then lets the items, routes, and shipments services update their status ([`scanning-flows.md` §4.6](./scanning-flows.md#46-photograph-an-item)). |
 | `GET /dock-tasks` | `SYS_ADMIN`, `DOCK_MANAGER`, or `DOCK_OPERATOR` |
-| `GET /routes`, `GET /routes/:id`, `GET /routes/:id/candidates` | Anyone, no token. `GET /routes` lists routes; `stopLocationId` with an optional `stopType` gives the routes that have a stop at one Location (of that type), with the status and the pending task count of each stop ([`scanning-flows.md` §12](./scanning-flows.md#12-dock-desk)). |
+| `GET /routes`, `GET /routes/:id` | Anyone, no token. `GET /routes` lists routes; `stopLocationId` with an optional `stopType` gives the routes that have a stop at one Location (of that type), with the status and the pending task count of each stop ([`scanning-flows.md` §12](./scanning-flows.md#12-dock-desk)). |
 | `PUT /routes/:id` | `SYS_ADMIN` or `DOCK_MANAGER`. Moves legs onto or off the route, reorders its stops, or marks stops `FAILED` ([`business-workflows.md` §5](./business-workflows.md#5-routing)). |
 
 The dock actions are implemented ([`scanning-flows.md` §11](./scanning-flows.md#11-implementation)). `performedBy` on every task they complete is the id from the token. Booking still writes the placeholder ULID on a route's `createdBy`.
@@ -255,7 +255,7 @@ A route has no `fromLocationId`, `toLocationId`, date or slot. Its ends are its 
 Rules:
 
 - A shipment segment belongs to one non-deleted route. A route may carry many segments, and there is no limit or lane uniqueness that stops another leg from joining it. The service layer enforces the one-route rule. The root shipment is never on a route.
-- A route never carries two legs of the same booking (same `parentId`).
+- Legs of one booking may share a route. An item then has one row per leg on that route; a DockTask is keyed by item, route, location, leg and type, so the scan-in of one leg and the scan-out of the next, at the same dock of the same route, are two separate pairs.
 - Booking gives every leg its own route with a pickup stop and a drop-off stop ([`business-workflows.md` §5](./business-workflows.md#5-routing)). `PUT /routes/:id` later moves legs between routes, reorders the stops, and marks stops `FAILED`. A leg moved onto a route leaves its current route; a route left without legs is soft-deleted.
 - Every stop is connected to a Location through its required `locationId`. The location must exist and must not be deleted.
 - Stops are embedded in the Route document. Do **not** create a separate RouteStop collection.
