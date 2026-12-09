@@ -181,6 +181,7 @@ No shipment history is stored on the Item. History comes from DockTask records.
 | `childrenIds` | `String[]` (ULIDs) → `Shipment` | no | `[]` | Child shipments in path order. Empty until they are created. Each listed id has `parentId` equal to this document's `id`. |
 | `customerName` | `String` | on a root shipment | | trimmed |
 | `cost` | `Number` | on a root shipment | | `min: 0`; whole VND, calculated at booking |
+| `itemIds` | `String[]` (ULIDs) → `Item` | no | `[]` | root: every Item of the booking (the Items whose `shipmentId` is the root's `id`). Leg: the Items it carries, a subset of the root's. Never derived from `Item.shipmentId` for a leg |
 | `deliveryInfos` | `DeliveryInfo[]` (embedded) | no | `[]` | sequences must be unique |
 | `status` | `ShipmentStatus` | yes | `CREATED` | `CREATED`, `IN_TRANSIT`, `AT_DOCK`, `DELIVERED`, `CANCELLED`, `EXCEPTION` |
 | `statusChangeLog` | `[Mixed]` | no | `[]` | history of `status`; written only by the status-log helper (§2) |
@@ -188,7 +189,7 @@ No shipment history is stored on the Item. History comes from DockTask records.
 
 `customerName` and `cost` describe the booking, so they are required only when `parentId` is `null`. Segments (legs) do not repeat them.
 
-**Not stored:** `itemIds` (the items of a booking are the Items whose `shipmentId` is the root's `id`; a segment has none of its own), `shipmentNumber`, `origin`, `destination`, `originLocationId`, `destinationLocationId`. `childrenIds` is stored so a parent can be read without a second query; the service keeps it equal to the children found by `parentId`.
+**Not stored:** `shipmentNumber`, `origin`, `destination`, `originLocationId`, `destinationLocationId`. `childrenIds` is stored so a parent can be read without a second query; the service keeps it equal to the children found by `parentId`.
 
 `DeliveryInfo` (`_id: false`):
 
@@ -225,7 +226,7 @@ No shipment history is stored on the Item. History comes from DockTask records.
 | `createdBy` | `String` (ULID) → `User` | yes | | Placeholder until users exist: `01ARZ3NDEKTSV4RRFFQ69G5FAV`. |
 | `metadata` | `Mixed` | no | | |
 
-`RouteItem` (`_id: false`): `itemId` (ULID `String` → `Item`) and `shipmentId` (ULID `String` → `Shipment`, the leg that carries the item on this route). There are no marks: what a stop has done is computed from the completed tasks ([`scanning-flows.md` §6](./scanning-flows.md#6-status-rules)). A row holds no item data (code, description, unit, weight, barcode): those are read from the Item when a route is shown, so a correction of the Item or a new barcode needs no write on the route. Rows are created at route assignment from the booking's Items, one per item for each leg on the route.
+`RouteItem` (`_id: false`): `itemId` (ULID `String` → `Item`) and `shipmentId` (ULID `String` → `Shipment`, the leg that carries the item on this route). There are no marks: what a stop has done is computed from the completed tasks ([`scanning-flows.md` §6](./scanning-flows.md#6-status-rules)). A row holds no item data (code, description, unit, weight, barcode): those are read from the Item when a route is shown, so a correction of the Item or a new barcode needs no write on the route. Rows are created at route assignment from each leg's `itemIds`, one per item for each leg on the route.
 
 No `plannedStartAt` / `plannedEndAt` / `actualStartAt` / `actualEndAt`.
 
@@ -295,7 +296,7 @@ These rules span documents, or depend on workflow state, so the schemas cannot e
 - `parentId` references an existing shipment and creates no cycle (the schema only rejects a shipment that is its own parent).
 - Every `deliveryInfos[].locationId` references an existing, non-deleted Location.
 - `deliveryInfos` are kept in `sequence` order when written.
-- Segments reuse the existing Item documents; they never copy items, and they do not list them.
+- Segments reuse the existing Item documents; they never copy items. A segment lists the ones it carries in `itemIds`, a subset of its root's `itemIds`.
 - A root shipment's Items are created by its booking (each with `shipmentId` set to the root's `id`); a booking never references existing Items.
 
 **Item**

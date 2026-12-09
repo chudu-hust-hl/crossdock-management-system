@@ -62,6 +62,14 @@ export class ShipmentResponse {
   })
   childrenIds!: string[];
 
+  @ApiProperty({
+    type: [String],
+    description:
+      'ULIDs of the Items this shipment carries. A root lists every Item of the booking; ' +
+      "a leg lists the Items it carries, a subset of its root's.",
+  })
+  itemIds!: string[];
+
   @ApiPropertyOptional({
     example: 'Cong ty TNHH ABC',
     description: 'Set on a root shipment (booking).',
@@ -123,6 +131,7 @@ export function toShipmentResponse(shipment: Shipment): ShipmentResponse {
     code: shipment.code,
     parentId: shipment.parentId,
     childrenIds: shipment.childrenIds,
+    itemIds: shipment.itemIds,
     customerName: shipment.customerName,
     cost: shipment.cost,
     deliveryInfos: shipment.deliveryInfos.map(toDeliveryInfoResponse),

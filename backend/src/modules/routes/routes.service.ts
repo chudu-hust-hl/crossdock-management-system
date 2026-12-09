@@ -59,7 +59,10 @@ import { Route, RouteDocument } from './schemas/route.schema';
 import { RouteStop } from './schemas/route-stop.schema';
 
 /** A child shipment, as `createChildShipments` returns it. */
-export type RoutedChild = Pick<Shipment, 'id' | 'parentId' | 'deliveryInfos'>;
+export type RoutedChild = Pick<
+  Shipment,
+  'id' | 'parentId' | 'itemIds' | 'deliveryInfos'
+>;
 
 /**
  * What the dock tasks say about the stops at one Location (docs/scanning-flows.md §4):
@@ -111,14 +114,11 @@ export class RoutesService {
       return;
     }
     const bookedAt = new Date();
-    const itemIds = (await this.itemsService.findByShipmentId(root.id)).map(
-      (item) => item.id,
-    );
     for (const child of children) {
       if (child.id === root.id) {
         continue;
       }
-      await this.assignChild(child, rowsOf(child.id, itemIds), bookedAt);
+      await this.assignChild(child, rowsOf(child.id, child.itemIds), bookedAt);
     }
   }
 
@@ -624,17 +624,7 @@ export class RoutesService {
       );
     }
 
-    const items = await this.itemsService.findByShipmentIds([
-      ...new Set(found.flatMap((leg) => (leg.parentId ? [leg.parentId] : []))),
-    ]);
-    const rows = found.flatMap((leg) =>
-      rowsOf(
-        leg.id,
-        items
-          .filter((item) => item.shipmentId === leg.parentId)
-          .map((item) => item.id),
-      ),
-    );
+    const rows = found.flatMap((leg) => rowsOf(leg.id, leg.itemIds));
     return { legs: found.map(legEndsOf), rows, sources };
   }
 

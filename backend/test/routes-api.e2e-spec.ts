@@ -166,7 +166,11 @@ describe('Routes API (integration)', () => {
       await makeItem(`T-${n}001-1126`, root.id, 'A box of tea'),
       await makeItem(`T-${n}002-1126`, root.id),
     ];
-    return { root, items };
+    await shipmentModel.updateOne(
+      { id: root.id },
+      { itemIds: items.map((item) => item.id) },
+    );
+    return { root: { ...root, itemIds: items.map((item) => item.id) }, items };
   }
 
   async function makeLeg(input: {
@@ -176,9 +180,14 @@ describe('Routes API (integration)', () => {
     status?: ShipmentStatus;
   }): Promise<Shipment> {
     legCounter += 1;
+    // Like booking: a new leg carries every Item of its root.
+    const root = await shipmentModel
+      .findOne({ id: input.parentId })
+      .lean<Shipment>();
     return shipmentModel.create({
       code: `S-9${String(legCounter).padStart(3, '0')}-1126`,
       parentId: input.parentId,
+      itemIds: root?.itemIds ?? [],
       status: input.status ?? ShipmentStatus.CREATED,
       deliveryInfos: [
         point(1, input.from.id, DeliveryPointType.TRANSIT),
@@ -722,6 +731,23 @@ describe('Routes API (integration)', () => {
   // ---------- PUT /routes/:id ----------
 
   describe('PUT /routes/:id', () => {
+    it('builds the rows of an added leg from leg.itemIds, not from Item.shipmentId', async () => {
+      const { l2, two, r1 } = await world();
+      // The leg carries only one of the booking's two Items.
+      await shipmentModel.updateOne(
+        { id: l2.id },
+        { itemIds: [two.items[0].id] },
+      );
+
+      const body = (await put(r1.id, { addShipmentIds: [l2.id] }).expect(200))
+        .body as RouteViewResponse;
+
+      const rows = body.route.items
+        .filter((row) => row.shipmentId === l2.id)
+        .map((row) => row.itemId);
+      expect(rows).toEqual([two.items[0].id]);
+    });
+
     it('adds an unrelated leg, takes it off its route and lets the stops be put in order', async () => {
       const { hp, hy, hn, nb, l1, l2, one, two, r1, r2 } = await world();
 

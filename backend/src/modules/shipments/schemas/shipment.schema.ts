@@ -66,6 +66,15 @@ export class Shipment {
   @Prop({ type: [{ type: String, validate: ulidValidator }], default: [] })
   childrenIds!: string[];
 
+  /**
+   * ULID `id`s of the Items this shipment carries. On a root: every Item of the booking,
+   * the same set as the Items whose `shipmentId` is the root's `id`. On a leg: the Items
+   * that leg carries, a subset of its root's `itemIds`. Today every leg carries all of
+   * them, but a leg's Items are read from here, never from `Item.shipmentId`.
+   */
+  @Prop({ type: [{ type: String, validate: ulidValidator }], default: [] })
+  itemIds!: string[];
+
   /** Who booked the shipment. Required on a root shipment; segments have none. */
   @Prop({
     type: String,

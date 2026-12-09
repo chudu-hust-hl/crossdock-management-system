@@ -103,10 +103,16 @@ describe('ShipmentSchema', () => {
         'destinationLocationId',
         'origin',
         'destination',
-        'itemIds',
       ]) {
         expect(ShipmentSchema.path(field)).toBeUndefined();
       }
+    });
+
+    it('stores the ULIDs of the Items it carries, empty by default', () => {
+      const path = ShipmentSchema.path('itemIds');
+      expect(path).toBeDefined();
+      const shipment = new ShipmentModel({});
+      expect(shipment.itemIds).toEqual([]);
     });
 
     it('embeds delivery infos without an _id', () => {

@@ -116,7 +116,7 @@ Booking creates a root Shipment together with its Items, in one request (`POST /
 - `customerName` is required and trimmed; a blank name is rejected.
 - `pickup.location` and `dropoff.location` are Location candidates (`LocationCandidateDto`). The caller never sends an ObjectId or an existing Location reference.
 - **Items** (`CreateItemDto`, `backend/src/modules/items/dto/`):
-  - Every item is a **new** physical item, described in full. A booking never references Items that already exist, so there is no `itemIds` field.
+  - Every item is a **new** physical item, described in full. A booking never references Items that already exist, so the request has no `itemIds` field. The root's `itemIds` is filled by the server (step 8).
   - Required: `itemUnit` (`BOX`, `PALLET`, `KEG`, `BAG`), `weight` (positive) and `weightUnit` (`KG`, `LB`).
   - Optional: `description`, `dimensions` (`length`, `width`, `height` positive, plus `unit`) and `metadata`.
   - The booker does not send `barcode`. A body that includes it is `400`. The first inbound assigns one.
@@ -147,7 +147,7 @@ Booking creates a root Shipment together with its Items, in one request (`POST /
    - No `currentLegId`: no leg carries the item yet.
 8. **Create the Shipment:**
    - It is a root shipment (`parentId: null`) with the default status `CREATED`, the `customerName` and the calculated `cost`.
-   - It has no list of its Items: they are the Items whose `shipmentId` is this shipment's `id` (step 7). The `deliveryInfos` reference the resolved Locations by their ULID `id`s.
+   - `itemIds` is the ids generated for the Items in step 7, equal to the Items whose `shipmentId` is this shipment's `id`. The `deliveryInfos` reference the resolved Locations by their ULID `id`s.
    - It has two delivery infos: the pickup (`sequence: 1`, `PICKUP`) and the drop-off (`sequence: 2`, `DROPOFF`). Each gets its appointment, an empty `actualWindow`, and status `PENDING`.
 9. **Route the shipment** (§5) immediately, in the same request, once the root Shipment from step 8 exists. `RoutingService` inserts the cross-dock hubs into that shipment's `deliveryInfos` and saves it. The pickup and the drop-off stay, including the appointments from the request. No Item is created or copied. If routing cannot choose the hubs, the two delivery infos stay as booked, the root stays `CREATED` with `childrenIds: []`, and the response includes `routingStoppedReason`. Routing does not take part in the undo in §4.4.
 10. **Create the child shipments** (§5) in the same request, after step 9 has written the hubs. One separate function creates them from the root. A child has no Items of its own, so nothing is copied for them; where the root has an appointment for that end, the appointment is copied. Each child stores `parentId`. The root's `childrenIds` is then set to those children in path order. If step 9 did not route, this step writes nothing. It does not take part in the undo in §4.4.
@@ -262,7 +262,7 @@ This is the happy case: the text entered for the store is one of those three nam
 
 A failure while saving the updated `deliveryInfos` does not undo the booked root, its Items, or its stores (§4.4).
 
-**Child shipments.** After the hubs are on the root, `ShipmentsService.createChildShipments()` creates one child shipment per hop. A child uses the same shipment shape, but it is not a copy of the root: no `customerName` and no `cost`. It has its own `code` (`S-<nnnn>-MMYY`), `parentId` set to the root, and `status: CREATED`. It has no `itemIds`: the Items of the booking travel on it. `childrenIds` is set only after every insert has succeeded.
+**Child shipments.** After the hubs are on the root, `ShipmentsService.createChildShipments()` creates one child shipment per hop. A child uses the same shipment shape, but it is not a copy of the root: no `customerName` and no `cost`. It has its own `code` (`S-<nnnn>-MMYY`), `parentId` set to the root, and `status: CREATED`. Its `itemIds` is a copy of the root's list (a leg may later carry only part of it). `childrenIds` is set only after every insert has succeeded.
 
 Each child has exactly two `deliveryInfos`, `sequence` 1 then 2, status `PENDING`, and an empty `actualWindow`:
 
@@ -278,11 +278,11 @@ If routing stopped, no child is created and `childrenIds` stays `[]`. A failure 
 
 **Assigning routes.** After the children exist, `RoutesService.assignForBooking()` attaches each child to a route. A child that is already listed on a non-deleted route is skipped. The root shipment is not itself placed on a route. No DockTask is created.
 
-A route is the trip that moves the items of one or more child shipments through its stops. Each route stores `items`: one row per item and leg, created at assignment from the booking's Items (`Item.shipmentId`). A row has only `itemId` and `shipmentId` (the child that carries the item on this route). It holds no marks and no item data: the code, description, unit, weight and barcode are read from the Item whenever a route is shown, so a correction of the Item (§7.2) or a new barcode needs no write on the route. `shipmentIds` remains the list of child shipments on the route.
+A route is the trip that moves the items of one or more child shipments through its stops. Each route stores `items`: one row per item and leg, created at assignment from each leg's `itemIds` (booking auto-route and `PUT /routes/:id`); a leg's Items are never read from `Item.shipmentId`. A row has only `itemId` and `shipmentId` (the child that carries the item on this route). It holds no marks and no item data: the code, description, unit, weight and barcode are read from the Item whenever a route is shown, so a correction of the Item (§7.2) or a new barcode needs no write on the route. `shipmentIds` remains the list of child shipments on the route.
 
 `driverName` and `vehiclePlate` are plain text. Until dispatch exists, every new route uses the fixed placeholders `Nguyen Van Tai` and `29A-000.01`. `createdBy` stays a required ULID. Until users exist, every new route uses the fixed placeholder `01ARZ3NDEKTSV4RRFFQ69G5FAV`. These three constants live in one file. They are not looked up from `users`.
 
-**Each leg gets its own route.** There is no shared route, no trunk, no slot, and no date. Every child gets a new route whose stops are `[PICKUP at the child's point 1 location, DROPOFF at its point 2 location]`. Each stop's `appointment` is copied from the child's delivery point. The route `appointment` is the store end's appointment when one end of the child is a `STORE` (the pickup appointment on A → A', the drop-off appointment on B' → B), otherwise the empty window. A dock–dock child (A' → B') and a store-to-store child, if routing could not choose hubs, get their own route in the same way. Every item of the booking gets a row `{ itemId, shipmentId: child }`. A child already listed on a non-deleted route is skipped, so assignment is idempotent.
+**Each leg gets its own route.** There is no shared route, no trunk, no slot, and no date. Every child gets a new route whose stops are `[PICKUP at the child's point 1 location, DROPOFF at its point 2 location]`. Each stop's `appointment` is copied from the child's delivery point. The route `appointment` is the store end's appointment when one end of the child is a `STORE` (the pickup appointment on A → A', the drop-off appointment on B' → B), otherwise the empty window. A dock–dock child (A' → B') and a store-to-store child, if routing could not choose hubs, get their own route in the same way. Every item in the child's `itemIds` gets a row `{ itemId, shipmentId: child }`. A child already listed on a non-deleted route is skipped, so assignment is idempotent.
 
 A failure while assigning one child does not remove the children or the routes already created. No DockTask is created by booking or by route assignment. The first tasks are created when a dock action runs ([`scanning-flows.md`](./scanning-flows.md)).
 

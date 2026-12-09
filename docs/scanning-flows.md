@@ -43,7 +43,7 @@ Status values already in the schemas:
 
 `CANCELLED`, `FAILED` (of a task), `ARRIVED`, `IN_PROGRESS` (of a task), and `INSPECTION` are not used here. `FAILED` of a stop is set only by the operator (§6). A scan task does not store a photo; the photo is its own `PHOTO` task (§4.6).
 
-`Item.shipmentId` is the booking (root shipment) the item belongs to. It is set at booking and never changes. `currentLegId` is the leg that carries the item. It is set only while the item is `IN_TRANSIT`, and absent while it waits (`CREATED`), is at a dock (`AT_DOCK`), is `DELIVERED`, or is `EXCEPTION`. The Items of a booking are found by `Item.shipmentId`; a shipment has no list of its Items.
+`Item.shipmentId` is the booking (root shipment) the item belongs to. It is set at booking and never changes. `currentLegId` is the leg that carries the item. It is set only while the item is `IN_TRANSIT`, and absent while it waits (`CREATED`), is at a dock (`AT_DOCK`), is `DELIVERED`, or is `EXCEPTION`. The root's `itemIds` lists the Items of the booking; a leg's `itemIds` lists the Items it carries (a subset), and a leg's Items are never derived from `Item.shipmentId`.
 
 The route's `items` are rows `{ itemId, shipmentId (the leg) }`. A row holds no item data and no marks: the code, description, unit, weight and barcode are read from the Item whenever a route is shown. There are no `leftAt` or `arrivedAt` marks; a stop's progress is computed (§6). `driverName` and `vehiclePlate` stay the fixed placeholders.
 
@@ -70,7 +70,7 @@ The same function does steps 3 for every action. A failed publish answers `503` 
 | --- | --- | --- |
 | 1 | `ItemsService.applyHandled` | The item's `status`, `currentLocationId`, `currentLegId` (§4.7). |
 | 2 | `RoutesService.applyHandled(event, progress)` | The status of the stop of the event, the route status and `actualWindow`. `progress` is built by the consumer from the DockTasks (§6). |
-| 3 | `ShipmentStatusService.apply` | The status of every leg of the route and its two `deliveryInfos`, then each root's status and its delivery points, all from the items' positions on the path (§6). |
+| 3 | `ShipmentStatusService.apply` | The status of every leg of the route and its two `deliveryInfos`, then each root's status and its delivery points, all from the items' positions on the path (§6). A leg's status and points use only that leg's `itemIds`; the root's use all its items. |
 
 The consumer builds `progress` between steps 1 and 2 because it belongs to the `dock-tasks` module, which owns DockTask. `RoutesService` never reads tasks. Every status of a Shipment, Route or RouteStop is written through the status-log helper, which also appends its `statusChangeLog` entry ([`schema-design.md` §2](./schema-design.md#status-change-log--utilsstatus-logutilts)).
 

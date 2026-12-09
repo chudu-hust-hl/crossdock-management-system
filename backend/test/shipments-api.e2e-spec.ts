@@ -251,6 +251,20 @@ describe('Shipments API (integration)', () => {
       expect(await itemModel.countDocuments()).toBe(2);
     });
 
+    it('lists the booked Items in the root itemIds, the same set as Item.shipmentId', async () => {
+      const response = await post(bookingBody()).expect(201);
+      const shipment = response.body as ShipmentResponse;
+
+      const items = await itemsOf(shipment.id);
+      const stored = await shipmentModel
+        .findOne({ id: shipment.id })
+        .lean<Shipment>();
+      expect([...stored!.itemIds].sort()).toEqual(
+        items.map((item) => item.id).sort(),
+      );
+      expect(shipment.itemIds).toEqual(stored!.itemIds);
+    });
+
     it('stores only ULID references', async () => {
       const response = await post(bookingBody()).expect(201);
       const { id } = response.body as ShipmentResponse;
@@ -1022,6 +1036,14 @@ describe('Shipments API (integration)', () => {
         for (const item of await itemsOf(shipment.id)) {
           expect(item).toMatchObject({ shipmentId: shipment.id });
         }
+        // Every leg carries the root's Items, and its route rows come from them.
+        const root = await shipmentModel
+          .findOne({ id: shipment.id })
+          .lean<Shipment>();
+        for (const leg of [storeToHub, hubToHub, hubToStore]) {
+          expect(leg.itemIds).toEqual(root!.itemIds);
+        }
+        expect(root!.itemIds).toHaveLength(2);
       });
 
       it('does not share a route between two bookings on the same dock lane', async () => {

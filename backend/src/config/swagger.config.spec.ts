@@ -771,8 +771,8 @@ describe('Swagger document', () => {
         'deliveryInfos',
       ]),
     );
-    // The Items know their booking; the shipment no longer lists them.
-    expect(properties).not.toContain('itemIds');
+    // A root lists its booking's Items, a leg the Items it carries.
+    expect(properties).toContain('itemIds');
     expect(properties).not.toContain('_id');
     expect(properties).not.toContain('deletedAt');
   });

@@ -68,6 +68,7 @@ describe('ShipmentsService summary page', () => {
       code,
       parentId: null,
       childrenIds: [],
+      itemIds: [],
       customerName: 'Cong ty ABC',
       cost: 40500,
       status: ShipmentStatus.CREATED,
@@ -223,6 +224,7 @@ interface StoredShipment {
   code: string;
   parentId: string | null;
   childrenIds: string[];
+  itemIds: string[];
   deliveryInfos: Shipment['deliveryInfos'];
   deletedAt: null;
   customerName?: string;
@@ -242,6 +244,7 @@ function cloneShipment(row: StoredShipment): StoredShipment {
   return {
     ...row,
     childrenIds: [...row.childrenIds],
+    itemIds: [...row.itemIds],
     deliveryInfos: row.deliveryInfos.map((info) => ({
       ...info,
       appointment: { ...info.appointment },
@@ -259,6 +262,7 @@ function memoryShipments() {
         ...doc,
         parentId: doc.parentId ?? null,
         childrenIds: doc.childrenIds ?? [],
+        itemIds: doc.itemIds ?? [],
         deletedAt: null,
       };
       rows.push(stored);
@@ -404,7 +408,10 @@ function memoryShipments() {
   return { rows, placed, routing, routes, items, service };
 }
 
-function seedRoot(rows: StoredShipment[]): string {
+function seedRoot(
+  rows: StoredShipment[],
+  itemIds: string[] = [generateUlid(), generateUlid()],
+): string {
   const id = generateUlid();
   const window = {
     from: new Date('2026-10-27T01:00:00.000Z'),
@@ -415,6 +422,7 @@ function seedRoot(rows: StoredShipment[]): string {
     code: 'S-0001-1226',
     parentId: null,
     childrenIds: [],
+    itemIds,
     deletedAt: null,
     deliveryInfos: [
       {
@@ -454,6 +462,11 @@ describe('ShipmentsService plan', () => {
       ),
     ).toHaveLength(2);
     expect(children).toHaveLength(3);
+    // Every leg carries the Items of the root (a copy, not the same array).
+    for (const child of children) {
+      expect(child.itemIds).toEqual(root.itemIds);
+      expect(child.itemIds).not.toBe(root.itemIds);
+    }
     expect(root.childrenIds).toEqual(children.map((child) => child.id));
     expect(planned.shipment.childrenIds).toEqual(root.childrenIds);
     expect(

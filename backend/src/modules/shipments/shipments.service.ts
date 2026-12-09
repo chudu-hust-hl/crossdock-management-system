@@ -120,6 +120,7 @@ export class ShipmentsService {
           customerName: dto.customerName,
           cost,
           parentId: null,
+          itemIds: writes.createdItemIds,
           deliveryInfos: [
             deliveryInfo(1, pickup, DeliveryPointType.PICKUP, dto.pickup),
             deliveryInfo(2, dropoff, DeliveryPointType.DROPOFF, dto.dropoff),
@@ -207,6 +208,7 @@ export class ShipmentsService {
           code: codes[codeIndex],
           parentId: root.id,
           status: ShipmentStatus.CREATED,
+          itemIds: [...root.itemIds],
           deliveryInfos: [childPoint(1, from), childPoint(2, to)],
         };
       });

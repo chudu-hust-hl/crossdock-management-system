@@ -171,8 +171,8 @@ The dock actions are implemented ([`scanning-flows.md` §11](./scanning-flows.md
 
 A real physical item. **The same physical item keeps one stable Item document throughout its whole logistics journey.** Never create a new Item document when the item moves to another shipment segment.
 
-- **Created by its booking:** Items are always created by the booking of a root Shipment, together with it. A booking never reuses an existing Item, and an Item belongs to exactly one root Shipment: its `shipmentId` names that booking, is set once, and never changes. The Items of a booking are found by `Item.shipmentId`; the Shipment has no list of them. The booker does not send a barcode. The Item has none until the first inbound assigns one.
-- **Kept by routing and by child shipments:** neither step creates or copies Items. A child shipment (leg) has no Items of its own: the Items of its booking travel on it, and the route rows say which leg carries which item ([`business-workflows.md` §5](./business-workflows.md#5-routing)). `currentLegId` is the leg that carries the item and is set only while the item is `IN_TRANSIT`.
+- **Created by its booking:** Items are always created by the booking of a root Shipment, together with it. A booking never reuses an existing Item, and an Item belongs to exactly one root Shipment: its `shipmentId` names that booking, is set once, and never changes. The root Shipment lists them in `itemIds` (the same set as the Items whose `shipmentId` is its `id`). The booker does not send a barcode. The Item has none until the first inbound assigns one.
+- **Kept by routing and by child shipments:** neither step creates or copies Items. A child shipment (leg) has no Items of its own: its `itemIds` names the Items it carries, a subset of the root's `itemIds`. A leg's Items are never derived from `Item.shipmentId`, which always names the root. The route rows say which leg carries which item ([`business-workflows.md` §5](./business-workflows.md#5-routing)). `currentLegId` is the leg that carries the item and is set only while the item is `IN_TRANSIT`.
 - **At booking:** `status: CREATED`, `currentLocationId` is the pickup Location, and there is no `currentLegId`.
 
 Content (implemented):
@@ -206,6 +206,7 @@ Content (implemented):
 - `childrenIds` — ULID `id`s of the child shipments, in path order; `[]` until those children exist
 - `customerName` — the customer who booked; required on a root shipment
 - `cost` — the booking cost in whole VND, calculated by the system ([`business-workflows.md` §4.3](./business-workflows.md#43-cost)); required on a root shipment
+- `itemIds` — ULID `id`s of the Items. On a root: every Item of the booking. On a leg: the Items that leg carries, a subset of the root's (today a new leg copies the whole list)
 - `deliveryInfos` — ordered delivery points (see below)
 - `status`: `CREATED`, `IN_TRANSIT`, `AT_DOCK`, `DELIVERED`, `CANCELLED`, `EXCEPTION`
 - `statusChangeLog` — the history of `status` ([Status change log](#status-change-log))
@@ -215,7 +216,7 @@ Content (implemented):
 Rules:
 
 - `parentId` on each child is the authoritative link. `childrenIds` on the parent lists those same children in path order and must stay equal to them: every id in `childrenIds` has `parentId` equal to this shipment, and every child of this shipment appears in `childrenIds`.
-- A shipment has no `itemIds`. The Items of a booking are the Items whose `shipmentId` is the root's `id`; a leg carries those same Items ([§4.3](#43-item)).
+- `itemIds` on a root equals the set of Items whose `shipmentId` is the root's `id`. `itemIds` on a leg is a subset of its root's `itemIds`; a leg's Items come from its own `itemIds`, never from `Item.shipmentId` ([§4.3](#43-item)). The customer does not send `itemIds` when booking.
 - Do **not** add `originLocationId` or `destinationLocationId`. Pickup, transit, and drop-off information belongs in `deliveryInfos`.
 - Every delivery info is connected to a Location through its required `locationId`. The location must exist and must not be deleted.
 

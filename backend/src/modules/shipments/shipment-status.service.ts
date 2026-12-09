@@ -87,7 +87,15 @@ export class ShipmentStatusService {
     const now = new Date();
 
     for (const leg of legs) {
-      this.rollUpLeg(leg, path, active, items.length > 0, now);
+      // The leg's own Items (`Shipment.itemIds`), not every Item of the booking.
+      const legItemIds = new Set((leg as Shipment).itemIds);
+      this.rollUpLeg(
+        leg,
+        path,
+        active.filter(({ item }) => legItemIds.has(item.id)),
+        legItemIds.size > 0,
+        now,
+      );
       await leg.save();
     }
     this.rollUpRoot(root, legs, path, active, hasException, now);
