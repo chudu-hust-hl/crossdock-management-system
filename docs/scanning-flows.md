@@ -26,7 +26,7 @@ No DockTask is created by booking or by route assignment. The first tasks appear
 | Stop | One embedded stop on a route, identified by its location and its type (`PICKUP` or `DROPOFF`). A route has two or more stops. There is no RouteStop collection. |
 | Leg's stops | The `PICKUP` stop at the leg's point 1 and the `DROPOFF` stop at its point 2. A leg is handled only at these two stops. |
 | Expected item | At a stop: an item with a row for one of the stop's legs, and whose status is not `EXCEPTION`. |
-| Pair | The scan task and the `PHOTO` task of one item at one stop. Their key is the same `itemId`, `routeId`, and `locationId`. There is one pair per key. A route never carries two legs of one booking, so two pairs never clash. |
+| Pair | The scan task and the `PHOTO` task of one item at one stop. Their key is the same `itemId`, `routeId`, `locationId`, and `shipmentId` (the leg). There is one pair per key. Legs of one booking may share a route, so an item may have two rows on it (one per leg); the scan-in of one leg and the scan-out of the next at the same dock are two pairs, because their legs differ. |
 | Handled | The item's action at this stop is committed: both tasks of its pair are `COMPLETED` (or the missing task is); a pickup or a delivery at a store has no task and is handled when the request is accepted. A route keeps no mark for it: the stop status is computed from the tasks (§6). |
 | Last known location | `Item.currentLocationId`. It changes when a committed scan or a manual delivery confirms the item is there. While the item is `IN_TRANSIT` it still shows the place it left. |
 
@@ -144,7 +144,7 @@ The operator chooses the dock and the route that leaves it. The pending outbound
 
 An item counts as scanned out only when both tasks are done. A pair with only one task done is not handled, so it still blocks the truck. The departure rule is otherwise unchanged.
 
-The first committed scan or confirm on a route that is still `PLANNED` takes the route out of `PLANNED`: the route becomes `IN_PROGRESS` as soon as some stop is not `PENDING` (§6). A half-done pair does not. A route that is not `PLANNED` does not accept `addShipmentIds`, `removeShipmentIds` or `stopOrder` ([`business-workflows.md` §5](./business-workflows.md#5-routing)), so a truck that has started loading does not gain new shipments.
+The first committed scan or confirm on a route that is still `PLANNED` takes the route out of `PLANNED`: the route becomes `IN_PROGRESS` as soon as some stop is not `PENDING` (§6). A half-done pair does not. A route that is not `PLANNED` does not accept `addShipmentCodes`, `removeShipmentIds` or `stopOrder` ([`business-workflows.md` §5](./business-workflows.md#5-routing)), so a truck that has started loading does not gain new shipments.
 
 The truck may leave only when every expected item at this `PICKUP` stop has been handled. Handled here means either a committed scan-out (scan and photo both `COMPLETED`) or a missing task at this stop (§4.4). An item that is expected here but has no outbound pair yet (it was never scanned in) still blocks departure until it is scanned out or marked missing. The screen shows those items as not ready. There is no automatic move onto another route.
 

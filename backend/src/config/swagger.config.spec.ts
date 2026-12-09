@@ -72,7 +72,6 @@ describe('Swagger document', () => {
       '/locations/{id}',
       '/routes',
       '/routes/{id}',
-      '/routes/{id}/candidates',
       '/shipments',
       '/shipments/book',
       '/shipments/book/import',
@@ -601,17 +600,12 @@ describe('Swagger document', () => {
     );
   });
 
-  it('documents the route list, the view, the candidates and the move', () => {
+  it('documents the route list, the view and the move', () => {
     const responses = (path: string, method: 'get' | 'post' | 'put') =>
       Object.keys(document.paths[path][method]!.responses).sort();
 
     expect(responses('/routes', 'get')).toEqual(['200', '400']);
     expect(responses('/routes/{id}', 'get')).toEqual(['200', '400', '404']);
-    expect(responses('/routes/{id}/candidates', 'get')).toEqual([
-      '200',
-      '400',
-      '404',
-    ]);
     expect(responses('/routes/{id}', 'put')).toEqual([
       '200',
       '400',
@@ -628,13 +622,6 @@ describe('Swagger document', () => {
       'stopLocationId',
       'stopType',
     ]);
-    const candidateQuery = (document.paths['/routes/{id}/candidates'].get!
-      .parameters ?? []) as { name: string; in: string; required: boolean }[];
-    expect(
-      candidateQuery
-        .filter((p) => p.in === 'query' && !p.required)
-        .map((p) => p.name),
-    ).toEqual(['fromLocationId', 'toLocationId']);
     expect(schema('RoutePageResponse').required).toEqual([
       'page',
       'limit',
@@ -667,17 +654,15 @@ describe('Swagger document', () => {
       'shipments',
       'warnings',
     ]);
-    expect(schema('RouteCandidateResponse').required).toEqual([
-      'id',
-      'code',
-      'parentCode',
-      'customerName',
-      'itemCount',
-      'from',
-      'to',
-    ]);
     // Every part of the route update is optional.
     expect(schema('UpdateRouteDto').required).toBeUndefined();
+    expect(Object.keys(schema('UpdateRouteDto').properties!)).toEqual([
+      'addShipmentCodes',
+      'removeShipmentIds',
+      'stopOrder',
+      'failStops',
+    ]);
+    expect(document.paths).not.toHaveProperty('/routes/{id}/candidates');
     expect(schema('StopRefDto').required).toEqual(['type', 'locationId']);
   });
 

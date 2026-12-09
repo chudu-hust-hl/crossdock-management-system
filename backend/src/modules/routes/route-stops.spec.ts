@@ -116,6 +116,22 @@ describe('route stops', () => {
     ]);
   });
 
+  it('names a leg by its shipment code when it knows one', () => {
+    const stops = addLegs(stopsOfLeg(main, now), [joiner], now);
+    const swapped = applyStopOrder(stops, [
+      { type: DeliveryPointType.DROPOFF, locationId: 'HN' },
+      { type: DeliveryPointType.PICKUP, locationId: 'HP' },
+      { type: DeliveryPointType.PICKUP, locationId: 'HY' },
+      { type: DeliveryPointType.DROPOFF, locationId: 'NB' },
+    ])!;
+
+    expect(
+      orderErrors(swapped, ['L1', 'L2'], new Map([['L1', 'S-0001-1126']])),
+    ).toEqual([
+      'Leg S-0001-1126 must be picked up at a stop before the stop where it is dropped off',
+    ]);
+  });
+
   it('lets the stops be reordered while each leg stays picked up first', () => {
     const stops = addLegs(stopsOfLeg(main, now), [joiner], now);
     const reordered = applyStopOrder(stops, [

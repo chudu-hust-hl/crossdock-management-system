@@ -47,64 +47,23 @@
   @if (adding()) {
     <section class="card">
       <h2>Add shipments</h2>
-      <div class="filters">
-        <label>
-          From
-          <select name="from" (change)="setFilter('from', selectValue($event))">
-            <option value="">All</option>
-            @for (place of fromPlaces(); track place.id) {
-              <option [value]="place.id" [selected]="filterFrom() === place.id">
-                {{ place.name }}
-              </option>
-            }
-          </select>
-        </label>
-        <label>
-          To
-          <select name="to" (change)="setFilter('to', selectValue($event))">
-            <option value="">All</option>
-            @for (place of toPlaces(); track place.id) {
-              <option [value]="place.id" [selected]="filterTo() === place.id">
-                {{ place.name }}
-              </option>
-            }
-          </select>
-        </label>
-      </div>
-      @let listed = candidates();
-      @if (listed.status === 'loading') {
-        <p class="muted">Loading…</p>
-      } @else if (listed.status === 'error') {
-        <p class="error">{{ listed.message }}</p>
-      } @else if (listed.data.length === 0) {
-        <p class="muted">There is no CREATED shipment to add.</p>
-      } @else {
-        <ul class="lines">
-          @for (row of listed.data; track row.id) {
-            <li>
-              <label>
-                <input
-                  type="checkbox"
-                  [checked]="selected().has(row.id)"
-                  (change)="toggle(row.id, checkboxChecked($event))"
-                />
-                <span class="key">{{ row.code }}</span>
-              </label>
-              <span class="sub">
-                {{ row.from.name ?? '?' }} → {{ row.to.name ?? '?' }} ·
-                {{ row.customerName ?? '–' }} · {{ row.itemCount }}
-                {{ row.itemCount === 1 ? 'item' : 'items' }}
-              </span>
-            </li>
-          }
-        </ul>
-      }
+      <label>
+        Shipment codes
+        <textarea
+          name="codes"
+          rows="3"
+          placeholder="S-0017-1226, S-0018-1226"
+          [value]="codesText()"
+          (input)="typeCodes($event)"
+        ></textarea>
+      </label>
+      <p class="muted">Separate the codes with commas, spaces or new lines.</p>
       <div class="actions">
         <button
           type="button"
           class="primary"
-          [disabled]="saving() || selected().size === 0"
-          (click)="saveSelected(route.id)"
+          [disabled]="saving() || typedCodes().length === 0"
+          (click)="saveCodes(route.id)"
         >
           Add
         </button>

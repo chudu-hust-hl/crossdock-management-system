@@ -295,8 +295,8 @@ export class DockTasksService {
         `Location ${dto.locationId} is not a stop of route ${route.routeNumber}`,
       );
     }
-    const row = route.items.find((entry) => entry.itemId === dto.itemId);
-    if (!row) {
+    const rows = route.items.filter((entry) => entry.itemId === dto.itemId);
+    if (rows.length === 0) {
       throw new NotFoundException(
         `Item ${dto.itemId} is not on route ${route.routeNumber}`,
       );
@@ -321,6 +321,14 @@ export class DockTasksService {
       })
       .lean<DockTask[]>();
     const openScan = open.find((task) => task.type !== DockTaskType.PHOTO);
+    // Two legs of one booking can share a route, so an item can have two rows on it: the
+    // open scan says which leg the item is on at this stop; without one, the first row.
+    const row =
+      rows.find(
+        (entry) =>
+          entry.shipmentId ===
+          (openScan?.inboundLegId ?? openScan?.outboundLegId),
+      ) ?? rows[0];
     // Without an open scan task, the stop decides which way the item was going: a DROPOFF
     // stop at this Location that carries the item's leg means it was arriving.
     const atDestination = route.stops.some(
@@ -525,11 +533,13 @@ export class DockTasksService {
   }
 
   private async commitIfPairComplete(task: DockTask): Promise<DockTask[]> {
-    // A scan task and its photo task: same item, route and Location.
+    // A scan task and its photo task: same item, route, Location and leg. The leg tells
+    // the scan-in of one leg from the scan-out of the next when both are on one route.
     const key = {
       itemId: task.itemId,
       routeId: task.routeId,
       locationId: task.locationId,
+      shipmentId: task.shipmentId,
       deletedAt: null,
     };
     const isPhoto = task.type === DockTaskType.PHOTO;
@@ -649,7 +659,7 @@ export class DockTasksService {
 
   /**
    * Inserts the scan task and its PHOTO task, both PENDING. A task that already exists for
-   * the same item, route, Location and type, in any status, is not created again.
+   * the same item, route, Location, leg and type, in any status, is not created again.
    */
   private async createPairIfAbsent(scan: NewTask): Promise<DockTask[]> {
     const created: DockTask[] = [];
@@ -658,6 +668,7 @@ export class DockTasksService {
         itemId: scan.itemId,
         routeId: scan.routeId,
         locationId: scan.locationId,
+        shipmentId: scan.shipmentId,
         type,
       });
       if (!exists) {
@@ -686,6 +697,7 @@ export class DockTasksService {
     itemId: string;
     routeId: string;
     locationId: string;
+    shipmentId: string;
     type: DockTaskType;
   }): Promise<boolean> {
     return (

@@ -5,7 +5,6 @@ import {
   BehaviorSubject,
   combineLatest,
   finalize,
-  Subject,
   Subscription,
   switchMap,
   take,
@@ -14,7 +13,6 @@ import {
   timer,
 } from 'rxjs';
 import {
-  RouteCandidate,
   RouteLocation,
   RouteShipment,
   RouteStop,
@@ -23,7 +21,7 @@ import {
   StopRef,
   UserRole,
 } from '../api/api.models';
-import { ApiService, ListQuery, errorMessage } from '../api/api.service';
+import { ApiService, errorMessage } from '../api/api.service';
 import { load, LOADING } from '../api/load-state';
 import { Session } from '../auth/session';
 import { logLines, whenLabel } from '../shared/status-log';
@@ -42,12 +40,6 @@ interface SnapshotGroup {
   rows: RouteView['route']['items'];
 }
 
-/** A Location a candidate leg starts or ends at: a choice of the two filters. */
-interface Place {
-  id: string;
-  name: string;
-}
-
 @Component({
   selector: 'app-route-detail',
   imports: [RouterLink],
@@ -61,7 +53,6 @@ export class RouteDetail {
   private readonly session = inject(Session);
   private readonly destroyRef = inject(DestroyRef);
   private readonly reloads = new BehaviorSubject<void>(undefined);
-  private readonly candidateLoads = new Subject<ListQuery>();
   /** The reload that waits for the stops to change after a store action. */
   private statusReload: Subscription | null = null;
 
@@ -79,37 +70,14 @@ export class RouteDetail {
 
   /** The add panel is open. It is not a separate route. */
   protected readonly adding = signal(false);
-  protected readonly selected = signal<ReadonlySet<string>>(new Set());
-  /** The filters of the add panel: the Location the legs start and end at. */
-  protected readonly filterFrom = signal('');
-  protected readonly filterTo = signal('');
-  /** The choices of the two filters, taken from the unfiltered list. */
-  protected readonly fromPlaces = signal<Place[]>([]);
-  protected readonly toPlaces = signal<Place[]>([]);
+  /** What the operator typed in the add panel: shipment codes. */
+  protected readonly codesText = signal('');
   /** A request that changes the route is running. */
   protected readonly saving = signal(false);
   /** The failure of the last change, shown above the stops. The view stays. */
   protected readonly actionError = signal<string | null>(null);
   /** The stop whose "mark failed" waits for a second click. */
   protected readonly failing = signal<StopRef | null>(null);
-  protected readonly candidates = toSignal(
-    this.candidateLoads.pipe(
-      switchMap((query) =>
-        load(
-          this.api.getRouteCandidates(this.route.snapshot.paramMap.get('id') ?? '', query).pipe(
-            tap((rows) => {
-              if (!query['fromLocationId'] && !query['toLocationId']) {
-                this.fromPlaces.set(places(rows.map((row) => row.from)));
-                this.toPlaces.set(places(rows.map((row) => row.to)));
-              }
-            }),
-          ),
-        ),
-      ),
-    ),
-    { initialValue: LOADING },
-  );
-
   /** Adding, removing and reordering are for a PLANNED route and a dock manager or admin. */
   protected canEdit(view: RouteView): boolean {
     return view.route.status === 'PLANNED' && this.mayManage();
@@ -208,11 +176,8 @@ export class RouteDetail {
 
   protected openAdd(): void {
     this.adding.set(true);
-    this.selected.set(new Set());
-    this.filterFrom.set('');
-    this.filterTo.set('');
+    this.codesText.set('');
     this.actionError.set(null);
-    this.candidateLoads.next({});
   }
 
   /** Closes the panel. It does not call the API. */
@@ -220,42 +185,21 @@ export class RouteDetail {
     this.adding.set(false);
   }
 
-  protected setFilter(which: 'from' | 'to', value: string): void {
-    (which === 'from' ? this.filterFrom : this.filterTo).set(value);
-    this.selected.set(new Set());
-    this.candidateLoads.next({
-      fromLocationId: this.filterFrom(),
-      toLocationId: this.filterTo(),
-    });
+  protected typeCodes(event: Event): void {
+    this.codesText.set((event.target as HTMLTextAreaElement).value);
   }
 
-  protected toggle(id: string, checked: boolean): void {
-    const next = new Set(this.selected());
-    if (checked) {
-      next.add(id);
-    } else {
-      next.delete(id);
-    }
-    this.selected.set(next);
+  /** The typed codes, as the API takes them. */
+  protected typedCodes(): string[] {
+    return codesOf(this.codesText());
   }
 
-  protected checkboxChecked(event: Event): boolean {
-    return event.target instanceof HTMLInputElement && event.target.checked;
-  }
-
-  protected selectValue(event: Event): string {
-    return (event.target as HTMLSelectElement).value;
-  }
-
-  protected saveSelected(routeId: string): void {
-    const listed = this.candidates();
-    const rows: RouteCandidate[] = listed.status === 'loaded' ? listed.data : [];
-    const chosen = this.selected();
-    const addShipmentIds = rows.filter((row) => chosen.has(row.id)).map((row) => row.id);
-    if (addShipmentIds.length === 0) {
+  protected saveCodes(routeId: string): void {
+    const addShipmentCodes = this.typedCodes();
+    if (addShipmentCodes.length === 0) {
       return;
     }
-    this.update(routeId, { addShipmentIds }, () => this.adding.set(false));
+    this.update(routeId, { addShipmentCodes }, () => this.adding.set(false));
   }
 
   /** The pickup or the delivery of one store stop. The status on screen comes from the next reload. */
@@ -344,8 +288,11 @@ function statusKey(view: RouteView): string {
   return [view.route.status, ...view.route.stops.map((stop) => stop.status)].join(',');
 }
 
-/** The distinct Locations, by id, named when known. */
-function places(ends: { id: string; name: string | null }[]): Place[] {
-  const byId = new Map(ends.map((end) => [end.id, end.name ?? end.id]));
-  return [...byId].map(([id, name]) => ({ id, name }));
+/** Shipment codes typed separated by commas, spaces or new lines: upper case, each once. */
+function codesOf(text: string): string[] {
+  const codes = text
+    .split(/[\s,]+/)
+    .map((code) => code.trim().toUpperCase())
+    .filter((code) => code !== '');
+  return [...new Set(codes)];
 }

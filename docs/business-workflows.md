@@ -290,7 +290,7 @@ A failure while assigning one child does not remove the children or the routes a
 
 | Field | Meaning |
 | --- | --- |
-| `addShipmentIds` | legs to put on this route |
+| `addShipmentCodes` | codes of the shipments (legs) to put on this route, such as `S-0017-1226` |
 | `removeShipmentIds` | legs to take off this route |
 | `stopOrder` | the full ordered list of the final stops, each `{ type: PICKUP or DROPOFF, locationId }` |
 | `failStops` | stops the operator marks `FAILED`, each `{ type, locationId }` |
@@ -299,21 +299,23 @@ As on `PUT /shipments/:id`, `RoutesService.update()` runs all checks before the 
 
 **Checks.** `400` for the shape, `409` for the state, `404` for an unknown id:
 
-1. Nothing sent is `400`. An id may not appear in both `addShipmentIds` and `removeShipmentIds`, and no id may be repeated.
-2. `addShipmentIds`, `removeShipmentIds` and `stopOrder` need the route `PLANNED` (`409`). `failStops` works on any non-deleted route. A stop that is `COMPLETED` or already `FAILED` is `409`. A stop that does not exist is `404`.
-3. An added leg is a non-deleted `CREATED` child (it has a `parentId`), is not already on this route, has no non-deleted DockTask, and its current route, if any, is `PLANNED`, and no other leg of the same booking would end up on this route. Otherwise `409`. The ends of the leg do not have to match anything on the route.
-4. A removed leg must be on this route.
+1. Nothing sent is `400`. No code or id may be repeated, and a leg may not be in both `addShipmentCodes` and `removeShipmentIds`.
+2. `addShipmentCodes`, `removeShipmentIds` and `stopOrder` need the route `PLANNED` (`409`). `failStops` works on any non-deleted route. A stop that is `COMPLETED` or already `FAILED` is `409`. A stop that does not exist is `404`.
+3. An added shipment is found by its code (`404` when no non-deleted shipment has it). Only its state is checked, never its addresses: it must be a leg (a child with a `parentId`, not a root booking), `CREATED`, not already on this route, without a non-deleted DockTask, and its current route, if any, must be `PLANNED`. Otherwise `409`. The ends of the leg do not have to match anything on the route, and legs of one booking may share a route. The error names the shipment by its code.
+4. A removed leg must be on this route (`409`, named by its code).
 5. The final route is valid: every leg has a `PICKUP` stop before its `DROPOFF` stop, and every stop has a leg. If `stopOrder` is sent it must be exactly the set of final stops (type and location), otherwise `400`.
 
 **Writes**, in this fixed order:
 
 1. Each added leg leaves its current route at once: that route's stops' `shipmentIds`, its rows and its `shipmentIds`. A stop left without legs is removed and the sequences renumbered. A route left without legs is soft-deleted (`deletedAt`).
-2. The added legs are appended: `shipmentIds`, rows, and stops. A missing stop is created with the leg's delivery point appointment and status `PENDING`. Without `stopOrder`, a new `PICKUP` stop goes just before the leg's `DROPOFF` stop when that exists, otherwise at the end; a new `DROPOFF` stop goes at the end. If that would put a leg's `DROPOFF` before its `PICKUP`, the request is `409` and asks for `stopOrder`.
+2. The added legs are appended: `shipmentIds`, rows, and stops. A missing stop is created with the leg's delivery point appointment and status `PENDING`. Without `stopOrder`, a new `PICKUP` stop goes just before the leg's `DROPOFF` stop when that exists, otherwise at the end; a new `DROPOFF` stop goes at the end. If that would put a leg's `DROPOFF` before its `PICKUP`, the request is `409` and asks for `stopOrder`. When legs of one booking share a route, the same item has one row per leg; a DockTask is keyed by item, route, location, leg and type, so their tasks do not clash (the scan-in of one leg and the scan-out of the next, at one dock, each have their own photo).
 3. The removed legs leave the route (the same cleanup as step 1, on this route) and are then given a new route of their own, as at booking, so no leg is left without a route. A route left empty is soft-deleted.
 4. `stopOrder` renumbers `sequence` to `1..n`.
 5. `failStops` sets those stops `FAILED`, then the route status is recomputed ([`scanning-flows.md` §6](./scanning-flows.md#6-status-rules)).
 
 Status changes go through the status-log helper ([`schema-design.md` §2](./schema-design.md#status-change-log--utilsstatus-logutilts)). The legs, the root, the locations, `driverName` and `vehiclePlate` are not changed, and no DockTask is created. A soft-deleted old route keeps its status log as it was.
+
+There is no candidate list: the caller types the shipment codes.
 
 **Warnings.** `GET /routes/:id` and the answer of the `PUT` carry `warnings: string[]`. For a leg on the route and the previous or next leg of the same booking on another route, a warning is added when both stop appointments are known and the earlier hop's `DROPOFF` `appointment.to` is later than the later hop's `PICKUP` `appointment.from`. Empty windows give no warning. A warning never blocks a request.
 
