@@ -13,6 +13,14 @@
     <span class="status" [attr.data-status]="route.status">{{ route.status }}</span>
   </h1>
 
+  <p class="status-log">
+    @for (line of logLines(route.statusChangeLog); track $index) {
+      <span class="log-line"
+        >{{ line.status }} <span class="sub">{{ whenLabel(line.when) }}</span></span
+      >
+    }
+  </p>
+
   <dl class="fields">
     <dt>Driver</dt>
     <dd>
@@ -20,80 +28,76 @@
     </dd>
     <dt>Vehicle</dt>
     <dd>{{ route.vehiclePlate }}</dd>
-    <dt>Schedule</dt>
-    <dd>{{ scheduleLabel(route) }}</dd>
     <dt>Appointment</dt>
     <dd>{{ windowLabel(route.appointment) }}</dd>
   </dl>
 
+  @for (warning of view.warnings; track $index) {
+    <p class="warning">{{ warning }}</p>
+  }
   @if (actionError(); as message) {
     <p class="error">{{ message }}</p>
   }
-  @if (canAdd(view) || canConfirmPickup(view) || canConfirmDelivery(view)) {
+  @if (canEdit(view) && !adding()) {
     <div class="route-actions">
-      @if (canAdd(view) && !adding()) {
-        <button type="button" class="primary" (click)="openAdd()">Add</button>
-      }
-      @if (canConfirmPickup(view)) {
-        <button
-          type="button"
-          [class.primary]="!canAdd(view)"
-          [disabled]="confirming()"
-          (click)="confirm()"
-        >
-          Confirm pickup
-        </button>
-      }
-      @if (canConfirmDelivery(view)) {
-        <button type="button" class="primary" [disabled]="confirming()" (click)="confirm()">
-          Confirm delivery
-        </button>
-      }
+      <button type="button" class="primary" (click)="openAdd()">Add shipments</button>
     </div>
   }
 
   @if (adding()) {
     <section class="card">
       <h2>Add shipments</h2>
-      @if (addError(); as message) {
-        <p class="error">{{ message }}</p>
-      }
+      <div class="filters">
+        <label>
+          From
+          <select name="from" (change)="setFilter('from', selectValue($event))">
+            <option value="">All</option>
+            @for (place of fromPlaces(); track place.id) {
+              <option [value]="place.id" [selected]="filterFrom() === place.id">
+                {{ place.name }}
+              </option>
+            }
+          </select>
+        </label>
+        <label>
+          To
+          <select name="to" (change)="setFilter('to', selectValue($event))">
+            <option value="">All</option>
+            @for (place of toPlaces(); track place.id) {
+              <option [value]="place.id" [selected]="filterTo() === place.id">
+                {{ place.name }}
+              </option>
+            }
+          </select>
+        </label>
+      </div>
       @let listed = candidates();
       @if (listed.status === 'loading') {
         <p class="muted">Loading…</p>
       } @else if (listed.status === 'error') {
         <p class="error">{{ listed.message }}</p>
       } @else if (listed.data.length === 0) {
-        <p class="muted">There is no CREATED shipment with these two ends.</p>
+        <p class="muted">There is no CREATED shipment to add.</p>
       } @else {
-        <table>
-          <thead>
-            <tr>
-              <th></th>
-              <th>Shipment</th>
-              <th>Booking</th>
-              <th>Customer</th>
-              <th class="num">Items</th>
-            </tr>
-          </thead>
-          <tbody>
-            @for (row of listed.data; track row.id) {
-              <tr>
-                <td data-label="Select">
-                  <input
-                    type="checkbox"
-                    [checked]="selected().has(row.id)"
-                    (change)="toggle(row.id, checkboxChecked($event))"
-                  />
-                </td>
-                <td data-label="Shipment">{{ row.code }}</td>
-                <td data-label="Booking">{{ row.parentCode ?? '–' }}</td>
-                <td data-label="Customer">{{ row.customerName ?? '–' }}</td>
-                <td class="num" data-label="Items">{{ row.itemCount }}</td>
-              </tr>
-            }
-          </tbody>
-        </table>
+        <ul class="lines">
+          @for (row of listed.data; track row.id) {
+            <li>
+              <label>
+                <input
+                  type="checkbox"
+                  [checked]="selected().has(row.id)"
+                  (change)="toggle(row.id, checkboxChecked($event))"
+                />
+                <span class="key">{{ row.code }}</span>
+              </label>
+              <span class="sub">
+                {{ row.from.name ?? '?' }} → {{ row.to.name ?? '?' }} ·
+                {{ row.customerName ?? '–' }} · {{ row.itemCount }}
+                {{ row.itemCount === 1 ? 'item' : 'items' }}
+              </span>
+            </li>
+          }
+        </ul>
       }
       <div class="actions">
         <button
@@ -102,7 +106,7 @@
           [disabled]="saving() || selected().size === 0"
           (click)="saveSelected(route.id)"
         >
-          Save
+          Add
         </button>
         <button type="button" (click)="cancelAdd()">Cancel</button>
       </div>
@@ -110,13 +114,19 @@
   }
 
   <div class="stops">
-    @for (stop of stops(view); track stop.sequence) {
+    @for (
+      stop of stops(view);
+      track stop.type + stop.locationId;
+      let index = $index;
+      let last = $last
+    ) {
       @let location = locationOf(view, stop.locationId);
       <section class="card">
-        <h2>Stop {{ stop.sequence }}</h2>
+        <h2>
+          Stop {{ stop.sequence }} · {{ stop.type }}
+          <span class="status" [attr.data-status]="stop.status">{{ stop.status }}</span>
+        </h2>
         <dl class="fields">
-          <dt>Type</dt>
-          <dd>{{ stop.type }}</dd>
           <dt>Location</dt>
           <dd>
             @if (location) {
@@ -128,48 +138,101 @@
           </dd>
           <dt>Appointment</dt>
           <dd>{{ windowLabel(stop.appointment) }}</dd>
-          <dt>Status</dt>
-          <dd>
-            <span class="status" [attr.data-status]="stop.status">{{ stop.status }}</span>
-          </dd>
         </dl>
+        <p class="status-log">
+          @for (line of logLines(stop.statusChangeLog); track $index) {
+            <span class="log-line"
+              >{{ line.status }} <span class="sub">{{ whenLabel(line.when) }}</span></span
+            >
+          }
+        </p>
         @let rows = shipmentsAt(view, stop);
         @if (rows.length === 0) {
           <p class="muted">No shipments.</p>
         } @else {
-          <table>
-            <thead>
-              <tr>
-                <th>Shipment</th>
-                <th>Customer</th>
-                <th class="num">Items</th>
-              </tr>
-            </thead>
-            <tbody>
-              @for (shipment of rows; track shipment.id) {
-                <tr>
-                  <td data-label="Shipment">
-                    <a class="key" [routerLink]="['/shipments', bookingId(shipment)]">{{
-                      shipment.code
-                    }}</a>
-                    <span class="status" [attr.data-status]="shipment.status">{{
-                      shipment.status
-                    }}</span>
-                  </td>
-                  <td data-label="Customer">{{ shipment.customerName ?? '–' }}</td>
-                  <td class="num" data-label="Items">{{ shipment.itemCount }}</td>
-                </tr>
+          <ul class="lines">
+            @for (shipment of rows; track shipment.id) {
+              <li>
+                <a class="key" [routerLink]="['/shipments', bookingId(shipment)]">{{
+                  shipment.code
+                }}</a>
+                <span class="status" [attr.data-status]="shipment.status">{{
+                  shipment.status
+                }}</span>
+                <span class="sub">
+                  {{ shipment.customerName ?? '–' }} · {{ shipment.itemCount }}
+                  {{ shipment.itemCount === 1 ? 'item' : 'items' }}
+                </span>
+                @if (canEdit(view) && stop.type === 'PICKUP') {
+                  <button
+                    type="button"
+                    [disabled]="saving()"
+                    [attr.aria-label]="'Remove ' + shipment.code"
+                    (click)="removeLeg(view, shipment.id)"
+                  >
+                    Remove
+                  </button>
+                }
+              </li>
+            }
+          </ul>
+        }
+        @if (canEdit(view) || canConfirm(view, stop) || canFail(stop)) {
+          <div class="stop-tools">
+            @if (canEdit(view)) {
+              <button
+                type="button"
+                [disabled]="saving() || index === 0"
+                [attr.aria-label]="'Move stop ' + stop.sequence + ' up'"
+                (click)="move(view, index, -1)"
+              >
+                ↑
+              </button>
+              <button
+                type="button"
+                [disabled]="saving() || last"
+                [attr.aria-label]="'Move stop ' + stop.sequence + ' down'"
+                (click)="move(view, index, 1)"
+              >
+                ↓
+              </button>
+            }
+            @if (canConfirm(view, stop)) {
+              <button
+                type="button"
+                class="primary"
+                [disabled]="saving()"
+                (click)="confirm(view, stop)"
+              >
+                {{ stop.type === 'PICKUP' ? 'Confirm pickup' : 'Confirm delivery' }}
+              </button>
+            }
+            @if (canFail(stop)) {
+              @if (isFailing(stop)) {
+                <button
+                  type="button"
+                  class="danger"
+                  [disabled]="saving()"
+                  (click)="fail(view, stop)"
+                >
+                  Confirm failed
+                </button>
+                <button type="button" (click)="cancelFail()">Cancel</button>
+              } @else {
+                <button type="button" [disabled]="saving()" (click)="askFail(stop)">
+                  Mark failed
+                </button>
               }
-            </tbody>
-          </table>
+            }
+          </div>
         }
       </section>
     }
   </div>
 
-  <h2>Snapshot</h2>
+  <h2>Items</h2>
   @if (route.items.length === 0) {
-    <p class="muted">No snapshot.</p>
+    <p class="muted">No items.</p>
   } @else {
     <table class="bare">
       <thead>

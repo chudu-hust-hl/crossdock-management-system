@@ -1,18 +1,22 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
-import { DeliveryPointStatus } from '../../common/enums/delivery-point-status.enum';
 import { DeliveryPointType } from '../../common/enums/delivery-point-type.enum';
 import { raisePoint } from '../../common/utils/delivery-point.util';
+import { setStatus } from '../../common/utils/status-log.util';
 import { ItemStatus } from '../items/enums/item-status.enum';
 import { ItemsService } from '../items/items.service';
 import { Item } from '../items/schemas/item.schema';
 import { ItemActionEvent } from '../messaging/dock-events';
-import { routeEnds } from '../routes/route-ends';
-import { RoutesService } from '../routes/routes.service';
-import { Route } from '../routes/schemas/route.schema';
-import { RouteStop } from '../routes/schemas/route-stop.schema';
 import { ShipmentStatus } from './enums/shipment-status.enum';
+import {
+  BookingPath,
+  hasLeftLeg,
+  hasReachedLegEnd,
+  itemPosition,
+  pathOf,
+  pointStatusFor,
+} from './item-progress';
 import { DeliveryInfo } from './schemas/delivery-info.schema';
 import { Shipment, ShipmentDocument } from './schemas/shipment.schema';
 
@@ -25,136 +29,138 @@ const LEG_RANK: Record<ShipmentStatus, number> = {
   [ShipmentStatus.CANCELLED]: 5,
 };
 
+/** An item that is not lost, with where it is on the path of its booking. */
+interface ActiveItem {
+  item: Item;
+  position: number;
+}
+
 /**
- * The shipment half of a handled dock action (docs/scanning-flows.md §6). Once the
- * route and the item are updated, it recomputes the legs of the event's route and their
- * roots from the route's rows and the items. Statuses only move forward, so running it
- * twice writes the same values. It reads the route and the items through their services
- * and writes only `shipments`.
+ * The shipment half of a handled dock action (docs/scanning-flows.md §6). Once the item
+ * is updated, it recomputes every leg of the event's booking and the root from the
+ * booking's Items (see `item-progress.ts`): where an item is on the path says which legs
+ * it has left and reached. Statuses only move forward, so running it twice writes the
+ * same values, and every change of a status is logged in `statusChangeLog`. It reads
+ * the Items through `ItemsService` and writes only `shipments`.
  */
 @Injectable()
 export class ShipmentStatusService {
   constructor(
     @InjectModel(Shipment.name)
     private readonly shipmentModel: Model<Shipment>,
-    private readonly routesService: RoutesService,
     private readonly itemsService: ItemsService,
   ) {}
 
   async apply(event: ItemActionEvent): Promise<void> {
-    const route = await this.routesService.findById(event.routeId);
-    const items = new Map(
-      (
-        await this.itemsService.findByIds(route.items.map((row) => row.itemId))
-      ).map((item) => [item.id, item]),
+    const eventLeg = await this.shipmentModel.findOne({
+      id: event.legId,
+      deletedAt: null,
+    });
+    if (!eventLeg?.parentId) {
+      throw new Error(`Leg ${event.legId} was not found`);
+    }
+    const root = await this.shipmentModel.findOne({
+      id: eventLeg.parentId,
+      deletedAt: null,
+    });
+    if (!root) {
+      throw new Error(`Root shipment ${eventLeg.parentId} was not found`);
+    }
+    const [legs, items] = await Promise.all([
+      this.shipmentModel.find({
+        id: { $in: root.childrenIds },
+        deletedAt: null,
+      }),
+      this.itemsService.findByShipmentId((root as Shipment).id),
+    ]);
+
+    const path = pathOf(root);
+    const active: ActiveItem[] = items.flatMap((item) => {
+      const position = itemPosition(item, path);
+      return item.status === ItemStatus.EXCEPTION || position === null
+        ? []
+        : [{ item, position }];
+    });
+    const hasException = items.some(
+      (item) => item.status === ItemStatus.EXCEPTION,
     );
     const now = new Date();
 
-    const legs = await this.shipmentModel.find({
-      id: { $in: route.shipmentIds },
-      deletedAt: null,
-    });
     for (const leg of legs) {
-      this.rollUpLeg(leg, route, items, now);
+      this.rollUpLeg(leg, path, active, items.length > 0, now);
       await leg.save();
     }
-    const rootIds = new Set(legs.map((leg) => leg.parentId));
-    for (const rootId of rootIds) {
-      if (rootId) {
-        await this.rollUpRoot(rootId, legs, route, now);
-      }
-    }
+    this.rollUpRoot(root, legs, path, active, hasException, now);
+    await root.save();
   }
 
   /**
-   * §6 leg table, from the leg's own items. An item counts as "at the destination"
-   * once its route row has `arrivedAt`, even if it has moved on since. The leg's
-   * origin point follows the origin stop once one of its items has left; its
-   * destination point is COMPLETED once all its non-exception items arrived.
+   * §6 leg table. An item counts as "at the destination" once it is at or beyond the end
+   * of the leg on the booking's path, even if it has moved on since. The leg's first
+   * point follows how many items left, its second how many arrived.
    */
   private rollUpLeg(
     leg: ShipmentDocument,
-    route: Route,
-    items: Map<string, Item>,
+    path: BookingPath,
+    active: ActiveItem[],
+    hasItems: boolean,
     now: Date,
   ): void {
     // Mongoose types a hydrated document's `id` as `any`; the schema's is a string.
     const legId = (leg as Shipment).id;
-    const { origin, destination } = routeEnds(route);
-    const rows = route.items.filter((row) => row.shipmentId === legId);
-    const active = rows.filter(
-      (row) => items.get(row.itemId)?.status !== ItemStatus.EXCEPTION,
-    );
-    const allArrived =
-      active.length > 0 && active.every((row) => row.arrivedAt);
-    const [legOrigin, legDestination] = pointsInOrder(leg);
+    const legIndex = path.legIds.indexOf(legId);
+    const [origin, destination] = pointsInOrder(leg);
+    const arrived = active.filter(({ position }) =>
+      hasReachedLegEnd(position, legIndex),
+    ).length;
+    const left = active.filter(({ position }) =>
+      hasLeftLeg(position, legIndex),
+    ).length;
 
     let target: ShipmentStatus = ShipmentStatus.CREATED;
-    if (rows.length > 0 && active.length === 0) {
+    if (hasItems && active.length === 0) {
       target = ShipmentStatus.EXCEPTION;
-    } else if (allArrived) {
+    } else if (active.length > 0 && arrived === active.length) {
       target =
-        legDestination.type === DeliveryPointType.DROPOFF
+        destination.type === DeliveryPointType.DROPOFF
           ? ShipmentStatus.DELIVERED
           : ShipmentStatus.AT_DOCK;
     } else if (
-      active.some((row) => {
-        const item = items.get(row.itemId);
-        return (
-          item?.status === ItemStatus.IN_TRANSIT && item.currentLegId === legId
-        );
-      })
+      active.some(
+        ({ item }) =>
+          item.status === ItemStatus.IN_TRANSIT && item.currentLegId === legId,
+      )
     ) {
       target = ShipmentStatus.IN_TRANSIT;
     }
     if (LEG_RANK[target] > LEG_RANK[leg.status]) {
-      leg.status = target;
+      setStatus(leg, target, now);
     }
 
-    if (rows.some((row) => row.leftAt)) {
-      raisePoint(legOrigin, origin.status, now, origin.actualWindow);
-    }
-    if (allArrived) {
-      raisePoint(
-        legDestination,
-        DeliveryPointStatus.COMPLETED,
-        now,
-        destination.actualWindow,
-      );
-    }
+    raisePoint(origin, pointStatusFor(left, active.length), now);
+    raisePoint(destination, pointStatusFor(arrived, active.length), now);
   }
 
   /**
-   * §6 root table over all its items and legs. The root's points of this hop follow
-   * the route's stops once an item of the booking has left or arrived there.
+   * §6 root table over all its items and legs. Point 0 follows how many items left
+   * the pickup, point `p` how many reached it.
    */
-  private async rollUpRoot(
-    rootId: string,
-    routeLegs: ShipmentDocument[],
-    route: Route,
+  private rollUpRoot(
+    root: ShipmentDocument,
+    legs: ShipmentDocument[],
+    path: BookingPath,
+    active: ActiveItem[],
+    hasException: boolean,
     now: Date,
-  ): Promise<void> {
-    const root = await this.shipmentModel.findOne({
-      id: rootId,
-      deletedAt: null,
-    });
-    if (!root) {
-      throw new Error(`Root shipment ${rootId} was not found`);
-    }
-    const [children, items] = await Promise.all([
-      this.shipmentModel
-        .find({ id: { $in: root.childrenIds }, deletedAt: null })
-        .lean<Shipment[]>(),
-      this.itemsService.findByShipmentId(rootId),
-    ]);
+  ): void {
     const legStatus = new Map(
-      [...children, ...routeLegs].map((leg) => [leg.id, leg.status]),
+      legs.map((leg) => [(leg as Shipment).id, leg.status]),
     );
-    const statuses = root.childrenIds.map((id) => legStatus.get(id));
-    const lastLeg = root.childrenIds[root.childrenIds.length - 1];
+    const statuses = path.legIds.map((id) => legStatus.get(id));
+    const lastLeg = path.legIds[path.legIds.length - 1];
 
     let target: ShipmentStatus = ShipmentStatus.CREATED;
-    if (items.some((item) => item.status === ItemStatus.EXCEPTION)) {
+    if (hasException) {
       target = ShipmentStatus.EXCEPTION;
     } else if (legStatus.get(lastLeg) === ShipmentStatus.DELIVERED) {
       target = ShipmentStatus.DELIVERED;
@@ -163,30 +169,20 @@ export class ShipmentStatusService {
     } else if (statuses.includes(ShipmentStatus.AT_DOCK)) {
       target = ShipmentStatus.AT_DOCK;
     }
-    root.status = nextRootStatus(root.status, target);
+    const next = nextRootStatus(root.status, target);
+    setStatus(root, next, now);
 
-    const { origin, destination } = routeEnds(route);
-    const rootPoint = (stop: RouteStop) =>
-      root.deliveryInfos.find((point) => point.locationId === stop.locationId);
-    for (const leg of routeLegs.filter((leg) => leg.parentId === root.id)) {
-      const legId = (leg as Shipment).id;
-      const hasRowWith = (mark: 'leftAt' | 'arrivedAt') =>
-        route.items.some((row) => row.shipmentId === legId && row[mark]);
-      const originPoint = rootPoint(origin);
-      if (originPoint && hasRowWith('leftAt')) {
-        raisePoint(originPoint, origin.status, now, origin.actualWindow);
-      }
-      const destinationPoint = rootPoint(destination);
-      if (destinationPoint && hasRowWith('arrivedAt')) {
-        raisePoint(
-          destinationPoint,
-          destination.status,
-          now,
-          destination.actualWindow,
-        );
-      }
-    }
-    await root.save();
+    const points = [...root.deliveryInfos].sort(
+      (left, right) => left.sequence - right.sequence,
+    );
+    points.forEach((point, index) => {
+      const passed = active.filter(({ position }) =>
+        index === 0
+          ? hasLeftLeg(position, 0)
+          : hasReachedLegEnd(position, index - 1),
+      ).length;
+      raisePoint(point, pointStatusFor(passed, active.length), now);
+    });
   }
 }
 

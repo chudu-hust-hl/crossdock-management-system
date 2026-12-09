@@ -5,6 +5,7 @@ import { environment } from '../../environments/environment';
 import {
   AssignBarcodeRequest,
   AssignBarcodeResult,
+  ConfirmStopRequest,
   DockActionResult,
   MarkMissingRequest,
   DockTaskRow,
@@ -14,6 +15,7 @@ import {
   PhotoRequest,
   RouteCandidate,
   RouteSummary,
+  RouteUpdate,
   RouteView,
   ScanRequest,
   BookingBatch,
@@ -86,8 +88,11 @@ export class ApiService {
     return this.http.get<RouteView>(this.routeUrl(id));
   }
 
-  getRouteCandidates(id: string): Observable<RouteCandidate[]> {
-    return this.http.get<RouteCandidate[]>(`${this.routeUrl(id)}/candidates`);
+  /** Legs that can be put on the route; the optional filters match the leg's two points. */
+  getRouteCandidates(id: string, query: ListQuery = {}): Observable<RouteCandidate[]> {
+    return this.http.get<RouteCandidate[]>(`${this.routeUrl(id)}/candidates`, {
+      params: toHttpParams(query),
+    });
   }
 
   /** Every task (scan, PHOTO and EXCEPTION, PENDING and COMPLETED) of one route at one dock. */
@@ -113,11 +118,11 @@ export class ApiService {
   }
 
   /**
-   * Confirms a route that has a store at one end: the pickup (the route starts at a store)
-   * or the delivery (it ends at a store). The answer is not the route.
+   * Confirms one store stop of a route: the pickup (PICKUP stop) or the delivery (DROPOFF
+   * stop). The answer is not the route.
    */
-  confirmRoute(routeId: string): Observable<DockActionResult> {
-    return this.http.post<DockActionResult>(`${this.baseUrl}/dock-tasks/confirm`, { routeId });
+  confirmStop(body: ConfirmStopRequest): Observable<DockActionResult> {
+    return this.http.post<DockActionResult>(`${this.baseUrl}/dock-tasks/confirm`, body);
   }
 
   /** Completes one PHOTO task. The item changes once its scan task is also done. */
@@ -128,9 +133,12 @@ export class ApiService {
     return this.http.post<DockActionResult>(`${this.baseUrl}/dock-tasks/photo`, form);
   }
 
-  /** Moves these child shipments onto the route. The answer is the route view. */
-  addRouteShipments(id: string, shipmentIds: string[]): Observable<RouteView> {
-    return this.http.post<RouteView>(`${this.routeUrl(id)}/shipments`, { shipmentIds });
+  /**
+   * Puts legs on the route, takes legs off it, reorders its stops and/or marks stops
+   * failed, in one call. The answer is the route view.
+   */
+  updateRoute(id: string, body: RouteUpdate): Observable<RouteView> {
+    return this.http.put<RouteView>(this.routeUrl(id), body);
   }
 
   private shipmentUrl(id: string): string {

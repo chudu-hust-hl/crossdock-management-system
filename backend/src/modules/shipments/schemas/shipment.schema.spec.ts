@@ -164,6 +164,42 @@ describe('ShipmentSchema', () => {
     });
   });
 
+  describe('status change log', () => {
+    it('is empty before validation and logs the starting status when a new shipment is validated', async () => {
+      const shipment = new ShipmentModel(validShipmentInput());
+      expect(shipment.statusChangeLog).toEqual([]);
+
+      await shipment.validate();
+
+      expect(shipment.toObject().statusChangeLog).toEqual([
+        { created: { when: expect.any(Date) } },
+      ]);
+    });
+
+    it('does not log again on a second validation', async () => {
+      const shipment = new ShipmentModel(validShipmentInput());
+      await shipment.validate();
+      await shipment.validate();
+
+      expect(shipment.statusChangeLog).toHaveLength(1);
+    });
+
+    it('accepts only entries of one status key holding a date', () => {
+      expect(
+        validationErrorPaths({
+          ...validShipmentInput(),
+          statusChangeLog: [{ atDock: { when: 'noon' } }],
+        }),
+      ).toEqual(['statusChangeLog']);
+      expect(
+        validationErrorPaths({
+          ...validShipmentInput(),
+          statusChangeLog: [{ atDock: { when: new Date() } }],
+        }),
+      ).toEqual([]);
+    });
+  });
+
   describe('validation', () => {
     it('requires a code, and a customer and cost on a root shipment', () => {
       expect(validationErrorPaths({})).toEqual([

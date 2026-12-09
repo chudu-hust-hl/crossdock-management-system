@@ -73,7 +73,6 @@ describe('Swagger document', () => {
       '/routes',
       '/routes/{id}',
       '/routes/{id}/candidates',
-      '/routes/{id}/shipments',
       '/shipments',
       '/shipments/book',
       '/shipments/book/import',
@@ -94,7 +93,7 @@ describe('Swagger document', () => {
   });
 
   it('documents the booking view and the single PUT endpoint', () => {
-    const responses = (path: string, method: 'get' | 'put') =>
+    const responses = (path: string, method: 'get' | 'post' | 'put') =>
       Object.keys(document.paths[path][method]!.responses).sort();
 
     expect(responses('/shipments/{id}', 'get')).toEqual(['200', '400', '404']);
@@ -216,10 +215,10 @@ describe('Swagger document', () => {
       'POST /dock-tasks/photo',
       'POST /dock-tasks/scan',
       'POST /locations',
-      'POST /routes/{id}/shipments',
       'POST /shipments/book',
       'POST /shipments/book/import',
       'POST /users',
+      'PUT /routes/{id}',
       'PUT /shipments/{id}',
       'PUT /users/{id}',
     ]);
@@ -326,7 +325,7 @@ describe('Swagger document', () => {
   });
 
   it('documents the dock actions and the dock task list', () => {
-    const responses = (path: string, method: 'get' | 'post') =>
+    const responses = (path: string, method: 'get' | 'post' | 'put') =>
       Object.keys(document.paths[path][method]!.responses).sort();
     const actionRef = {
       $ref: '#/components/schemas/DockActionResponse',
@@ -431,7 +430,11 @@ describe('Swagger document', () => {
       type: 'string',
       format: 'binary',
     });
-    expect(schema('RouteActionDto').required).toEqual(['routeId']);
+    expect(schema('ConfirmStopDto').required).toEqual([
+      'routeId',
+      'locationId',
+      'type',
+    ]);
     expect(schema('MarkMissingDto').required).toEqual([
       'routeId',
       'locationId',
@@ -599,7 +602,7 @@ describe('Swagger document', () => {
   });
 
   it('documents the route list, the view, the candidates and the move', () => {
-    const responses = (path: string, method: 'get' | 'post') =>
+    const responses = (path: string, method: 'get' | 'post' | 'put') =>
       Object.keys(document.paths[path][method]!.responses).sort();
 
     expect(responses('/routes', 'get')).toEqual(['200', '400']);
@@ -609,7 +612,7 @@ describe('Swagger document', () => {
       '400',
       '404',
     ]);
-    expect(responses('/routes/{id}/shipments', 'post')).toEqual([
+    expect(responses('/routes/{id}', 'put')).toEqual([
       '200',
       '400',
       '401',
@@ -622,11 +625,16 @@ describe('Swagger document', () => {
       'limit',
       'status',
       'routeNumber',
-      'serviceDate',
-      'slot',
-      'fromLocationId',
-      'toLocationId',
+      'stopLocationId',
+      'stopType',
     ]);
+    const candidateQuery = (document.paths['/routes/{id}/candidates'].get!
+      .parameters ?? []) as { name: string; in: string; required: boolean }[];
+    expect(
+      candidateQuery
+        .filter((p) => p.in === 'query' && !p.required)
+        .map((p) => p.name),
+    ).toEqual(['fromLocationId', 'toLocationId']);
     expect(schema('RoutePageResponse').required).toEqual([
       'page',
       'limit',
@@ -641,21 +649,23 @@ describe('Swagger document', () => {
       'vehiclePlate',
       'appointment',
       'shipmentCount',
-      'from',
-      'to',
+      'stops',
     ]);
-    expect(schema('RouteEndResponse').required).toEqual([
-      'id',
-      'name',
+    expect(schema('RouteStopSummaryResponse').required).toEqual([
+      'sequence',
       'type',
+      'locationId',
+      'locationName',
+      'locationType',
       'province',
-      'stopStatus',
+      'status',
       'pendingTaskCount',
     ]);
     expect(schema('RouteViewResponse').required).toEqual([
       'route',
       'locations',
       'shipments',
+      'warnings',
     ]);
     expect(schema('RouteCandidateResponse').required).toEqual([
       'id',
@@ -663,8 +673,32 @@ describe('Swagger document', () => {
       'parentCode',
       'customerName',
       'itemCount',
+      'from',
+      'to',
     ]);
-    expect(schema('AddRouteShipmentsDto').required).toEqual(['shipmentIds']);
+    // Every part of the route update is optional.
+    expect(schema('UpdateRouteDto').required).toBeUndefined();
+    expect(schema('StopRefDto').required).toEqual(['type', 'locationId']);
+  });
+
+  it('exposes statusChangeLog on routes, stops and shipments, and no route ends', () => {
+    for (const name of [
+      'RouteResponse',
+      'RouteStopResponse',
+      'ShipmentResponse',
+    ]) {
+      expect(schema(name).properties).toHaveProperty('statusChangeLog');
+      expect(schema(name).required).toContain('statusChangeLog');
+    }
+    for (const field of [
+      'fromLocationId',
+      'toLocationId',
+      'serviceDate',
+      'slot',
+    ]) {
+      expect(schema('RouteResponse').properties).not.toHaveProperty(field);
+    }
+    expect(document.components!.schemas!['RouteSlot']).toBeUndefined();
   });
 
   it('has no separate dock route list: the dock screen uses GET /routes', () => {

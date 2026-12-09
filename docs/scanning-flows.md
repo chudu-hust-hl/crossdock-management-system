@@ -8,20 +8,13 @@ Read this file before adding a scan API, a dock screen, a DockTask write, or a R
 
 A scan records one physical fact about one item at one location: the item arrived, the item left, or the item is missing. The HTTP request stores the task that was done. When an action is complete, the request creates the next tasks and publishes one message; a consumer then lets each module update the data it owns: the item, then the route, then the shipments.
 
-Two kinds of route already exist:
+Every leg gets its own route at booking, with a `PICKUP` stop at the leg's start and a `DROPOFF` stop at its end ([`business-workflows.md` §5](./business-workflows.md#5-routing)). A `DOCK_MANAGER` may later put several legs on one route with `PUT /routes/:id`, so a route may have many stops and carry unrelated legs. The rules below work the same on both. A child shipment is a leg. The root shipment is the booking. The root is never placed on a route. A path through two provinces is three legs:
 
-| Route | Ends | How many shipments |
-| --- | --- | --- |
-| Store–dock | A store and one cross-dock | One child shipment |
-| Dock–dock | Two cross-docks, one direction, one Vietnam day, one `MORNING` or `EVENING` slot | Many child shipments |
+1. **A → A'.** Store to the pickup dock.
+2. **A' → B'.** Dock to dock.
+3. **B' → B.** Dock to the drop-off store.
 
-A child shipment is a leg. The root shipment is the booking. The root is never placed on a route. A path through two provinces is three legs:
-
-1. **A → A'.** Store to the pickup dock. Its own route.
-2. **A' → B'.** Dock to dock. The shared route.
-3. **B' → B.** Dock to the drop-off store. Its own route.
-
-The same province has two legs, A → A' and A' → B, and no dock–dock route. Every rule below still applies: there is simply no middle route.
+The same province has two legs, A → A' and A' → B, and no dock–dock leg.
 
 No DockTask is created by booking or by route assignment. The first tasks appear when confirm pickup (§4.1) has run, and that request creates them (§5).
 
@@ -30,10 +23,11 @@ No DockTask is created by booking or by route assignment. The first tasks appear
 | Word | Means |
 | --- | --- |
 | Leg | A child shipment. `parentId` points at the root. |
-| Stop | One embedded stop on a route. A route in this flow has two stops. There is no RouteStop collection. |
-| Expected item | An item whose child shipment is in the route's `shipmentIds`, and whose status is not `EXCEPTION`. |
-| Pair | The scan task and the `PHOTO` task of one item at one stop. Their key is the same `itemId`, `routeId`, and `locationId`. There is one pair per key. |
-| Handled | The item's action at this stop is committed: both tasks of its pair are `COMPLETED` (or the missing task is); a pickup or a delivery has no task and is handled when the request is accepted. The Routes consumer records it on the route row (§4.7). |
+| Stop | One embedded stop on a route, identified by its location and its type (`PICKUP` or `DROPOFF`). A route has two or more stops. There is no RouteStop collection. |
+| Leg's stops | The `PICKUP` stop at the leg's point 1 and the `DROPOFF` stop at its point 2. A leg is handled only at these two stops. |
+| Expected item | At a stop: an item with a row for one of the stop's legs, and whose status is not `EXCEPTION`. |
+| Pair | The scan task and the `PHOTO` task of one item at one stop. Their key is the same `itemId`, `routeId`, and `locationId`. There is one pair per key. A route never carries two legs of one booking, so two pairs never clash. |
+| Handled | The item's action at this stop is committed: both tasks of its pair are `COMPLETED` (or the missing task is); a pickup or a delivery at a store has no task and is handled when the request is accepted. A route keeps no mark for it: the stop status is computed from the tasks (§6). |
 | Last known location | `Item.currentLocationId`. It changes when a committed scan or a manual delivery confirms the item is there. While the item is `IN_TRANSIT` it still shows the place it left. |
 
 Status values already in the schemas:
@@ -43,14 +37,15 @@ Status values already in the schemas:
 | Item | `CREATED`, `IN_TRANSIT`, `AT_DOCK`, `DELIVERED`, `EXCEPTION` |
 | Shipment (root and leg) | `CREATED`, `IN_TRANSIT`, `AT_DOCK`, `DELIVERED`, `EXCEPTION` |
 | Route | `PLANNED`, `IN_PROGRESS`, `COMPLETED` |
-| Route stop and delivery point | `PENDING`, `PROCESSING`, `COMPLETED` |
+| Route stop | `PENDING`, `PROCESSING`, `COMPLETED`, `FAILED` |
+| Delivery point | `PENDING`, `PROCESSING`, `COMPLETED` |
 | DockTask | `PENDING`, `COMPLETED` |
 
-`CANCELLED`, `FAILED`, `SKIPPED`, `ARRIVED`, `IN_PROGRESS` (of a task), and `INSPECTION` are not used here. A scan task does not store a photo; the photo is its own `PHOTO` task (§4.6).
+`CANCELLED`, `FAILED` (of a task), `ARRIVED`, `IN_PROGRESS` (of a task), and `INSPECTION` are not used here. `FAILED` of a stop is set only by the operator (§6). A scan task does not store a photo; the photo is its own `PHOTO` task (§4.6).
 
 `Item.shipmentId` is the booking (root shipment) the item belongs to. It is set at booking and never changes. `currentLegId` is the leg that carries the item. It is set only while the item is `IN_TRANSIT`, and absent while it waits (`CREATED`), is at a dock (`AT_DOCK`), is `DELIVERED`, or is `EXCEPTION`. The Items of a booking are found by `Item.shipmentId`; a shipment has no list of its Items.
 
-The route's `items` are rows `{ itemId, shipmentId (the leg), marks }`. A row holds no item data: the code, description, unit, weight and barcode are read from the Item whenever a route is shown. `RoutesService` is the only writer of a row, and only the marks `leftAt`, `arrivedAt` and `missingLocationId`, when the consumer runs (§4.7). A request never writes it. `driverName` and `vehiclePlate` stay the fixed placeholders.
+The route's `items` are rows `{ itemId, shipmentId (the leg) }`. A row holds no item data and no marks: the code, description, unit, weight and barcode are read from the Item whenever a route is shown. There are no `leftAt` or `arrivedAt` marks; a stop's progress is computed (§6). `driverName` and `vehiclePlate` stay the fixed placeholders.
 
 `performedBy` on every task a dock action completes is the id of the logged-in caller, taken from the token ([`domain-model.md` §4.2](./domain-model.md#42-user)). A `PENDING` task has no `performedBy` until someone completes it. Booking still writes the placeholder ULID `01ARZ3NDEKTSV4RRFFQ69G5FAV` on a route's `createdBy`; the dock actions do not change it.
 
@@ -74,8 +69,10 @@ The same function does steps 3 for every action. A failed publish answers `503` 
 | Step | Service | Writes |
 | --- | --- | --- |
 | 1 | `ItemsService.applyHandled` | The item's `status`, `currentLocationId`, `currentLegId` (§4.7). |
-| 2 | `RoutesService.applyHandled` | The row marks, the two stops, the route status and `actualWindow`. |
-| 3 | `ShipmentStatusService.apply` | The status of every leg of the route and its two `deliveryInfos`, then each root's status and its delivery point for this hop (§6). |
+| 2 | `RoutesService.applyHandled(event, progress)` | The status of the stop of the event, the route status and `actualWindow`. `progress` is built by the consumer from the DockTasks (§6). |
+| 3 | `ShipmentStatusService.apply` | The status of every leg of the route and its two `deliveryInfos`, then each root's status and its delivery points, all from the items' positions on the path (§6). |
+
+The consumer builds `progress` between steps 1 and 2 because it belongs to the `dock-tasks` module, which owns DockTask. `RoutesService` never reads tasks. Every status of a Shipment, Route or RouteStop is written through the status-log helper, which also appends its `statusChangeLog` entry ([`schema-design.md` §2](./schema-design.md#status-change-log--utilsstatus-logutilts)).
 
 A module calls another module only through that module's exported service: `DockTasksService` reads items, routes, shipments, and locations through `ItemsService`, `RoutesService`, `ShipmentsService`, and `LocationsService`, and never writes their collections. Only a request creates a DockTask; the consumer creates none.
 
@@ -89,23 +86,22 @@ To move one item in or out of a dock, the pair of tasks (a scan and a photo) exi
 
 ### 4.1 Confirm pickup at the store
 
-The operator confirms that the truck has taken the goods of one store–dock route, with `POST /dock-tasks/confirm` (§11). There is no barcode scan at the store and no photo.
+The operator confirms that the truck has taken the goods at one `PICKUP` stop whose location is a store, with `POST /dock-tasks/confirm { routeId, locationId, type: 'PICKUP' }` (§11). There is no barcode scan at the store and no photo.
 
-Leaving the store is not a scan, so **no `DockTask` is written for it**. The request, for every expected item on that route that is still `CREATED`, creates the next pair at the dock (§5: `SCAN_INBOUND` and `PHOTO`, both `PENDING`) and publishes `dock.item.handled` with `action: MANUAL_PICKUP` and no `taskId`. The answer lists the created pair in `pendingTasks`.
+Leaving the store is not a scan, so **no `DockTask` is written** for it. The request, for every expected item of that stop's legs that is still `CREATED`, creates the next pair at the leg's destination when that is a dock (§5: `SCAN_INBOUND` and `PHOTO`, both `PENDING`) and publishes `dock.item.handled` with `action: MANUAL_PICKUP` and no `taskId`. The answer lists the created pair in `pendingTasks`.
 
 The consumers then set:
 
 | Target | Result |
 | --- | --- |
 | Item | `IN_TRANSIT`, `currentLegId` the leg, `currentLocationId` unchanged (still the store) |
-| Row of the route | `leftAt` now |
-| Stop 1 (store) | `COMPLETED` once every expected row has `leftAt`. `actualWindow.from` is now if it was empty, and `actualWindow.to` when it is `COMPLETED`. |
-| Stop 2 (dock) | Stays `PENDING`. |
+| The store stop | `COMPLETED`: a store stop has no tasks, so the confirm handles the whole stop at once. `actualWindow.from` is now if it was empty, and `actualWindow.to` now. |
+| Other stops of the route | Unchanged. |
 | Route | `IN_PROGRESS`. `actualWindow.from` is now if it was empty. |
-| Leg A → A' | `IN_TRANSIT`. Its point 1 (`PICKUP`) follows the stop. |
-| Root | `IN_TRANSIT`, unless some item is already `EXCEPTION` (§6). The root's `PICKUP` point follows the stop. |
+| Leg | `IN_TRANSIT`. Its point 1 (`PICKUP`) follows the items that left it (§6). |
+| Root | `IN_TRANSIT`, unless some item is already `EXCEPTION` (§6). Its `PICKUP` point follows the items that left it. |
 
-A route that is not `PLANNED` cannot be picked up again.
+A route that is not `PLANNED` cannot be picked up again, and a stop that is not a store is `409`.
 
 ### 4.2 Scan in at a dock
 
@@ -131,16 +127,16 @@ When both tasks of the pair are `COMPLETED`, the request that completed the seco
 | `currentLocationId` | This dock |
 | `currentLegId` | Removed: the item is no longer on a leg |
 
-The Routes consumer then recomputes the **destination stop** of this route (the stop whose `locationId` is the dock) from the row marks (`arrivedAt`):
+The Routes consumer then recomputes the **`DROPOFF` stop** of this route at the dock from the tasks (§6). The consumer sends it `handledItemIds` (items whose `SCAN_INBOUND` task and `PHOTO` task at this stop are both `COMPLETED` and not closed by `MISSING`) and `missingItemIds`:
 
-| How many expected items are handled | Stop | Route | Leg of this item | Root point |
-| --- | --- | --- | --- | --- |
-| At least one, and at least one still not handled | `PROCESSING`. `actualWindow.from` is now if it was empty. | Stays `IN_PROGRESS`. | Stays as it was, unless every non-exception item of that leg is now `AT_DOCK` at this dock. Then the leg is `AT_DOCK` and its destination point is `COMPLETED`. | The matching `TRANSIT` point becomes `PROCESSING`. |
-| Every expected item is handled | `COMPLETED`. `actualWindow.to` is now. | `COMPLETED`. `actualWindow.to` is now. | `AT_DOCK`. Its destination point is `COMPLETED`. | The matching `TRANSIT` point is `COMPLETED`. |
+| What the stop has | Stop | Route |
+| --- | --- | --- |
+| Some item handled or missing, and at least one expected item not handled | `PROCESSING`. `actualWindow.from` is now if it was empty. | `IN_PROGRESS` (unless it is already `COMPLETED`). |
+| Every expected item handled | `COMPLETED`. `actualWindow.to` is now. | `COMPLETED` when every stop is `COMPLETED` or `FAILED`, otherwise `IN_PROGRESS`. |
 
-"Handled" for this stop means the row has `arrivedAt` (a committed scan-in at this dock on this route). An item already `EXCEPTION` is not expected, so it does not keep the stop open.
+The leg and the root points follow the items' positions (§6). An item already `EXCEPTION` is not expected, so it does not keep the stop open.
 
-On a store–dock route this stop is the dock, and completing it finishes that route. On a dock–dock route this stop is dock B', and completing it finishes the shared route. One item finishing its own scan does not finish the route while another shipment on that route still has an item not handled.
+One item finishing its own scan does not finish the stop while another leg at the same stop still has an item not handled, and a stop does not finish the route while another stop is still open.
 
 ### 4.3 Scan out at a dock
 
@@ -148,18 +144,18 @@ The operator chooses the dock and the route that leaves it. The pending outbound
 
 An item counts as scanned out only when both tasks are done. A pair with only one task done is not handled, so it still blocks the truck. The departure rule is otherwise unchanged.
 
-The first committed scan-out on a route that is still `PLANNED` is what takes the route out of `PLANNED`: the Routes consumer sets `leftAt` on the row and the route to `IN_PROGRESS`. A half-done pair does not. A route that is not `PLANNED` does not accept another booking ([`business-workflows.md` §5](./business-workflows.md#5-routing)), so a truck that has started loading does not gain new shipments.
+The first committed scan or confirm on a route that is still `PLANNED` takes the route out of `PLANNED`: the route becomes `IN_PROGRESS` as soon as some stop is not `PENDING` (§6). A half-done pair does not. A route that is not `PLANNED` does not accept `addShipmentIds`, `removeShipmentIds` or `stopOrder` ([`business-workflows.md` §5](./business-workflows.md#5-routing)), so a truck that has started loading does not gain new shipments.
 
-The truck may leave only when every expected item on the route has been handled at this dock. Handled here means either a committed scan-out (`leftAt` set) or a missing mark at this stop (§4.4). An item that is on the route but has no outbound pair yet (it was never scanned in) is still expected. It blocks departure until it is scanned out or marked missing. The screen shows those items as not ready. There is no automatic move onto the next morning or evening route.
+The truck may leave only when every expected item at this `PICKUP` stop has been handled. Handled here means either a committed scan-out (scan and photo both `COMPLETED`) or a missing task at this stop (§4.4). An item that is expected here but has no outbound pair yet (it was never scanned in) still blocks departure until it is scanned out or marked missing. The screen shows those items as not ready. There is no automatic move onto another route.
 
-| How many expected items are handled | Origin stop | Route | Legs that have at least one item now `IN_TRANSIT` |
+| What the stop has | `PICKUP` stop | Route | Legs that have at least one item now `IN_TRANSIT` |
 | --- | --- | --- | --- |
-| Some, not all | `PROCESSING` | `IN_PROGRESS` | Each such leg is `IN_TRANSIT`. Its origin point is `PROCESSING`. |
-| All | `COMPLETED`, `actualWindow.to` now | Stays `IN_PROGRESS`. The route finishes at the destination, not at departure. | Those legs are `IN_TRANSIT`. Their origin points are `COMPLETED`. |
+| Some handled, not all | `PROCESSING` | `IN_PROGRESS` | Each such leg is `IN_TRANSIT`. Its point 1 is `PROCESSING`. |
+| All handled | `COMPLETED`, `actualWindow.to` now | `IN_PROGRESS`, or `COMPLETED` if this was the last open stop | Those legs are `IN_TRANSIT`. Their point 1 is `COMPLETED` when every non-exception item has left it. |
 
-The destination stop stays `PENDING` until the first scan-in there. The root's point for the dock just left is `COMPLETED` only when every non-exception item of the booking has left it.
+The `DROPOFF` stop of the same leg stays `PENDING` until the first scan-in there. The root's point for the dock just left is `COMPLETED` only when every non-exception item of the booking has left it.
 
-The last dock uses the same scan-out. The route is the dedicated dock–store route. Leaving the dock does not deliver the goods. The store is confirmed by §4.5.
+The last dock uses the same scan-out. Leaving the dock does not deliver the goods. The store is confirmed by §4.5.
 
 ### 4.4 Mark an item missing
 
@@ -172,7 +168,7 @@ The operator marks one expected item missing so the rest of the route can leave.
 | The open scan task and the open `PHOTO` task for this item, route, and location, if they exist | `COMPLETED`, `completedAt` now, `performedBy` the caller. This closes the work items so they no longer block the stop. |
 | New DockTask | `type: EXCEPTION`, `status: COMPLETED`, `errorCode: MISSING`, `errorMessage` a short operator note, same `itemId`, `routeId`, `locationId`, and the leg ids of the task it closed. `metadata.reason: MISSING`. |
 
-The request itself publishes one `dock.item.handled` with `action: MISSING` and the `EXCEPTION` task as `taskId`. It creates no next pair and does not check the pair: the open pair was closed with `metadata.reason: MISSING`, so a repeated scan or photo of it never commits. The consumer then sets the item to `EXCEPTION` (`currentLocationId` and `currentLegId` are left as they are, so the item stays where it was last confirmed), mark the row (`missingLocationId` is this stop), and recompute the blocked stop without that item.
+The request itself publishes one `dock.item.handled` with `action: MISSING` and the `EXCEPTION` task as `taskId`. It creates no next pair and does not check the pair: the open pair was closed with `metadata.reason: MISSING`, so a repeated scan or photo of it never commits. The consumer then sets the item to `EXCEPTION` (`currentLocationId` and `currentLegId` are left as they are, so the item stays where it was last confirmed) and recomputes **every stop of the route** without that item, because the missing item may also have been expected at a later stop (for example the `DROPOFF` stop at the next dock), which could otherwise never become `COMPLETED`. The `EXCEPTION` task is how the stop knows the item was missing here (`missingItemIds`).
 
 The item is no longer expected on this route or on any later leg. The other items continue. The leg's own status follows §6, so one missing item does not freeze the items that already left. The root becomes `EXCEPTION`.
 
@@ -180,11 +176,11 @@ A `COMPLETED` task is never edited afterwards. Marking missing creates the `EXCE
 
 ### 4.5 Confirm delivery at the store
 
-The operator confirms that the goods of one dock–store route were handed over at store B, with the same `POST /dock-tasks/confirm`: a route that ends at a store is a delivery. There is no barcode scan at the store and no photo. Every expected item on that route must already be `IN_TRANSIT` on the last leg (they were scanned out of the last dock). Otherwise the call is rejected.
+The operator confirms that the goods of one `DROPOFF` stop whose location is a store were handed over, with `POST /dock-tasks/confirm { routeId, locationId, type: 'DROPOFF' }`. There is no barcode scan at the store and no photo. Every expected item of that stop's legs must already be `IN_TRANSIT` on its leg (they were scanned out of the last dock). Otherwise the call is rejected.
 
 Handing over at the store is not a scan either: **no `DockTask` is written**. The request publishes `dock.item.handled` with `action: MANUAL_DELIVERY` and no `taskId` for every expected item. No next pair follows.
 
-The consumer then sets the item to `DELIVERED` (`currentLocationId` store B, `currentLegId` removed), the row's `arrivedAt`, the destination stop and the route to `COMPLETED`, the last leg to `DELIVERED`, and that leg's `DROPOFF` point to `COMPLETED`. The root's `DROPOFF` point is `COMPLETED`. The root itself is `DELIVERED` only when no item of the booking is `EXCEPTION` (§6).
+The consumer then sets the item to `DELIVERED` (`currentLocationId` the store, `currentLegId` removed), the stop to `COMPLETED`, the route to `COMPLETED` when every stop is `COMPLETED` or `FAILED`, the leg to `DELIVERED`, and the leg's `DROPOFF` point to `COMPLETED`. The root's `DROPOFF` point is `COMPLETED`. The root itself is `DELIVERED` only when no item of the booking is `EXCEPTION` (§6).
 
 ### 4.6 Photograph an item
 
@@ -198,15 +194,15 @@ Until the scan task of the pair is also `COMPLETED`, the item is unchanged, no n
 
 The request publishes `dock.item.handled` with an `action`, the `taskId` that decided it (the scan task of a pair, or the missing task; none for a pickup or a delivery), and the item, route, location, leg, and root ids. The three services read only that message and the data of their own module.
 
-| `action` | Item `status` | Item `currentLocationId` | Item `currentLegId` | Route row mark |
-| --- | --- | --- | --- | --- |
-| `MANUAL_PICKUP` | `IN_TRANSIT` | unchanged | the leg | `leftAt` |
-| `SCAN_INBOUND` | `AT_DOCK` | the task's location | removed | `arrivedAt` |
-| `SCAN_OUTBOUND` | `IN_TRANSIT` | unchanged | the leg | `leftAt` |
-| `MANUAL_DELIVERY` | `DELIVERED` | the task's location | removed | `arrivedAt` |
-| `MISSING` | `EXCEPTION` | unchanged | unchanged | `missingLocationId` the task's location |
+| `action` | Item `status` | Item `currentLocationId` | Item `currentLegId` |
+| --- | --- | --- | --- |
+| `MANUAL_PICKUP` | `IN_TRANSIT` | unchanged | the leg |
+| `SCAN_INBOUND` | `AT_DOCK` | the task's location | removed |
+| `SCAN_OUTBOUND` | `IN_TRANSIT` | unchanged | the leg |
+| `MANUAL_DELIVERY` | `DELIVERED` | the task's location | removed |
+| `MISSING` | `EXCEPTION` | unchanged | unchanged |
 
-The route row marks are written by `RoutesService` when the consumer runs, never by a request.
+The route writes no row mark: it computes the stop from the DockTasks the consumer passes in (§6).
 
 **The item never goes backwards.** `ItemsService` writes the item only from the state the action expects. A message that arrives twice, or late after the item has moved on, matches nothing and is skipped without an error:
 
@@ -224,33 +220,38 @@ The request that completes an action (§3) creates the next pair before it publi
 
 | Action that just committed | Next pair (scan task + `PHOTO` task) | `routeId` | `locationId` | Leg fields |
 | --- | --- | --- | --- | --- |
-| Pickup at store A | `SCAN_INBOUND` + `PHOTO` | The store–dock route | Dock A' | `shipmentId` and `inboundLegId` = leg A → A' |
-| Scan in at dock A', and a later leg exists | `SCAN_OUTBOUND` + `PHOTO` | The route of the next leg (the shared dock–dock route, or the dock–store route when there is no middle leg) | Dock A', the dock the item is in | `shipmentId` and `outboundLegId` = that next leg |
-| Scan out at dock A' toward dock B' | `SCAN_INBOUND` + `PHOTO` | The same dock–dock route | Dock B' | `shipmentId` and `inboundLegId` = leg A' → B' |
-| Scan in at dock B' | `SCAN_OUTBOUND` + `PHOTO` | The dock–store route | Dock B' | `shipmentId` and `outboundLegId` = leg B' → B |
-| Scan out at dock B' toward store B | None. The store is confirmed manually. | | | |
+| Manual pickup or scan out of leg L, and L's destination is a dock | `SCAN_INBOUND` + `PHOTO` | The route of L | The dock at L's point 2 | `shipmentId` and `inboundLegId` = L |
+| Scan in of leg L at dock D, and a later leg exists | `SCAN_OUTBOUND` + `PHOTO` | The route of the next leg | Dock D, the dock the item is in | `shipmentId` and `outboundLegId` = that next leg |
+| Manual pickup or scan out of leg L, and L's destination is a store | None. The store is confirmed manually. | | | |
+| Scan in at dock D and no later leg exists | None | | | |
 | Mark missing | None | | | |
 | Confirm delivery | None | | | |
 | Scan or photo alone, pair not complete | None | | | |
 | Assign a barcode | None. The item gains `barcode`. | | | |
 
-The next leg and the route that carries it come from `ShipmentsService` and `RoutesService`; `DockTasksService` does not read their collections.
+The next pair is chosen from the **leg's own ends**, not from the first and last stop of the route: after the scan-in of leg L, the next leg (the one that starts at this dock) and its route come from `ShipmentsService` and `RoutesService`; after a pickup or scan-out of L, the destination is L's delivery point 2. `DockTasksService` does not read their collections.
 
 A pair is inserted only if the item has no non-deleted task, in any status, with the same `type`, `routeId`, and `locationId`. A request that is repeated, and two requests that finish the two tasks of a pair at the same moment, must not create a second pair, and must not create a pair again after the first one was completed.
 
 `shipmentId` on a DockTask is the leg this task is about, and that leg is one of the route's `shipmentIds`. `SCAN_INBOUND` always has `inboundLegId` set to that leg and `outboundLegId` null. `SCAN_OUTBOUND` always has `outboundLegId` set and `inboundLegId` null. A `PHOTO` task copies `shipmentId`, `inboundLegId`, and `outboundLegId` from its scan task. `EXCEPTION` copies the leg ids of the task it closed.
 
-## 6. How a leg and the root get their status
+## 6. Status rules
 
-The shipments consumer (`ShipmentStatusService`) sets a leg from that leg's own items. Items in `EXCEPTION` are left out of the "all items" checks. They do not hold the other items back.
+Statuses are computed, never marked. Every change of a Shipment, Route or RouteStop status goes through the one status-log helper, so each change is also one entry of its `statusChangeLog`, and a retried message adds nothing.
+
+**Where an item is on its path.** A booking's path is its root `deliveryInfos` sorted by `sequence`: points 0..n. Leg i goes from point i to point i+1, and the legs chain. A pure function gives the **position** of an item: `CREATED` is 0; `IN_TRANSIT` on leg j (`Item.currentLegId` is `childrenIds[j]`) is j + 0.5; `AT_DOCK` or `DELIVERED` at path point p (`Item.currentLocationId`) is p. `EXCEPTION` items are left out everywhere. For leg i, an item has **left the origin** when its position is above i, and **reached the destination** when it is at least i + 1.
+
+**Leg.** The shipments consumer (`ShipmentStatusService`) sets a leg from the positions of the items. It no longer reads route stops. Statuses only move forward.
 
 | Condition | Leg status |
 | --- | --- |
-| Every item of the leg is `EXCEPTION` | `EXCEPTION` |
-| Every item that is not `EXCEPTION` is `DELIVERED` | `DELIVERED` |
-| Every item that is not `EXCEPTION` is `AT_DOCK` at this leg's destination | `AT_DOCK` |
+| Rows exist and every item of the leg is `EXCEPTION` | `EXCEPTION` |
+| Every item that is not `EXCEPTION` has reached the destination, and the destination point is a `DROPOFF` | `DELIVERED` |
+| Every item that is not `EXCEPTION` has reached the destination, otherwise | `AT_DOCK` |
 | Any item that is not `EXCEPTION` is `IN_TRANSIT` on this leg | `IN_TRANSIT` |
 | Otherwise | `CREATED` |
+
+A leg's point 1 and point 2 follow the counts above: point 1 is `PENDING` when no item has left, `PROCESSING` when some have, `COMPLETED` when every non-exception item has. Point 2 does the same with "reached".
 
 The root is one status for the whole booking:
 
@@ -264,25 +265,36 @@ The root is one status for the whole booking:
 
 A booking can therefore be `EXCEPTION` while some of its items are still moving or already `DELIVERED`. The item rows are what show which packages continued. The root status is the signal that the booking needs attention.
 
-Delivery points on the root follow the same hops. A point becomes `PROCESSING` when its leg has started that hop and `COMPLETED` when the leg has finished it. `actualWindow.from` is set the first time the point leaves `PENDING`. `actualWindow.to` is set when the point becomes `COMPLETED`. Points of later hops stay `PENDING`.
+**Root points** are computed from the same positions. Root point 0 (the pickup) follows "left" (position above 0). Root point p, from 1 on, follows "reached" (position at least p). A point is `PENDING` when no active item qualifies, `PROCESSING` when some do, and `COMPLETED` when all do. `actualWindow.from` is set the first time a point leaves `PENDING`, and `actualWindow.to` when it becomes `COMPLETED`.
+
+**Stop.** `RoutesService.applyHandled(event, progress)` sets the stop of the event, that is the stop identified by the route, the location and the stop type. The consumer in `dock-tasks`, which owns DockTask, supplies `progress`: `{ handledItemIds, missingItemIds, confirmed }`.
+
+- At a dock stop, an item is **handled** when its scan task (`SCAN_OUTBOUND` at a `PICKUP` stop, `SCAN_INBOUND` at a `DROPOFF` stop) and its `PHOTO` task for this route and location are both `COMPLETED` and not closed by `MISSING`. `missingItemIds` are the items with a `COMPLETED` `EXCEPTION` task (`errorCode: MISSING`) for this route and location.
+- At a store stop there are no tasks. A `MANUAL_PICKUP` or `MANUAL_DELIVERY` means `confirmed: true`, and the stop becomes `COMPLETED`, since the confirm handles the whole stop at once.
+- At a dock stop, **expected** is every row of the stop's legs whose item is not `EXCEPTION`. The stop is **touched** when some item is handled or missing. Not touched is `PENDING`. Touched, with every expected item handled, is `COMPLETED`. Otherwise `PROCESSING`.
+- A stop never moves backwards. A `FAILED` stop is never overwritten.
+
+**Route.** When every stop is `COMPLETED` or `FAILED`, the route is `COMPLETED` and `actualWindow.to` is now. Otherwise, when any stop is not `PENDING`, it is `IN_PROGRESS` and `actualWindow.from` is now if it was empty. Otherwise it is `PLANNED`. The route never moves backwards. The stops and the route are saved in one `route.save()`.
+
+**`FAILED`.** Only the operator sets it, with `failStops` on `PUT /routes/:id` ([`business-workflows.md` §5](./business-workflows.md#5-routing)), on any non-deleted route and on a stop that is not already `COMPLETED` or `FAILED`. The route status is then recomputed. A `FAILED` stop or route does **not** block a scan, a photo, a missing item or a confirm: it only holds a status.
 
 Statuses do not move backwards. A second run of the same message writes the same values.
 
 ## 7. Worked example
 
-One booking, two boxes, different provinces. Both boxes stay together until box 2 is marked missing at dock A'. Each "Scan in" and "Scan out" row is the moment both tasks of that item's pair (scan and photo) are `COMPLETED`, in either order, and the consumer has run. One task alone changes none of these cells.
+One booking, two boxes, different provinces, each leg on its own route. Both boxes stay together until box 2 is marked missing at dock A'. Each "Scan in" and "Scan out" row is the moment both tasks of that item's pair (scan and photo) are `COMPLETED`, in either order, and the consumer has run. One task alone changes none of these cells.
 
 | Step | Box 1 | Box 2 | Route of this step | Leg of this step | Root |
 | --- | --- | --- | --- | --- | --- |
-| Booked | `CREATED` at store A | `CREATED` at store A | All three `PLANNED` | All `CREATED` | `CREATED` |
-| Confirm pickup | `IN_TRANSIT` on leg 1 | `IN_TRANSIT` on leg 1 | Store–dock `IN_PROGRESS`, store stop `COMPLETED` | Leg 1 `IN_TRANSIT` | `IN_TRANSIT` |
-| Scan in box 1 at A' | `AT_DOCK` at A' | still `IN_TRANSIT` | Destination stop `PROCESSING` | Leg 1 stays `IN_TRANSIT` | `IN_TRANSIT` |
-| Scan in box 2 at A' | `AT_DOCK` at A' | `AT_DOCK` at A' | Store–dock `COMPLETED` | Leg 1 `AT_DOCK` | `AT_DOCK` |
-| Scan out box 1 at A' | `IN_TRANSIT` on leg 2 | `AT_DOCK` at A', outbound pair still `PENDING` | Shared route `IN_PROGRESS`, origin stop `PROCESSING`. No new booking can join. | Leg 2 `IN_TRANSIT` | `IN_TRANSIT` |
-| Mark box 2 missing | unchanged | `EXCEPTION`, still last seen at A' | Origin stop `COMPLETED` because every expected item is now handled. Box 2 is no longer expected. | Leg 2 stays `IN_TRANSIT` | `EXCEPTION` |
-| Scan in box 1 at B' | `AT_DOCK` at B' | `EXCEPTION` | Shared route `COMPLETED` | Leg 2 `AT_DOCK` | `EXCEPTION` |
-| Scan out box 1 at B' | `IN_TRANSIT` on leg 3 | `EXCEPTION` | Dock–store route `IN_PROGRESS` | Leg 3 `IN_TRANSIT` | `EXCEPTION` |
-| Confirm delivery | `DELIVERED` at store B | `EXCEPTION` | Dock–store route `COMPLETED` | Leg 3 `DELIVERED` | `EXCEPTION` |
+| Booked | `CREATED` at store A | `CREATED` at store A | Three routes, one per leg, all `PLANNED` | All `CREATED` | `CREATED` |
+| Confirm pickup | `IN_TRANSIT` on leg 1 | `IN_TRANSIT` on leg 1 | Leg 1 route `IN_PROGRESS`, `PICKUP` stop at the store `COMPLETED` | Leg 1 `IN_TRANSIT` | `IN_TRANSIT` |
+| Scan in box 1 at A' | `AT_DOCK` at A' | still `IN_TRANSIT` | `DROPOFF` stop at A' `PROCESSING` | Leg 1 stays `IN_TRANSIT` | `IN_TRANSIT` |
+| Scan in box 2 at A' | `AT_DOCK` at A' | `AT_DOCK` at A' | `DROPOFF` stop at A' `COMPLETED`, leg 1 route `COMPLETED` | Leg 1 `AT_DOCK` | `AT_DOCK` |
+| Scan out box 1 at A' | `IN_TRANSIT` on leg 2 | `AT_DOCK` at A', outbound pair still `PENDING` | Leg 2 route `IN_PROGRESS`, `PICKUP` stop at A' `PROCESSING`. No leg can join it any more. | Leg 2 `IN_TRANSIT` | `IN_TRANSIT` |
+| Mark box 2 missing | unchanged | `EXCEPTION`, still last seen at A' | `PICKUP` stop at A' `COMPLETED` because every expected item is now handled. Box 2 is no longer expected. | Leg 2 stays `IN_TRANSIT` | `EXCEPTION` |
+| Scan in box 1 at B' | `AT_DOCK` at B' | `EXCEPTION` | `DROPOFF` stop at B' `COMPLETED`, leg 2 route `COMPLETED` | Leg 2 `AT_DOCK` | `EXCEPTION` |
+| Scan out box 1 at B' | `IN_TRANSIT` on leg 3 | `EXCEPTION` | Leg 3 route `IN_PROGRESS`, `PICKUP` stop at B' `COMPLETED` | Leg 3 `IN_TRANSIT` | `EXCEPTION` |
+| Confirm delivery | `DELIVERED` at store B | `EXCEPTION` | `DROPOFF` stop at the store `COMPLETED`, leg 3 route `COMPLETED` | Leg 3 `DELIVERED` | `EXCEPTION` |
 
 If box 2 had also been delivered, the root at the last row would be `DELIVERED`.
 
@@ -330,8 +342,9 @@ The broker is part of local infrastructure: RabbitMQ on `127.0.0.1:5673`, manage
 
 - It does not scan at the store. Pickup and delivery are the two manual confirmations.
 - It does not create tasks at booking time.
-- It does not move a missed item onto the next slot by itself.
-- It does not change `driverName` or `vehiclePlate`. A request does not write the route. The marks `leftAt`, `arrivedAt`, and `missingLocationId` on a route row are written only by `RoutesService` when the consumer runs. Assigning a barcode writes only the Item.
+- It does not move a missed item onto another route by itself.
+- It does not change `driverName` or `vehiclePlate`. A request does not write the route; `RoutesService` writes it when the consumer runs. Assigning a barcode writes only the Item.
+- It does not stop a scan, a photo, a missing item or a confirm because a stop or a route is `FAILED`.
 - It does not accept a barcode on a booking, and it does not replace a barcode that is already set.
 - It does not accept an anonymous caller. Every dock action requires a token with a dock role, and `performedBy` is the caller's id. Only a route's `createdBy`, written at booking, is still the placeholder ULID.
 - It does not store a photo on the scan task, and it does not use an object store. A `PHOTO` task stores `metadata.podPath` as a local path (§4.6).
@@ -347,8 +360,8 @@ The broker is part of local infrastructure: RabbitMQ on `127.0.0.1:5673`, manage
 - Put the dock actions in the dock-tasks module, with the one function that finishes every action (check the pair, create the next pair, publish). Put the one consumer, `ItemHandledConsumer`, next to them; it calls `ItemsService`, `RoutesService`, and `ShipmentStatusService`. Put `RabbitMqService`, the queue and routing-key names, and the event type in the `messaging` module. Do not add a generic event bus, a repository layer, or a task factory.
 - The scan request returns after it completed the scan task and, when the pair is complete, created the next pair and attempted the publish. The photo request returns after the file was stored, the `PHOTO` task was completed, and the same check ran. The assign request returns after `ItemsService` and `RoutesService` stored the code and publishes nothing. None of them updates an item, a route, or a shipment.
 - Reject a scan whose task is not a `PENDING` scan task, or whose barcode is not the barcode of the task's own item. Reject a photo unless its task is a `PHOTO` task. A `COMPLETED` scan or photo task is accepted and only checks the pair again.
-- Reject confirm-pickup unless the route is `PLANNED` and is a store–dock route. Reject confirm-delivery unless every expected item of that dock–store route is `IN_TRANSIT` on the last leg.
-- Keep Swagger on the new endpoints, and add the tests around the tables in §4 and §6: one item does not complete a shared route; a missing item lets the other items leave; the root becomes `EXCEPTION`; scan then photo and photo then scan commit the same result; a scan or photo repeated, or a message delivered twice, does not create a second pair or move a status backwards; one task of a pair alone changes nothing.
+- Reject confirm unless the stop `(routeId, locationId, type)` exists and its location is a store. Reject a pickup unless the route is `PLANNED`. Reject a delivery unless every expected item of that stop's legs is `IN_TRANSIT` on its leg.
+- Keep Swagger on the new endpoints, and add the tests around the tables in §4 and §6: one item does not complete a stop that has other legs; a missing item lets the other items leave; the root becomes `EXCEPTION`; scan then photo and photo then scan commit the same result; a scan or photo repeated, or a message delivered twice, does not create a second pair or move a status backwards; one task of a pair alone changes nothing.
 - Update this file if an implementation has to deviate from it.
 
 ## 11. Implementation
@@ -357,7 +370,7 @@ The backend implements this flow. Each endpoint requires a token (`401` without 
 
 | Endpoint | Roles | Body | Published |
 | --- | --- | --- | --- |
-| `POST /dock-tasks/confirm` | `SYS_ADMIN`, `DOCK_MANAGER` | `{ routeId }` | `dock.item.handled` per item. A route that starts at a store is picked up (`MANUAL_PICKUP`, §4.1): no task is written and the scan-in and photo pair is created. A route that ends at a store is delivered (`MANUAL_DELIVERY`, §4.5): no task is written. |
+| `POST /dock-tasks/confirm` | `SYS_ADMIN`, `DOCK_MANAGER` | `{ routeId, locationId, type }`, `type` is `PICKUP` or `DROPOFF` | `dock.item.handled` per item. A `PICKUP` stop at a store is picked up (`MANUAL_PICKUP`, §4.1): no task is written and the scan-in and photo pair is created. A `DROPOFF` stop at a store is delivered (`MANUAL_DELIVERY`, §4.5): no task is written. |
 | `POST /dock-tasks/barcode` | `SYS_ADMIN`, `DOCK_OPERATOR` | `{ taskId }`, the `PENDING` `SCAN_INBOUND` task | none. Sets `barcode` when the item has none. Returns the existing value otherwise. |
 | `POST /dock-tasks/scan` | `SYS_ADMIN`, `DOCK_OPERATOR` | JSON: `taskId`, `barcode`. No photo. | `dock.item.handled` when the `PHOTO` task of the pair is already `COMPLETED` |
 | `POST /dock-tasks/photo` | `SYS_ADMIN`, `DOCK_OPERATOR` | multipart: `taskId` (the `PHOTO` task), file `photo` | `dock.item.handled` when the scan task of the pair is already `COMPLETED` |
@@ -370,58 +383,56 @@ Assign answers `200` with `{ barcode }`. Confirm, scan, photo, and missing answe
 
 **What the code adds to §4.**
 
-- Confirm looks at the two ends of the route: a store at the origin means pickup, a store at the destination means delivery, and a route with a store at neither end is `409` ("has no store at either end"). Pickup takes the route's items that are still `CREATED`. A retried pickup therefore skips the items it already took, and answers `409` when none is left.
+- Confirm looks up the stop `(locationId, type)` on the route: an unknown stop is `404`, and a stop whose location is not a `STORE` is `409`. A `PICKUP` stop takes the items of that stop's legs that are still `CREATED`. A retried pickup therefore skips the items it already took, and answers `409` when none is left.
 - Assign: the task must be a non-deleted `PENDING` `SCAN_INBOUND` (`404` otherwise). An item that already has `barcode` is returned as it is. An empty one receives `B-<nnnn>-<MMYY>`, which `ItemsService` stores on the Item. The routes read it from there. A duplicate barcode is `409` and the item stays empty. The call publishes nothing.
 - Scan: a task that is not a non-deleted `SCAN_INBOUND` or `SCAN_OUTBOUND` is `404`. A barcode that is not the barcode of the task's item is `409`, and an item with no barcode yet is `404`. A task whose item is already `EXCEPTION` is `409`. A `COMPLETED` task is not rejected: it is left as it is and the pair is checked again. The call writes no file and does not change the item.
 - Photo (§4.6): the photo is checked first (`400` when it is missing or not a JPEG or PNG, `413` above 10 MB). The call then checks the broker (`503` before any write) and the task (`404` unless it is a non-deleted `PHOTO`). For a `PENDING` task the file is written, then the task is completed; the file is removed again if the update fails. For a `COMPLETED` task no file is written and the pair is checked again.
-- Missing: `DOCK_OPERATOR` is allowed, with `SYS_ADMIN` and `DOCK_MANAGER`. The Location must be a stop of the route and the item must have a row on the route (`404`). An item that is already `EXCEPTION` or `DELIVERED` is `409`. When the item has no open task there, the leg ids follow the stop: the destination stop sets `inboundLegId`, the origin stop sets `outboundLegId`.
-- Delivery answers `409` when an expected item is not `IN_TRANSIT` on its leg yet, and also when the route has no expected item left.
+- Missing: `DOCK_OPERATOR` is allowed, with `SYS_ADMIN` and `DOCK_MANAGER`. The Location must be a stop of the route and the item must have a row on the route (`404`). An item that is already `EXCEPTION` or `DELIVERED` is `409`. When the item has no open task there, the leg ids follow the stop: a `DROPOFF` stop sets `inboundLegId`, a `PICKUP` stop sets `outboundLegId`.
+- Delivery answers `409` when an expected item is not `IN_TRANSIT` on its leg yet, and also when the stop has no expected item left.
 - If the publish fails after the writes, the request answers `503`. The task is saved; repeating the request publishes (§3, §8).
 
 **How the three services read §4 and §6.** Each works from the message and from its own module's data, so running a message twice writes the same values.
 
 - `ItemsService.applyHandled` sets the item as in §4.7.
-- `RoutesService.applyHandled` sets the mark on the row of `itemId` and `legId` and reads the items' `EXCEPTION` state through `ItemsService`. A stop stays `PENDING` until it is touched: a row has `leftAt` (origin) or `arrivedAt` (destination) there, or `missingLocationId` is the stop. It is `COMPLETED` when every expected row is handled there, otherwise `PROCESSING`. The route leaves `PLANNED` only when a row has really left its origin or arrived at its destination. A missing mark alone does not start a route. The route is `COMPLETED` when its destination stop is.
-- `ShipmentStatusService.apply` recomputes every leg of the route `routeId` (a shared route has many) and the roots of those legs, from the route (read through `RoutesService`: row marks, stop statuses and windows) and the items (read through `ItemsService`). "`AT_DOCK` at this leg's destination" (§6) means the row has `arrivedAt` for this leg. An item that has already left on the next leg still counts as arrived, so leg 1 stays `AT_DOCK` while its items travel on. When the destination is the booking's `DROPOFF` point, the arrival is the manual delivery and the leg becomes `DELIVERED`.
-- A leg's origin point follows the route's origin stop once one of its items has left. Its destination point stays `PENDING` until every non-exception item of the leg has arrived, and is then `COMPLETED`.
-- A root point at one of the route's stops follows that stop once an item of this booking has left or arrived there. On a shared route it therefore completes with the stop, which is never earlier than the moment every item of the booking has been handled there.
-- The root follows the table in §6 with one reading of "forward": `IN_TRANSIT` and `AT_DOCK` alternate hop by hop, while `EXCEPTION` and `DELIVERED` are never left and `CREATED` is never returned to.
+- `RoutesService.applyHandled(event, progress)` sets the stop of the event and the route as in §6, from `progress` (built by the consumer from the DockTasks) and the items' `EXCEPTION` state read through `ItemsService`. It writes no row mark. The stops and the route are saved in one `route.save()`.
+- `ShipmentStatusService.apply` recomputes every leg of the route `routeId` and the roots of those legs from the items only (read through `ItemsService`), using the item path position of §6. It does not read the route's stops or rows.
+- The root follows the table in §6 with one reading of "forward": `IN_TRANSIT` and `AT_DOCK` alternate hop by hop, while `EXCEPTION` and `DELIVERED` are never left and `CREATED` is never returned to. Each change is logged by the status-log helper.
 - A message that names an item, a leg, or a route that is not on the route fails the consumer. It goes through the retry and the dead-letter path of §8.
 
 ## 12. Dock desk
 
 A person works at one cross-dock. The route list is how they find a trip. The dock desk is where they handle the goods of that trip at their own dock. The dock list and the work page are built. The work page lists every item still to handle, barcode included, then matches a barcode and takes the photo; when both are done the item is committed. `DOCK_OPERATOR` may scan, photograph, and mark missing. This section does not add a collection.
 
-**Which routes belong to a dock.** A route has two stops. At location L:
+**Which routes belong to a dock.** A route has stops. At location L:
 
-- Inbound: `toLocationId` is L. The work here is scan in (§4.2).
-- Outbound: `fromLocationId` is L. The work here is scan out (§4.3).
+- Inbound: the route has a `DROPOFF` stop at L. The work here is scan in (§4.2).
+- Outbound: the route has a `PICKUP` stop at L. The work here is scan out (§4.3).
 
-A dock–dock route is outbound at its origin dock and inbound at its destination dock. Confirm pickup and confirm delivery happen at the stores, so they stay on the route page. They are not actions of the dock desk.
+A route that passes through L may have both stops at L. Confirm pickup and confirm delivery happen at the stores, so they stay on the route page. They are not actions of the dock desk.
 
-The dock desk has no endpoint of its own. It asks `GET /routes` with one more filter: `toLocationId=L` for the inbound routes of the dock L, `fromLocationId=L` for its outbound routes. The other filters are the ones of the route list: `status`, `routeNumber`, `serviceDate`, `slot`, `page`, `limit`. Sort stays `appointment.from` ascending, then `id`. A Location that is not a cross-dock is not an error: nothing matches. Like the rest of `GET /routes`, the list is public.
+The dock desk has no endpoint of its own. It asks `GET /routes` with `stopLocationId=L` and `stopType=DROPOFF` for the inbound routes of the dock L, and `stopType=PICKUP` for its outbound routes. The other filters are the ones of the route list: `status`, `routeNumber`, `page`, `limit`. Sort stays `appointment.from` ascending, then `id`. A Location that is not a cross-dock, or an unknown one, is not an error: the page is empty. Like the rest of `GET /routes`, the list is public.
 
-Each row is a route summary. Beside `id`, `routeNumber`, `status`, `serviceDate`, `slot`, `appointment` and `shipmentCount` (`shipmentIds.length`), it has the two ends `from` (stop 1) and `to` (stop 2). Each end is `{ id, name, type, province, stopStatus, pendingTaskCount }`:
+Each row is a route summary. Beside `id`, `routeNumber`, `status`, `appointment` and `shipmentCount` (`shipmentIds.length`), it has `stops`, ordered by `sequence`. Each stop is `{ sequence, type, locationId, locationName, status, pendingTaskCount }`:
 
-| End field | Meaning |
+| Stop field | Meaning |
 | --- | --- |
-| `id`, `name`, `type`, `province` | The Location. A missing Location keeps its id and has null name, type and province. |
-| `stopStatus` | Status of the route stop at this Location (`PENDING` when the route has no stop there). |
+| `locationId`, `locationName` | The Location. A missing Location keeps its id and has a null name. |
+| `status` | Status of the stop. |
 | `pendingTaskCount` | Non-deleted `PENDING` dock tasks of this route at this Location. |
 
-The dock row is derived by the screen from the end that is the dock L. Inbound (L is `to`): the other end is `from`, and `stopStatus` and `pendingTaskCount` are those of `to`. Outbound (L is `from`): the other end is `to`, and they are those of `from`.
+The dock row is derived by the screen from the stop that is at the dock L with the asked type: its `status` and `pendingTaskCount` are the dock's work, and the other stops show where the route goes.
 
 The Locations of the page are loaded with one `find({ id: { $in } })`. The pending counts are loaded with one query grouped by `routeId` and `locationId`, using the index on `routeId`, `locationId`, and `status`. No scan behavior changes.
 
-**Screen.** `/docks` lists `CROSS_DOCK` locations from `GET /locations?type=CROSS_DOCK`. `/docks/:locationId` shows the inbound list (`GET /routes?toLocationId=`) and the outbound list (`GET /routes?fromLocationId=`). A row opens `/docks/:locationId/routes/:routeId?direction=inbound` or `outbound`; this `direction` is only a parameter of the screen's own URL, it tells the work page which end of the route is the dock, and it is not sent to the API.
+**Screen.** `/docks` lists `CROSS_DOCK` locations from `GET /locations?type=CROSS_DOCK`. `/docks/:locationId` shows the inbound list (`GET /routes?stopLocationId=&stopType=DROPOFF`) and the outbound list (`GET /routes?stopLocationId=&stopType=PICKUP`). A row opens `/docks/:locationId/routes/:routeId?direction=inbound` or `outbound`; this `direction` is only a parameter of the screen's own URL, it tells the work page which stop of the route is the dock, and it is not sent to the API.
 
 The work page is where a dock handles one route. Each call carries the id of the task it works on (`taskId`), not a route and a barcode to be matched to a task. It calls `POST /dock-tasks/barcode`, `POST /dock-tasks/scan`, `POST /dock-tasks/photo`, and `POST /dock-tasks/missing`. It does not call pickup or delivery. Confirm pickup and confirm delivery stay on the route detail. Scan-in and scan-out stay on this page. The printed label is produced in the browser and is not uploaded.
 
-- The heading is the route number, the direction, the other end, and `stopStatus`.
+- The heading is the route number, the direction, and the status of the stop at the dock.
 - When the logged-in user is `SYS_ADMIN`, `DOCK_MANAGER`, or `DOCK_OPERATOR`, the page loads `GET /routes/:id` and, once, `GET /dock-tasks` (all statuses together). Anyone else sees the heading and the text that they cannot work this dock. Those requests are not sent.
 - `SYS_ADMIN` and `DOCK_OPERATOR` get the **Assign & scan** and **Scan in / Scan out** tiles, the **Photo** tile, the barcode camera, the typed barcode, the photo camera, Bulk scan, and the **Missing** tile. `DOCK_MANAGER` sees the cards, Reprint, and the **Missing** tile; its scan and photo tiles are disabled, and it has no camera or Bulk scan. Pickup and delivery stay off this page.
 - Under the heading, one progress line counts the items of this route at this dock: to label, to scan, photo due, done. An item is "to scan" while its scan task is `PENDING`, and "photo due" while its `PHOTO` task is `PENDING`; both can be true at once. "Done" counts finished and missing items. No second progress for shipments.
-- **Cards.** The page is a list of shipment cards, one per leg shipment of the route that has an item here, in the order of `shipmentIds`. A card header is a numbered badge (1, 2, …), the shipment code, and the item count. Under it are two label/value lines: **Customer** (the booking's customer name, "–" when unknown) and **Last stop** (the name and province of the booking's final drop-off store, "–" when unknown). `GET /routes/:id` gives both on each shipment: `customerName` and `lastStop` `{ id, name, address }`. A thin rule separates the header from the item rows. No ULID is shown.
+- **Cards.** The page is a list of shipment cards, one per leg shipment of the route that has an item at this stop, in the order of `shipmentIds`. A card header is a numbered badge (1, 2, …), the shipment code, and the item count. Under it are two label/value lines: **Customer** (the booking's customer name, "–" when unknown) and **Last stop** (the name and province of the booking's final drop-off store, "–" when unknown). `GET /routes/:id` gives both on each shipment: `customerName` and `lastStop` `{ id, name, address }`. A thin rule separates the header from the item rows. No ULID is shown.
 - **Item rows.** Each row is one item: its code in bold, a muted line with description, unit, and weight, the barcode in a monospace font with a small **Reprint** link when it has one (no API call), and three square tiles. The tiles sit on the right of the row from 640px up and in a three-column grid under the item text below that. A row is the pair of one item: its scan task and its `PHOTO` task, found in `GET /dock-tasks` by the same `itemId`.
 - **Tiles.** Each tile has a caption above it and an icon in it. A tile to do has a dashed border and a red dot. A tile that is done has a solid green border and a check, has no dot, and is disabled. The size of a tile does not change with its state, and it is at least 56px high.
   - The first tile is **Scan in** (inbound) or **Scan out** (outbound), and it is **Assign & scan** while an inbound item has no barcode yet. It is done when the scan task is `COMPLETED`.
@@ -434,5 +445,5 @@ The work page is where a dock handles one route. Each call carries the id of the
 - The scanner is closed until a scan starts. When it is open it is the first block under the heading, full width of the page, before the cards. The video and the photo preview use the full width (`max-width` is not 480px on this page). **Can't scan** sits on that block and replaces the video with one text field. **Done** closes the scanner. One camera runs at a time. Leaving the page stops every track.
 - **Scan in / Scan out** accepts only that row's barcode. **Bulk scan** is a bar fixed to the bottom of the page, labeled "Bulk scan in" or "Bulk scan out", shown only when some row has a `PENDING` scan task and a barcode, and the user may scan. It opens the same full-width scanner and leaves it open. Each code is matched only to such a row of this route. A match sends `POST /dock-tasks/scan` with the id of that item's scan task and checks that row's first tile. Any other code shows "Not on this route" and does not write. The same code within one second is ignored. Bulk scan does not assign a barcode and does not take a photo.
 - `201` from a scan checks the first tile and does not reload stop status on its own. `401`, `403`, `400`, `404`, `409`, and `503` leave the cards as they were and show the error on the scanner. After an error the camera stays closed until **Scan again**, except during bulk scan, where it stays open so the next item can be read.
-- **Photo** uses the same top block. There is no **Skip**. The shutter makes an `image/jpeg` blob. The preview offers **Retake** and **Save**. Save sends `POST /dock-tasks/photo` with the `PHOTO` task's id. `201` completes only that task and checks the **Photo** tile. When that finishes the item, the request has already created the next pair, and the `201` lists it in `pendingTasks`; the page also reloads `GET /dock-tasks`, so the next pair shows even if the answer is ignored. The statuses come from the consumer a moment later: the reload that follows a `201` that finishes an item, or marks missing, repeats every 500 ms, at most six times, and refreshes `GET /dock-tasks` as well as `stopStatus`; it stops when `stopStatus` changes. The page does not write a status itself.
+- **Photo** uses the same top block. There is no **Skip**. The shutter makes an `image/jpeg` blob. The preview offers **Retake** and **Save**. Save sends `POST /dock-tasks/photo` with the `PHOTO` task's id. `201` completes only that task and checks the **Photo** tile. When that finishes the item, the request has already created the next pair, and the `201` lists it in `pendingTasks`; the page also reloads `GET /dock-tasks`, so the next pair shows even if the answer is ignored. The statuses come from the consumer a moment later: the reload that follows a `201` that finishes an item, or marks missing, repeats every 500 ms, at most six times, and refreshes `GET /dock-tasks` as well as the stop status; it stops when the stop status changes. The page does not write a status itself.
 - **Missing** opens one note inside that row. One note is open at a time. Save sends `POST /dock-tasks/missing`. The note is required. `201` turns the row into a "Missing" row and reloads the same way. An item with no barcode can still be marked missing. A finished item cannot.

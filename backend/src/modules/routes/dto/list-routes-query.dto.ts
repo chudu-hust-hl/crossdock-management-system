@@ -1,20 +1,20 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsEnum,
+  IsIn,
   IsNotEmpty,
   IsOptional,
   IsString,
-  Matches,
 } from 'class-validator';
 import { IsUlid } from '../../../common/decorators/is-ulid.decorator';
 import { Trim } from '../../../common/decorators/trim.decorator';
+import { DeliveryPointType } from '../../../common/enums/delivery-point-type.enum';
 import { PaginationQueryDto } from '../../../common/dto/pagination-query.dto';
-import { RouteSlot } from '../enums/route-slot.enum';
 import { RouteStatus } from '../enums/route-status.enum';
 
 /**
- * Filters and paging of `GET /routes`. A dock screen asks for `toLocationId` (inbound)
- * or `fromLocationId` (outbound).
+ * Filters and paging of `GET /routes`. A dock screen asks for the routes with a stop at
+ * its Location: `stopLocationId`, and `stopType` DROPOFF (inbound) or PICKUP (outbound).
  * Sort is fixed: `appointment.from` ascending, then `id`.
  */
 export class ListRoutesQueryDto extends PaginationQueryDto {
@@ -34,33 +34,18 @@ export class ListRoutesQueryDto extends PaginationQueryDto {
   routeNumber?: string;
 
   @ApiPropertyOptional({
-    description: 'Exact service date, `YYYY-MM-DD` (Vietnam calendar day).',
-    example: '2026-11-18',
-  })
-  @IsOptional()
-  @Trim()
-  @IsString()
-  @Matches(/^\d{4}-\d{2}-\d{2}$/)
-  serviceDate?: string;
-
-  @ApiPropertyOptional({ enum: RouteSlot, enumName: 'RouteSlot' })
-  @IsOptional()
-  @IsEnum(RouteSlot)
-  slot?: RouteSlot;
-
-  @ApiPropertyOptional({
-    description:
-      'Only routes that start at this Location (ULID): the dock a route leaves from.',
+    description: 'Only routes with a stop at this Location (ULID).',
   })
   @IsOptional()
   @IsUlid()
-  fromLocationId?: string;
+  stopLocationId?: string;
 
   @ApiPropertyOptional({
+    enum: [DeliveryPointType.PICKUP, DeliveryPointType.DROPOFF],
     description:
-      'Only routes that end at this Location (ULID): the dock a route arrives at.',
+      'With `stopLocationId`: the stop there must be of this type. DROPOFF is the dock a route arrives at (inbound), PICKUP the dock it leaves from (outbound). Without `stopLocationId` it matches any stop of this type.',
   })
   @IsOptional()
-  @IsUlid()
-  toLocationId?: string;
+  @IsIn([DeliveryPointType.PICKUP, DeliveryPointType.DROPOFF])
+  stopType?: DeliveryPointType.PICKUP | DeliveryPointType.DROPOFF;
 }

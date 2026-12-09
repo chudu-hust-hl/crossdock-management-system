@@ -36,4 +36,26 @@ describe('raisePoint', () => {
     raisePoint(target, DeliveryPointStatus.COMPLETED, now, { from, to });
     expect(target.actualWindow).toEqual({ from, to });
   });
+
+  it('logs the move of a stop that has a status change log', () => {
+    const stop: Point = { ...point(), statusChangeLog: [] };
+    raisePoint(stop, DeliveryPointStatus.PROCESSING, now);
+    raisePoint(stop, DeliveryPointStatus.PROCESSING, now);
+    raisePoint(stop, DeliveryPointStatus.PENDING, now);
+    raisePoint(stop, DeliveryPointStatus.FAILED, now);
+    raisePoint(stop, DeliveryPointStatus.COMPLETED, now);
+
+    expect(stop.status).toBe(DeliveryPointStatus.FAILED);
+    expect(stop.statusChangeLog).toEqual([
+      { processing: { when: now } },
+      { failed: { when: now } },
+    ]);
+  });
+
+  it('does not touch the log of a delivery point that has none', () => {
+    const target = point();
+    raisePoint(target, DeliveryPointStatus.PROCESSING, now);
+
+    expect(target).not.toHaveProperty('statusChangeLog');
+  });
 });

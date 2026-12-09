@@ -3,43 +3,59 @@ import { generateUlid } from '../../../common/utils/ulid.util';
 import { ListRoutesQueryDto } from './list-routes-query.dto';
 
 describe('ListRoutesQueryDto', () => {
-  it('accepts the two end filters of a dock screen', async () => {
+  it('accepts the stop filters of a dock screen', async () => {
     const dock = generateUlid();
     const inbound = await validateBody(ListRoutesQueryDto, {
-      toLocationId: dock,
+      stopLocationId: dock,
+      stopType: 'DROPOFF',
     });
     const outbound = await validateBody(ListRoutesQueryDto, {
-      fromLocationId: dock,
+      stopLocationId: dock,
+      stopType: 'PICKUP',
       status: 'PLANNED',
       page: '2',
     });
 
     expect(inbound.errors).toEqual([]);
-    expect(inbound.value).toMatchObject({ toLocationId: dock });
+    expect(inbound.value).toMatchObject({
+      stopLocationId: dock,
+      stopType: 'DROPOFF',
+    });
     expect(outbound.errors).toEqual([]);
     expect(outbound.value).toMatchObject({
-      fromLocationId: dock,
+      stopLocationId: dock,
+      stopType: 'PICKUP',
       status: 'PLANNED',
       page: 2,
     });
   });
 
-  it('rejects an end filter that is not a ULID', async () => {
+  it('rejects a stop Location that is not a ULID and a stop type that is not a route stop', async () => {
     const { errors } = await validateBody(ListRoutesQueryDto, {
-      toLocationId: 'not-a-ulid',
-      fromLocationId: '123',
+      stopLocationId: 'not-a-ulid',
+      stopType: 'TRANSIT',
     });
 
     expect(errors).toHaveLength(2);
-    expect(errors.join(' ')).toContain('fromLocationId');
-    expect(errors.join(' ')).toContain('toLocationId');
+    expect(errors.join(' ')).toContain('stopLocationId');
+    expect(errors.join(' ')).toContain('stopType');
   });
 
-  it('rejects the old `direction` parameter of the dock list', async () => {
+  it('rejects the removed `direction`, end and lane filters', async () => {
     const { errors } = await validateBody(ListRoutesQueryDto, {
       direction: 'inbound',
+      fromLocationId: generateUlid(),
+      toLocationId: generateUlid(),
+      slot: 'MORNING',
+      serviceDate: '2026-12-09',
     });
 
-    expect(errors).toEqual(['property direction should not exist']);
+    expect(errors).toEqual([
+      'property direction should not exist',
+      'property fromLocationId should not exist',
+      'property toLocationId should not exist',
+      'property slot should not exist',
+      'property serviceDate should not exist',
+    ]);
   });
 });

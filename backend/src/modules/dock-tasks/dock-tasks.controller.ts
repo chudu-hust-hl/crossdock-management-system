@@ -46,7 +46,7 @@ import { ListDockTasksQueryDto } from './dto/list-dock-tasks-query.dto';
 import { MarkMissingDto } from './dto/mark-missing.dto';
 import { PhotoDto, PhotoFormDto } from './dto/photo.dto';
 import type { UploadedPhoto } from './dto/photo.dto';
-import { RouteActionDto } from './dto/route-action.dto';
+import { ConfirmStopDto } from './dto/confirm-stop.dto';
 import { ScanDto } from './dto/scan.dto';
 
 /** Largest accepted photo: 10 MB. */
@@ -76,21 +76,22 @@ export class DockTasksController {
   @Post('confirm')
   @Roles(UserRole.SYS_ADMIN, UserRole.DOCK_MANAGER)
   @ApiOperation({
-    summary:
-      'Confirm the pickup or the delivery of a route that has a store at one end',
+    summary: 'Confirm the pickup or the delivery at a store stop of a route',
     description:
-      'A route that starts at a store is picked up; a route that ends at a store is ' +
-      'delivered. Neither is a scan, so no task is written for it. **Pickup** (PLANNED ' +
-      'route): for every expected item still CREATED, the scan-in and photo tasks at the ' +
-      'dock are created (returned in `pendingTasks`). **Delivery**: every expected item must ' +
+      'The body names the stop: `routeId`, `locationId` (a store) and `type`. A PICKUP ' +
+      'stop at a store is picked up; a DROPOFF stop at a store is delivered. Neither is a ' +
+      'scan, so no task is written for it. **Pickup**: for every expected item of the ' +
+      "stop's legs still CREATED, the scan-in and photo tasks at the next dock are created " +
+      '(returned in `pendingTasks`). **Delivery**: every expected item of the stop must ' +
       'already be IN_TRANSIT on its leg (scanned out of the last dock). Either way one ' +
-      '`dock.item.handled` message is published per item, and the consumer updates the item, ' +
-      'the route and the shipments.',
+      '`dock.item.handled` message is published per item, and the consumer updates the ' +
+      'item, the route and the shipments.',
   })
   @ApiCreatedResponse({ type: DockActionResponse, description: ACTION_RESULT })
   @ApiBadRequestResponse({
     type: ErrorResponseDto,
-    description: '`routeId` is not a ULID.',
+    description:
+      '`routeId` or `locationId` is not a ULID, or `type` is not PICKUP or DROPOFF.',
   })
   @ApiUnauthorizedResponse(UNAUTHORIZED)
   @ApiForbiddenResponse({
@@ -99,16 +100,16 @@ export class DockTasksController {
   })
   @ApiNotFoundResponse({
     type: ErrorResponseDto,
-    description: 'No such route.',
+    description: 'No such route, or the route has no such stop.',
   })
   @ApiConflictResponse({
     type: ErrorResponseDto,
     description:
-      'The route has no store at either end; a pickup route is not PLANNED or has no item ' +
-      'left to pick up; or a delivery route has an item that is not IN_TRANSIT on it yet.',
+      'The stop is not at a store; a pickup stop has no item left to pick up; or a delivery ' +
+      'stop has an item that is not IN_TRANSIT on its leg yet.',
   })
   @ApiServiceUnavailableResponse(NOT_PUBLISHED)
-  async confirm(@Body() dto: RouteActionDto): Promise<DockActionResponse> {
+  async confirm(@Body() dto: ConfirmStopDto): Promise<DockActionResponse> {
     return toDockActionResponse(await this.dockTasksService.confirm(dto));
   }
 
@@ -119,8 +120,7 @@ export class DockTasksController {
     summary: 'Assign a barcode at the first inbound',
     description:
       'The task must be a PENDING SCAN_INBOUND. If its item has no barcode, one ' +
-      '`B-<nnnn>-<MMYY>` is saved on the Item and copied onto every non-deleted route ' +
-      'snapshot row for that item. If it already has one, that value is returned and ' +
+      '`B-<nnnn>-<MMYY>` is saved on the Item. If it already has one, that value is returned and ' +
       'nothing is written. The call does not scan, does not complete a task, and does not publish.',
   })
   @ApiOkResponse({ type: BarcodeResponse })
@@ -296,7 +296,7 @@ export class DockTasksController {
   })
   @ApiNotFoundResponse({
     type: ErrorResponseDto,
-    description: 'No such route.',
+    description: 'No such route, or the route has no such stop.',
   })
   async findTasks(
     @Query() query: ListDockTasksQueryDto,

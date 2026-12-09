@@ -1,4 +1,9 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  STATUS_CHANGE_LOG_API,
+  toStatusChangeLogResponse,
+} from '../../../common/dto/status-change-log-response.dto';
+import type { StatusChangeLogResponse } from '../../../common/dto/status-change-log-response.dto';
 import { TimeWindowResponse } from '../../../common/dto/time-window.dto';
 import { DeliveryPointStatus } from '../../../common/enums/delivery-point-status.enum';
 import { DeliveryPointType } from '../../../common/enums/delivery-point-type.enum';
@@ -6,7 +11,6 @@ import { TimeWindow } from '../../../common/schemas/time-window.schema';
 import { ItemUnit } from '../../items/enums/item-unit.enum';
 import { WeightUnit } from '../../items/enums/weight-unit.enum';
 import { Item } from '../../items/schemas/item.schema';
-import { RouteSlot } from '../enums/route-slot.enum';
 import { RouteStatus } from '../enums/route-status.enum';
 import { RouteItem } from '../schemas/route-item.schema';
 import { RouteStop } from '../schemas/route-stop.schema';
@@ -24,7 +28,7 @@ export class RouteStopResponse {
 
   @ApiProperty({
     type: [String],
-    description: 'ULIDs of the child shipments handled at this stop.',
+    description: 'ULIDs of the legs (child shipments) handled at this stop.',
   })
   shipmentIds!: string[];
 
@@ -36,6 +40,9 @@ export class RouteStopResponse {
 
   @ApiProperty({ enum: DeliveryPointStatus, enumName: 'DeliveryPointStatus' })
   status!: DeliveryPointStatus;
+
+  @ApiProperty(STATUS_CHANGE_LOG_API)
+  statusChangeLog!: StatusChangeLogResponse;
 }
 
 /** One item on one leg of the route, with the item's own data. */
@@ -87,28 +94,8 @@ export class RouteResponse {
   @ApiProperty({ example: '29A-000.01' })
   vehiclePlate!: string;
 
-  @ApiPropertyOptional({
-    example: '2026-10-27',
-    description:
-      'Vietnam day of a dock–dock route; absent on a dedicated route.',
-  })
-  serviceDate?: string;
-
-  @ApiPropertyOptional({
-    enum: RouteSlot,
-    enumName: 'RouteSlot',
-    description: 'Set on a dock–dock route; absent on a dedicated route.',
-  })
-  slot?: RouteSlot;
-
   @ApiProperty({ type: TimeWindowResponse })
   appointment!: TimeWindowResponse;
-
-  @ApiProperty({ description: 'ULID of the Location of stop 1.' })
-  fromLocationId!: string;
-
-  @ApiProperty({ description: 'ULID of the Location of stop 2.' })
-  toLocationId!: string;
 
   @ApiProperty({
     type: [String],
@@ -116,8 +103,14 @@ export class RouteResponse {
   })
   shipmentIds!: string[];
 
-  @ApiProperty({ type: [RouteStopResponse] })
+  @ApiProperty({
+    type: [RouteStopResponse],
+    description: 'In `sequence` order; the first is where the route starts.',
+  })
   stops!: RouteStopResponse[];
+
+  @ApiProperty(STATUS_CHANGE_LOG_API)
+  statusChangeLog!: StatusChangeLogResponse;
 
   @ApiProperty({ type: [RouteItemResponse] })
   items!: RouteItemResponse[];
@@ -138,13 +131,12 @@ export function toRouteResponse(
     status: route.status,
     driverName: route.driverName,
     vehiclePlate: route.vehiclePlate,
-    serviceDate: route.serviceDate,
-    slot: route.slot,
     appointment: toWindow(route.appointment),
-    fromLocationId: route.fromLocationId,
-    toLocationId: route.toLocationId,
     shipmentIds: route.shipmentIds,
-    stops: route.stops.map(toRouteStopResponse),
+    stops: [...route.stops]
+      .sort((left, right) => left.sequence - right.sequence)
+      .map(toRouteStopResponse),
+    statusChangeLog: toStatusChangeLogResponse(route.statusChangeLog),
     items: route.items.flatMap((row) => {
       const item = itemsById.get(row.itemId);
       return item ? [toRouteItemResponse(row, item)] : [];
@@ -161,6 +153,7 @@ function toRouteStopResponse(stop: RouteStop): RouteStopResponse {
     appointment: toWindow(stop.appointment),
     actualWindow: toWindow(stop.actualWindow),
     status: stop.status,
+    statusChangeLog: toStatusChangeLogResponse(stop.statusChangeLog),
   };
 }
 

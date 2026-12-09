@@ -4,12 +4,14 @@ import { parseItemAction } from '../messaging/dock-events';
 import { ITEM_HANDLED_QUEUE } from '../messaging/messaging.constants';
 import { RabbitMqService } from '../messaging/rabbitmq.service';
 import { RoutesService } from '../routes/routes.service';
+import { DockTasksService } from './dock-tasks.service';
 import { ShipmentStatusService } from '../shipments/shipment-status.service';
 
 /**
  * The one consumer of `crossdock.item-handled` (`dock.item.handled`). It lets each module
  * write its own collection from the same message, in this order: the item, then the
- * route (the leg's status needs the route marks), then the legs and roots. Every step
+ * route (its stops follow the dock tasks, which this module reads), then the legs and
+ * roots (they follow the items). Every step
  * sets values or moves a status forward only, so a message that fails halfway is
  * retried from the start (`RabbitMqService.consume`) and writes the same result.
  */
@@ -20,6 +22,7 @@ export class ItemHandledConsumer implements OnApplicationBootstrap {
   constructor(
     private readonly rabbit: RabbitMqService,
     private readonly items: ItemsService,
+    private readonly dockTasks: DockTasksService,
     private readonly routes: RoutesService,
     private readonly shipmentStatus: ShipmentStatusService,
   ) {}
@@ -38,7 +41,9 @@ export class ItemHandledConsumer implements OnApplicationBootstrap {
   async handle(content: Buffer): Promise<void> {
     const event = parseItemAction(content);
     await this.items.applyHandled(event);
-    await this.routes.applyHandled(event);
+    await this.routes.applyHandled(event, (locationId) =>
+      this.dockTasks.stopProgress(event.routeId, locationId),
+    );
     await this.shipmentStatus.apply(event);
   }
 }

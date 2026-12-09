@@ -1,14 +1,15 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
-import { provideRouter, Router } from '@angular/router';
+import { provideRouter } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import { environment } from '../../environments/environment';
 import {
   DockActionResult,
   DockTask,
   DockTaskRow,
-  RouteSummary,
+  PointStatus,
+  RouteStop,
   RouteView,
 } from '../api/api.models';
 import { SESSION_STORAGE_KEY } from '../auth/session';
@@ -25,7 +26,41 @@ const ITEM_1 = '01ITEM10000000000000000000';
 const ITEM_2 = '01ITEM20000000000000000000';
 const API = environment.apiBaseUrl;
 
-function view(): RouteView {
+/**
+ * The route as `GET /routes/:id` returns it. Inbound, the dock is the DROPOFF stop (after a
+ * store PICKUP stop); outbound, it is the PICKUP stop (before a store DROPOFF stop).
+ */
+function view(
+  here: 'inbound' | 'outbound' = 'inbound',
+  status: PointStatus = 'PENDING',
+): RouteView {
+  const stop = (
+    sequence: number,
+    type: 'PICKUP' | 'DROPOFF',
+    locationId: string,
+    stopStatus: PointStatus,
+    shipmentIds: string[],
+  ): RouteStop => ({
+    sequence,
+    type,
+    locationId,
+    shipmentIds,
+    appointment: { from: null, to: null },
+    actualWindow: { from: null, to: null },
+    status: stopStatus,
+    statusChangeLog: [],
+  });
+  const legs = ['S1', 'S2', 'S9'];
+  const stops =
+    here === 'inbound'
+      ? [
+          stop(1, 'PICKUP', '01FROM0000000000000000000000', 'COMPLETED', legs),
+          stop(2, 'DROPOFF', DOCK, status, legs),
+        ]
+      : [
+          stop(1, 'PICKUP', DOCK, status, legs),
+          stop(2, 'DROPOFF', '01TO000000000000000000000000', 'PENDING', legs),
+        ];
   return {
     route: {
       id: ROUTE,
@@ -34,10 +69,9 @@ function view(): RouteView {
       driverName: 'Nguyen Van Tai',
       vehiclePlate: '29A-000.01',
       appointment: { from: '2026-11-18T01:00:00.000Z', to: '2026-11-18T05:00:00.000Z' },
-      fromLocationId: '01FROM0000000000000000000000',
-      toLocationId: DOCK,
+      statusChangeLog: [],
       shipmentIds: [],
-      stops: [],
+      stops,
       items: [],
     },
     locations: [],
@@ -69,40 +103,7 @@ function view(): RouteView {
         lastStop: null,
       },
     ],
-  };
-}
-
-/** The route as `GET /routes` returns it: the dock is `to` when inbound, `from` when outbound. */
-function routeRow(
-  stopStatus: RouteSummary['to']['stopStatus'] = 'PENDING',
-  direction: 'inbound' | 'outbound' = 'inbound',
-): RouteSummary {
-  const here = {
-    id: DOCK,
-    name: 'Hanoi Dock',
-    type: 'CROSS_DOCK' as const,
-    province: 'Hanoi',
-    stopStatus,
-    pendingTaskCount: 2,
-  };
-  const other = {
-    id: '01FROM0000000000000000000000',
-    name: 'Bac Bo Store',
-    type: 'STORE' as const,
-    province: 'Hanoi',
-    stopStatus: 'PENDING' as const,
-    pendingTaskCount: 0,
-  };
-  return {
-    id: ROUTE,
-    routeNumber: 'R-0001-1126',
-    status: 'IN_PROGRESS',
-    driverName: 'Driver',
-    vehiclePlate: '29A-000.01',
-    appointment: { from: '2026-11-18T01:00:00.000Z', to: '2026-11-18T05:00:00.000Z' },
-    shipmentCount: 1,
-    from: direction === 'inbound' ? other : here,
-    to: direction === 'inbound' ? here : other,
+    warnings: [],
   };
 }
 
@@ -257,17 +258,9 @@ describe('DockWork', () => {
     http.verify();
   });
 
-  function flushWork(
-    direction: 'inbound' | 'outbound' = 'inbound',
-    routeView: RouteView = view(),
-  ): void {
+  function flushWork(routeView: RouteView = view()): void {
     http.expectOne(`${API}/routes/${ROUTE}`).flush(routeView);
-    const list = http.expectOne((req) => req.url === `${API}/routes`);
-    expect(
-      list.request.params.get(direction === 'inbound' ? 'toLocationId' : 'fromLocationId'),
-    ).toBe(DOCK);
-    expect(list.request.params.has('routeNumber')).toBe(false);
-    list.flush({ items: [routeRow('PENDING', direction)], page: 1, limit: 100, total: 1 });
+    http.expectNone((req) => req.url === `${API}/routes`);
   }
 
   function flushTasks(pending: DockTaskRow[] = pendingRows(), completed: DockTaskRow[] = []): void {
@@ -280,18 +273,16 @@ describe('DockWork', () => {
   }
 
   /**
-   * One reload tick after the last task of an item: the dock list and the task list.
+   * One reload tick after the last task of an item: the route and the task list.
    * The server answers with `pending` and `completed` together, as one list.
    */
   function flushReload(
-    stopStatus: RouteSummary['to']['stopStatus'],
+    stopStatus: PointStatus,
     pending: DockTaskRow[] = [],
     completed: DockTaskRow[] = [],
   ): void {
     vi.advanceTimersByTime(500);
-    const list = http.expectOne((req) => req.url === `${API}/routes`);
-    expect(list.request.params.get('toLocationId')).toBe(DOCK);
-    list.flush({ items: [routeRow(stopStatus)], page: 1, limit: 100, total: 1 });
+    http.expectOne(`${API}/routes/${ROUTE}`).flush(view('inbound', stopStatus));
     const tasks = http.match((req) => req.url === `${API}/dock-tasks`);
     expect(tasks).toHaveLength(1);
     tasks[0].flush([...pending, ...completed]);
@@ -301,7 +292,7 @@ describe('DockWork', () => {
   async function openWork(...roles: string[]): Promise<RouterTestingHarness> {
     signIn(...roles);
     const harness = await RouterTestingHarness.create();
-    await harness.navigateByUrl(`/docks/${DOCK}/routes/${ROUTE}?direction=inbound`);
+    await harness.navigateByUrl(`/docks/${DOCK}/routes/${ROUTE}`);
     flushWork();
     flushTasks();
     await settle(harness);
@@ -338,29 +329,13 @@ describe('DockWork', () => {
     ) as HTMLButtonElement[];
   }
 
-  it('returns to the dock when direction is missing', async () => {
-    const harness = await RouterTestingHarness.create();
-    await harness.navigateByUrl(`/docks/${DOCK}/routes/${ROUTE}`);
-
-    expect(TestBed.inject(Router).url).toBe(`/docks/${DOCK}`);
-    http.expectOne(`${API}/locations/${DOCK}`).flush({ id: DOCK, name: 'Hanoi Dock' });
-    const lists = http.match((req) => req.url === `${API}/routes`);
-    expect(lists).toHaveLength(2);
-    for (const req of lists) {
-      req.flush({ items: [], page: 1, limit: 20, total: 0 });
-    }
-    http.expectNone(`${API}/routes/${ROUTE}`);
-    http.expectNone((req) => req.url === `${API}/dock-tasks`);
-  });
-
   it('shows one card per shipment with the customer, the last stop, and a row per item', async () => {
     const harness = await openWork('DOCK_OPERATOR');
 
     const element = root(harness);
     const text = element.textContent ?? '';
     expect(text).toContain('R-0001-1126');
-    expect(text).toContain('inbound');
-    expect(text).toContain('Bac Bo Store, Hanoi');
+    expect(text).toContain('inbound PENDING');
     expect(text).toContain('PENDING');
     expect(text).toContain('BC-1');
     expect(text).toContain('Tea');
@@ -402,7 +377,7 @@ describe('DockWork', () => {
       expect(tile(harness, `Photo ${code}`)?.querySelector('.dot')).not.toBeNull();
       expect(tile(harness, `Scan in ${code}`)?.classList.contains('done')).toBe(false);
     }
-    expect(button(harness, 'Bulk scan in')).toBeDefined();
+    expect(button(harness, 'Bulk scan')).toBeDefined();
     expect(element.querySelector('input[type="file"]')).toBeNull();
     expect(element.querySelector('video')).toBeNull();
     expect(camera.scanBarcodes).not.toHaveBeenCalled();
@@ -415,8 +390,8 @@ describe('DockWork', () => {
   it('lists items that have not reached this dock on an outbound page', async () => {
     signIn('DOCK_OPERATOR');
     const harness = await RouterTestingHarness.create();
-    await harness.navigateByUrl(`/docks/${DOCK}/routes/${ROUTE}?direction=outbound`);
-    const routeView = view();
+    await harness.navigateByUrl(`/docks/${DOCK}/routes/${ROUTE}`);
+    const routeView = view('outbound');
     routeView.route.items = [
       {
         itemId: ITEM_1,
@@ -437,7 +412,7 @@ describe('DockWork', () => {
     ];
     routeView.shipments = [{ id: 'S9', code: 'S-0009-1126' } as RouteView['shipments'][number]];
     expect(routeView.shipments).toHaveLength(1);
-    flushWork('outbound', routeView);
+    flushWork(routeView);
     flushTasks(
       [
         taskRow({
@@ -488,7 +463,7 @@ describe('DockWork', () => {
   it('assigns a barcode, prints the label, opens the scanner, and does not reload the stop', async () => {
     signIn('DOCK_OPERATOR');
     const harness = await RouterTestingHarness.create();
-    await harness.navigateByUrl(`/docks/${DOCK}/routes/${ROUTE}?direction=inbound`);
+    await harness.navigateByUrl(`/docks/${DOCK}/routes/${ROUTE}`);
     flushWork();
     flushTasks(
       pairRows({
@@ -506,7 +481,7 @@ describe('DockWork', () => {
     expect(tile(harness, 'Assign & scan T-0001-1126')?.disabled).toBe(false);
     expect(tile(harness, 'Scan in T-0001-1126')).toBeUndefined();
     expect(button(harness, 'Reprint')).toBeUndefined();
-    expect(button(harness, 'Bulk scan in')).toBeUndefined();
+    expect(button(harness, 'Bulk scan')).toBeUndefined();
     expect(camera.scanBarcodes).not.toHaveBeenCalled();
 
     const labels: Blob[] = [];
@@ -649,7 +624,7 @@ describe('DockWork', () => {
 
   it("checks and sends a typed code through the same function after Can't scan", async () => {
     const harness = await openWork('DOCK_OPERATOR');
-    button(harness, 'Bulk scan in')?.click();
+    button(harness, 'Bulk scan')?.click();
     await settle(harness);
 
     button(harness, "Can't scan")?.click();
@@ -794,7 +769,7 @@ describe('DockWork', () => {
     expect(button(harness, 'Reprint')).toBeDefined();
     expect(element.querySelector('table')).toBeNull();
     expect(element.querySelector('.card')).not.toBeNull();
-    expect(button(harness, 'Bulk scan in')).toBeUndefined();
+    expect(button(harness, 'Bulk scan')).toBeUndefined();
     expect(element.querySelector('video')).toBeNull();
     expect(button(harness, "Can't scan")).toBeUndefined();
     expect(camera.scanBarcodes).not.toHaveBeenCalled();
@@ -858,7 +833,7 @@ describe('DockWork', () => {
   it('does not load tasks for a user who cannot work the dock', async () => {
     signIn('ADMIN');
     const harness = await RouterTestingHarness.create();
-    await harness.navigateByUrl(`/docks/${DOCK}/routes/${ROUTE}?direction=inbound`);
+    await harness.navigateByUrl(`/docks/${DOCK}/routes/${ROUTE}`);
     flushWork();
     await settle(harness);
 

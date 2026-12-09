@@ -19,9 +19,7 @@ import {
   ROUTE_DRIVER_NAME,
   ROUTE_VEHICLE_PLATE,
 } from '../src/modules/routes/route-assignment.constants';
-import { RouteSlot } from '../src/modules/routes/enums/route-slot.enum';
 import { Route } from '../src/modules/routes/schemas/route.schema';
-import * as trunkSlot from '../src/modules/routes/trunk-slot';
 import { Province } from '../src/modules/routing/schemas/province.schema';
 import { ShipmentResponse } from '../src/modules/shipments/dto/shipment-response.dto';
 import { Shipment } from '../src/modules/shipments/schemas/shipment.schema';
@@ -710,6 +708,9 @@ describe('Shipments API (integration)', () => {
 
       expect(response.body).not.toHaveProperty('routingStoppedReason');
       expect(shipment).toMatchObject({ parentId: null, status: 'CREATED' });
+      expect(shipment.statusChangeLog).toEqual([
+        { created: { when: expect.any(String) } },
+      ]);
       expect(shipment.deliveryInfos).toEqual([
         {
           sequence: 1,
@@ -919,21 +920,6 @@ describe('Shipments API (integration)', () => {
     });
 
     describe('route assignment', () => {
-      const morning = new Date('2026-11-07T02:00:00.000Z');
-      const noon = new Date('2026-11-07T05:00:00.000Z');
-      const morningWindow = {
-        from: new Date('2026-11-07T01:00:00.000Z'),
-        to: new Date('2026-11-07T05:00:00.000Z'),
-      };
-      const eveningWindow = {
-        from: new Date('2026-11-07T11:00:00.000Z'),
-        to: new Date('2026-11-07T15:00:00.000Z'),
-      };
-
-      function bookAt(when: Date) {
-        jest.spyOn(trunkSlot, 'bookingNow').mockReturnValue(when);
-      }
-
       function assignedRoutes() {
         return routeModel
           .find({ deletedAt: null })
@@ -948,16 +934,17 @@ describe('Shipments API (integration)', () => {
           expect(route.vehiclePlate).toBe(ROUTE_VEHICLE_PLATE);
           expect(route.createdBy).toBe(ROUTE_CREATED_BY);
           expect(route.status).toBe('PLANNED');
+          expect(route.statusChangeLog).toEqual([
+            { planned: { when: expect.any(Date) } },
+          ]);
           const carried = new Set(route.shipmentIds);
           for (const stop of route.stops) {
             expect(stop.shipmentIds.every((id) => carried.has(id))).toBe(true);
+            expect(stop.status).toBe('PENDING');
+            expect(stop.statusChangeLog).toEqual([
+              { pending: { when: expect.any(Date) } },
+            ]);
           }
-          expect(
-            route.stops.find((stop) => stop.sequence === 1)?.locationId,
-          ).toBe(route.fromLocationId);
-          expect(
-            route.stops.find((stop) => stop.sequence === 2)?.locationId,
-          ).toBe(route.toLocationId);
         }
       }
 
@@ -980,8 +967,7 @@ describe('Shipments API (integration)', () => {
         return body;
       }
 
-      it('creates two store-dock routes and one morning dock-dock route before noon', async () => {
-        bookAt(morning);
+      it('gives every leg its own route with a PICKUP and a DROPOFF stop', async () => {
         const hanoiDock = await crossDock('Hanoi Cross-Dock', 'Hanoi');
         const hcmcDock = await crossDock('HCMC Cross-Dock', 'Ho Chi Minh City');
 
@@ -993,51 +979,42 @@ describe('Shipments API (integration)', () => {
           shipment.id,
         );
         const routes = await assignedRoutes();
-        const dedicated = routes.filter((route) => route.slot == null);
-        const [trunk] = routes.filter((route) => route.slot != null);
 
-        expect(dedicated).toHaveLength(2);
-        expect(dedicated.map((route) => route.shipmentIds)).toEqual([
+        expect(routes).toHaveLength(3);
+        expect(routes.map((route) => route.shipmentIds)).toEqual([
           [storeToHub.id],
+          [hubToHub.id],
           [hubToStore.id],
         ]);
-        expect(dedicated[0].appointment).toEqual({
+        expect(routes[0].appointment).toEqual({
           from: new Date(pickupAppointment.from),
           to: new Date(pickupAppointment.to),
         });
-        expect(dedicated[1].appointment).toEqual({
+        expect(routes[1].appointment).toEqual({ from: null, to: null });
+        expect(routes[2].appointment).toEqual({
           from: new Date(dropoffAppointment.from),
           to: new Date(dropoffAppointment.to),
         });
-        expect(dedicated[0].serviceDate).toBeUndefined();
-        expect(dedicated[1].slot).toBeUndefined();
-        expect(dedicated[0].stops.map((stop) => stop.type)).toEqual([
-          'PICKUP',
-          'TRANSIT',
+        for (const route of routes) {
+          expect(route.stops.map((stop) => stop.type)).toEqual([
+            'PICKUP',
+            'DROPOFF',
+          ]);
+          expect(route.stops.map((stop) => stop.sequence)).toEqual([1, 2]);
+          expect(route.stops.map((stop) => stop.shipmentIds)).toEqual([
+            route.shipmentIds,
+            route.shipmentIds,
+          ]);
+          expect(route).not.toHaveProperty('fromLocationId');
+          expect(route).not.toHaveProperty('toLocationId');
+          expect(route).not.toHaveProperty('slot');
+          expect(route).not.toHaveProperty('serviceDate');
+        }
+        expect(routes[1].stops.map((stop) => stop.locationId)).toEqual([
+          hanoiDock.toObject().id,
+          hcmcDock.toObject().id,
         ]);
-        expect(dedicated[1].stops.map((stop) => stop.type)).toEqual([
-          'TRANSIT',
-          'DROPOFF',
-        ]);
-
-        expect(trunk).toMatchObject({
-          slot: 'MORNING',
-          serviceDate: '2026-11-07',
-          fromLocationId: hanoiDock.toObject().id,
-          toLocationId: hcmcDock.toObject().id,
-          shipmentIds: [hubToHub.id],
-          appointment: morningWindow,
-          status: 'PLANNED',
-        });
-        expect(trunk.stops.map((stop) => stop.type)).toEqual([
-          'TRANSIT',
-          'TRANSIT',
-        ]);
-        expect(trunk.stops.map((stop) => stop.shipmentIds)).toEqual([
-          [hubToHub.id],
-          [hubToHub.id],
-        ]);
-        expect(trunk.items).toEqual(await itemRows(hubToHub));
+        expect(routes[1].items).toEqual(await itemRows(hubToHub));
         expectPlaceholders(routes);
         expect(routes.flatMap((route) => route.shipmentIds)).not.toContain(
           shipment.id,
@@ -1047,10 +1024,9 @@ describe('Shipments API (integration)', () => {
         }
       });
 
-      it('appends a second morning booking onto the same dock-dock route', async () => {
-        bookAt(morning);
-        const hanoiDock = await crossDock('Hanoi Cross-Dock', 'Hanoi');
-        const hcmcDock = await crossDock('HCMC Cross-Dock', 'Ho Chi Minh City');
+      it('does not share a route between two bookings on the same dock lane', async () => {
+        await crossDock('Hanoi Cross-Dock', 'Hanoi');
+        await crossDock('HCMC Cross-Dock', 'Ho Chi Minh City');
 
         const first = (
           await post(bookingBetween('Store A', 'Store B')).expect(201)
@@ -1061,58 +1037,23 @@ describe('Shipments API (integration)', () => {
         const firstHub = (await childrenInOrder(first.id))[1];
         const secondHub = (await childrenInOrder(second.id))[1];
         const routes = await assignedRoutes();
-        const lane = routes.filter(
+
+        expect(routes).toHaveLength(6);
+        expect(routes.every((route) => route.shipmentIds.length === 1)).toBe(
+          true,
+        );
+        const hubRoutes = routes.filter(
           (route) =>
-            route.fromLocationId === hanoiDock.toObject().id &&
-            route.toLocationId === hcmcDock.toObject().id &&
-            route.serviceDate === '2026-11-07' &&
-            route.slot === RouteSlot.MORNING,
+            route.shipmentIds[0] === firstHub.id ||
+            route.shipmentIds[0] === secondHub.id,
         );
-
-        expect(lane).toHaveLength(1);
-        expect(lane[0].shipmentIds).toEqual([firstHub.id, secondHub.id]);
-        expect(lane[0].stops.map((stop) => stop.shipmentIds)).toEqual([
-          [firstHub.id, secondHub.id],
-          [firstHub.id, secondHub.id],
-        ]);
-        expect(lane[0].items).toEqual([
-          ...(await itemRows(firstHub)),
-          ...(await itemRows(secondHub)),
-        ]);
-        expect(routes.filter((route) => route.slot == null)).toHaveLength(4);
-        expect(routes).toHaveLength(5);
+        expect(hubRoutes).toHaveLength(2);
+        expect(hubRoutes[0].items).toEqual(await itemRows(firstHub));
+        expect(hubRoutes[1].items).toEqual(await itemRows(secondHub));
         expectPlaceholders(routes);
       });
 
-      it('uses the evening route from 12:00 Vietnam time', async () => {
-        bookAt(noon);
-        await crossDock('Hanoi Cross-Dock', 'Hanoi');
-        await crossDock('HCMC Cross-Dock', 'Ho Chi Minh City');
-
-        const shipment = (
-          await post(withProvinces('Hanoi', 'Ho Chi Minh City')).expect(201)
-        ).body as ShipmentResponse;
-        const hub = (await childrenInOrder(shipment.id))[1];
-        const routes = await assignedRoutes();
-        const evening = routes.filter(
-          (route) => route.slot === RouteSlot.EVENING,
-        );
-        const morningRoutes = routes.filter(
-          (route) => route.slot === RouteSlot.MORNING,
-        );
-
-        expect(morningRoutes).toHaveLength(0);
-        expect(evening).toHaveLength(1);
-        expect(evening[0]).toMatchObject({
-          serviceDate: '2026-11-07',
-          shipmentIds: [hub.id],
-          appointment: eveningWindow,
-        });
-        expect(routes.filter((route) => route.slot == null)).toHaveLength(2);
-        expectPlaceholders(routes);
-      });
-
-      it('creates only the two store-dock routes when both stores share a province', async () => {
+      it('creates two routes when both stores share a province', async () => {
         await crossDock('Hanoi Cross-Dock', 'Hanoi');
 
         const shipment = (
@@ -1123,7 +1064,6 @@ describe('Shipments API (integration)', () => {
 
         expect(children).toHaveLength(2);
         expect(routes).toHaveLength(2);
-        expect(routes.filter((route) => route.slot != null)).toHaveLength(0);
         expect(routes.map((route) => route.shipmentIds)).toEqual(
           children.map((child) => [child.id]),
         );

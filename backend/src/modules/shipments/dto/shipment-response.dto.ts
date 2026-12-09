@@ -1,4 +1,9 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  STATUS_CHANGE_LOG_API,
+  toStatusChangeLogResponse,
+} from '../../../common/dto/status-change-log-response.dto';
+import type { StatusChangeLogResponse } from '../../../common/dto/status-change-log-response.dto';
 import { TimeWindowResponse } from '../../../common/dto/time-window.dto';
 import { DeliveryPointStatus } from '../../../common/enums/delivery-point-status.enum';
 import { DeliveryPointType } from '../../../common/enums/delivery-point-type.enum';
@@ -76,6 +81,9 @@ export class ShipmentResponse {
   @ApiProperty({ enum: ShipmentStatus, enumName: 'ShipmentStatus' })
   status!: ShipmentStatus;
 
+  @ApiProperty(STATUS_CHANGE_LOG_API)
+  statusChangeLog!: StatusChangeLogResponse;
+
   @ApiPropertyOptional({ type: 'object', additionalProperties: true })
   metadata?: Record<string, unknown>;
 
@@ -119,6 +127,7 @@ export function toShipmentResponse(shipment: Shipment): ShipmentResponse {
     cost: shipment.cost,
     deliveryInfos: shipment.deliveryInfos.map(toDeliveryInfoResponse),
     status: shipment.status,
+    statusChangeLog: toStatusChangeLogResponse(shipment.statusChangeLog),
     metadata: shipment.metadata,
     createdAt: shipment.createdAt,
     updatedAt: shipment.updatedAt,

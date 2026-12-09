@@ -2,16 +2,17 @@ import { Component, inject } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { combineLatest, map, switchMap } from 'rxjs';
-import { DockDirection, ROUTE_SLOTS, ROUTE_STATUSES } from '../api/api.models';
+import { ROUTE_STATUSES, StopType } from '../api/api.models';
 import { ApiService } from '../api/api.service';
 import { load, LOADING } from '../api/load-state';
 import { filtersFromForm, queryFromUrl } from '../shared/list-query';
 import { Pager } from '../shared/pager';
-import { placeLabel, scheduleLabel } from '../routes/route-list';
+import { placeLabel } from '../routes/route-list';
+import { windowLabel } from '../shared/time-window';
 import { dockRouteQuery, dockRow } from './dock-row';
 
 /** Query parameters shared by the inbound and outbound lists. */
-const FILTERS = ['routeNumber', 'status', 'serviceDate', 'slot'] as const;
+const FILTERS = ['routeNumber', 'status'] as const;
 
 @Component({
   selector: 'app-dock-location',
@@ -25,9 +26,8 @@ export class DockLocation {
   private readonly router = inject(Router);
 
   protected readonly statuses = ROUTE_STATUSES;
-  protected readonly slots = ROUTE_SLOTS;
   protected readonly placeLabel = placeLabel;
-  protected readonly scheduleLabel = scheduleLabel;
+  protected readonly windowLabel = windowLabel;
   protected readonly params = toSignal(this.route.queryParamMap, {
     requireSync: true,
   });
@@ -44,8 +44,8 @@ export class DockLocation {
    * Both lists use the same URL filters and the same `page`.
    * Each list still has its own pager, because each has its own total.
    */
-  protected readonly inbound = toSignal(this.routes('inbound'), { initialValue: LOADING });
-  protected readonly outbound = toSignal(this.routes('outbound'), { initialValue: LOADING });
+  protected readonly inbound = toSignal(this.routes('DROPOFF'), { initialValue: LOADING });
+  protected readonly outbound = toSignal(this.routes('PICKUP'), { initialValue: LOADING });
 
   protected search(event: SubmitEvent): void {
     event.preventDefault();
@@ -61,19 +61,22 @@ export class DockLocation {
     void this.router.navigate([], { relativeTo: this.route, queryParams: {} });
   }
 
-  private routes(direction: DockDirection) {
+  /** Inbound lists the routes with a DROPOFF stop here, outbound those with a PICKUP stop here. */
+  private routes(type: StopType) {
     return combineLatest([this.route.paramMap, this.route.queryParamMap]).pipe(
       switchMap(([params, query]) =>
         load(
           this.api
             .getRoutes({
               ...queryFromUrl(query, FILTERS),
-              ...dockRouteQuery(params.get('locationId') ?? '', direction),
+              ...dockRouteQuery(params.get('locationId') ?? '', type),
             })
             .pipe(
               map((page) => ({
                 ...page,
-                items: page.items.map((route) => dockRow(route, direction)),
+                items: page.items.map((route) =>
+                  dockRow(route, params.get('locationId') ?? '', type),
+                ),
               })),
             ),
         ),

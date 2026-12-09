@@ -1,4 +1,5 @@
 import { DeliveryPointStatus } from '../../../common/enums/delivery-point-status.enum';
+import { DeliveryPointType } from '../../../common/enums/delivery-point-type.enum';
 import { generateUlid } from '../../../common/utils/ulid.util';
 import { LocationType } from '../../locations/enums/location-type.enum';
 import { LocationSummary } from '../../locations/locations.service';
@@ -16,18 +17,18 @@ describe('toRoutePageResponse', () => {
     vehiclePlate: '29A-000.01',
     appointment: { from: null, to: null },
     shipmentIds: ['a', 'b'],
-    fromLocationId: origin,
-    toLocationId: destination,
     stops: [
       {
-        sequence: 1,
-        locationId: origin,
-        status: DeliveryPointStatus.COMPLETED,
-      },
-      {
         sequence: 2,
+        type: DeliveryPointType.DROPOFF,
         locationId: destination,
         status: DeliveryPointStatus.PROCESSING,
+      },
+      {
+        sequence: 1,
+        type: DeliveryPointType.PICKUP,
+        locationId: origin,
+        status: DeliveryPointStatus.COMPLETED,
       },
     ],
   } as unknown as Route;
@@ -41,22 +42,26 @@ describe('toRoutePageResponse', () => {
   ] as LocationSummary[];
   const page = { items: [route], page: 1, limit: 20, total: 1 };
 
-  it('gives each end the status of its stop and its pending task count', () => {
+  it('lists the stops in order with their status and pending task count', () => {
     const pending = new Map([[`${route.id}:${destination}`, 3]]);
     const [row] = toRoutePageResponse(page, locations, pending).items;
 
     expect(row.shipmentCount).toBe(2);
-    expect(row.from).toMatchObject({
-      id: origin,
-      name: null,
-      stopStatus: DeliveryPointStatus.COMPLETED,
+    expect(row.stops.map((stop) => stop.sequence)).toEqual([1, 2]);
+    expect(row.stops[0]).toMatchObject({
+      type: DeliveryPointType.PICKUP,
+      locationId: origin,
+      locationName: null,
+      status: DeliveryPointStatus.COMPLETED,
       pendingTaskCount: 0,
     });
-    expect(row.to).toMatchObject({
-      id: destination,
-      name: 'Hanoi Dock',
+    expect(row.stops[1]).toMatchObject({
+      type: DeliveryPointType.DROPOFF,
+      locationId: destination,
+      locationName: 'Hanoi Dock',
+      locationType: LocationType.CROSS_DOCK,
       province: 'Hanoi',
-      stopStatus: DeliveryPointStatus.PROCESSING,
+      status: DeliveryPointStatus.PROCESSING,
       pendingTaskCount: 3,
     });
   });
@@ -65,18 +70,14 @@ describe('toRoutePageResponse', () => {
     const other = new Map([[`${generateUlid()}:${destination}`, 9]]);
     const [row] = toRoutePageResponse(page, locations, other).items;
 
-    expect(row.to.pendingTaskCount).toBe(0);
+    expect(row.stops[1].pendingTaskCount).toBe(0);
   });
 
-  it('falls back to PENDING when no stop is at that end', () => {
-    const lone = { ...route, stops: [] } as unknown as Route;
-    const [row] = toRoutePageResponse(
-      { ...page, items: [lone] },
-      locations,
-      new Map(),
-    ).items;
+  it('has no end fields: the first and last stop are the ends', () => {
+    const [row] = toRoutePageResponse(page, locations, new Map()).items;
 
-    expect(row.from.stopStatus).toBe(DeliveryPointStatus.PENDING);
-    expect(row.to.stopStatus).toBe(DeliveryPointStatus.PENDING);
+    expect(row).not.toHaveProperty('from');
+    expect(row).not.toHaveProperty('to');
+    expect(row).not.toHaveProperty('slot');
   });
 });

@@ -18,6 +18,35 @@ function route(rows: Route['items']): Route {
 }
 
 describe('toRouteResponse', () => {
+  it('returns the status change log of the route and of each stop, stops in order', () => {
+    const when = new Date('2026-12-09T08:00:00.000Z');
+    const stop = (sequence: number) => ({
+      sequence,
+      locationId: generateUlid(),
+      type: sequence === 1 ? 'PICKUP' : 'DROPOFF',
+      shipmentIds: [],
+      appointment: { from: null, to: null },
+      actualWindow: { from: null, to: null },
+      status: 'PENDING',
+      statusChangeLog: [{ pending: { when } }],
+    });
+    const response = toRouteResponse(
+      {
+        ...route([]),
+        status: 'PLANNED',
+        statusChangeLog: [{ planned: { when } }],
+        stops: [stop(2), stop(1)],
+      } as unknown as Route,
+      [],
+    );
+
+    expect(response.statusChangeLog).toEqual([{ planned: { when } }]);
+    expect(response.stops.map((entry) => entry.sequence)).toEqual([1, 2]);
+    expect(response.stops[0].statusChangeLog).toEqual([{ pending: { when } }]);
+    expect(response).not.toHaveProperty('fromLocationId');
+    expect(response).not.toHaveProperty('slot');
+  });
+
   const legId = generateUlid();
   const known = {
     id: generateUlid(),

@@ -151,7 +151,7 @@ Booking creates a root Shipment together with its Items, in one request (`POST /
    - It has two delivery infos: the pickup (`sequence: 1`, `PICKUP`) and the drop-off (`sequence: 2`, `DROPOFF`). Each gets its appointment, an empty `actualWindow`, and status `PENDING`.
 9. **Route the shipment** (§5) immediately, in the same request, once the root Shipment from step 8 exists. `RoutingService` inserts the cross-dock hubs into that shipment's `deliveryInfos` and saves it. The pickup and the drop-off stay, including the appointments from the request. No Item is created or copied. If routing cannot choose the hubs, the two delivery infos stay as booked, the root stays `CREATED` with `childrenIds: []`, and the response includes `routingStoppedReason`. Routing does not take part in the undo in §4.4.
 10. **Create the child shipments** (§5) in the same request, after step 9 has written the hubs. One separate function creates them from the root. A child has no Items of its own, so nothing is copied for them; where the root has an appointment for that end, the appointment is copied. Each child stores `parentId`. The root's `childrenIds` is then set to those children in path order. If step 9 did not route, this step writes nothing. It does not take part in the undo in §4.4.
-11. **Assign a route to each child shipment** (§5) in the same request, after step 10. A store–dock leg gets its own route. A dock–dock leg joins that day's morning or evening route for that direction. If step 10 created no children, this step writes nothing. It does not take part in the undo in §4.4. DockTasks are not created here.
+11. **Assign a route to each child shipment** (§5) in the same request, after step 10. Every leg gets its own route. If step 10 created no children, this step writes nothing. It does not take part in the undo in §4.4. DockTasks are not created here.
 
 ### 4.3 Cost
 
@@ -178,7 +178,7 @@ Booking writes to three collections (`locations`, `items`, `shipments`) and shou
 - **Shipment last:** the Shipment is the final write. A Shipment that exists is always complete; it never references missing Items.
 - **Routing is outside the undo.** Step 9 runs only after the Shipment exists. Choosing no hubs writes nothing. A failure while saving the routed `deliveryInfos` leaves the booked root, its Items, and its stores in place.
 - **Child shipments are outside the undo.** Step 10 runs only after routing. If a child insert fails, `childrenIds` stays `[]`. The root, its `deliveryInfos`, its Items, and its stores stay.
-- **Route assignment is outside the undo.** Step 11 runs only after the children exist. A failure leaves the booked root and its children in place and does not delete a trunk route other shipments already share.
+- **Route assignment is outside the undo.** Step 11 runs only after the children exist. A failure leaves the booked root and its children in place and does not delete a route another shipment is on.
 - **Undo on failure:** if a step from 4 to 8 fails, the service undoes what this booking wrote, then reports the original error:
   - The Items it created are removed. This is a **hard delete**, an explicit exception to soft delete: the Items never belonged to a booked Shipment.
   - Each `STORE` it created is hard-deleted too, unless another shipment or item already references it (a concurrent booking may have reused it).
@@ -194,8 +194,6 @@ Booking writes to three collections (`locations`, `items`, `shipments`) and shou
 ### 4.5 Bulk booking from Excel
 
 One Excel file books many shipments for one customer. Each data row is one booking with one item. The customer is named once inside the file, not on the upload form and not on every row. A row does not create a second kind of shipment. The booking consumer creates the same root Shipment as steps 1–8 of `POST /shipments/book`, and nothing else. It does not route, does not create children, and does not assign a route. Those three steps run immediately afterwards, when a second consumer receives `shipment.booked` (§5). `POST /shipments/book` itself stays one request and does not publish that event.
-
-Two rows with the same dock-to-dock direction, on the same Vietnam day and slot, still join one `PLANNED` trunk route, once each row has been planned.
 
 The file is `.xlsx`, sheet `Bookings`:
 
@@ -225,7 +223,7 @@ Two queues share that exchange. `crossdock.booking` is bound to `booking.request
 
 **Plan immediately after that event.** Once the row is saved as `BOOKED`, the same consumer publishes `{ batchId, rowNumber, shipmentId }` with routing key `shipment.booked`, then acknowledges the booking message. There is no delay and no schedule. If that publish fails, the booking message is retried. The retry sees `BOOKED` and publishes `shipment.booked` again. It does not create a second shipment.
 
-The planning consumer runs steps 9–11 of §4.2 for that shipment: insert the hubs, create the child shipments, and assign each child to a route. A store–dock child gets its own `PLANNED` route. A dock–dock child joins the `PLANNED` trunk for that direction, Vietnam day, and slot. A child already listed on a non-deleted route is skipped. Calling plan again does not insert the hubs a second time: if the root already has a `TRANSIT` point, the hubs stay as they are and only the missing children and routes are filled in. When routing cannot choose the hubs, the outcome is the same as a single booking: the two delivery infos stay, `childrenIds` stays `[]`, no route is created, and the call still counts as finished. It does not fail the row and it does not undo the shipment.
+The planning consumer runs steps 9–11 of §4.2 for that shipment: insert the hubs, create the child shipments, and assign each child to a route. Every child gets its own `PLANNED` route. A child already listed on a non-deleted route is skipped. Calling plan again does not insert the hubs a second time: if the root already has a `TRANSIT` point, the hubs stay as they are and only the missing children and routes are filled in. When routing cannot choose the hubs, the outcome is the same as a single booking: the two delivery infos stay, `childrenIds` stays `[]`, no route is created, and the call still counts as finished. It does not fail the row and it does not undo the shipment.
 
 A planning error that is not that stopped outcome is published again with `x-retry`. After the third failure the message goes to `crossdock.planning.dlq`, `planStatus` becomes `FAILED`, `planError` stores the message, and the shipment stays booked. Success, including a stopped routing, sets `planStatus` to `PLANNED` and clears `planError`.
 
@@ -280,18 +278,46 @@ If routing stopped, no child is created and `childrenIds` stays `[]`. A failure 
 
 **Assigning routes.** After the children exist, `RoutesService.assignForBooking()` attaches each child to a route. A child that is already listed on a non-deleted route is skipped. The root shipment is not itself placed on a route. No DockTask is created.
 
-A route is the trip that will move the items of one or more child shipments from one Location to the next. Each route stores `items`: one row per item and leg, created at assignment from the booking's Items (`Item.shipmentId`). A row has only `itemId`, `shipmentId` (the child that carries the item on this route), and later the optional marks `leftAt`, `arrivedAt` and `missingLocationId`, which the dock consumer has `RoutesService` add after a dock action ([`scanning-flows.md` §4.7](./scanning-flows.md#47-what-each-service-does-with-an-action)). A row holds no item data: the code, description, unit, weight and barcode are read from the Item whenever a route is shown, so a correction of the Item (§7.2) or a new barcode needs no write on the route. `shipmentIds` remains the list of child shipments on the route.
+A route is the trip that moves the items of one or more child shipments through its stops. Each route stores `items`: one row per item and leg, created at assignment from the booking's Items (`Item.shipmentId`). A row has only `itemId` and `shipmentId` (the child that carries the item on this route). It holds no marks and no item data: the code, description, unit, weight and barcode are read from the Item whenever a route is shown, so a correction of the Item (§7.2) or a new barcode needs no write on the route. `shipmentIds` remains the list of child shipments on the route.
 
 `driverName` and `vehiclePlate` are plain text. Until dispatch exists, every new route uses the fixed placeholders `Nguyen Van Tai` and `29A-000.01`. `createdBy` stays a required ULID. Until users exist, every new route uses the fixed placeholder `01ARZ3NDEKTSV4RRFFQ69G5FAV`. These three constants live in one file. They are not looked up from `users`.
 
-Two kinds of route:
+**Each leg gets its own route.** There is no shared route, no trunk, no slot, and no date. Every child gets a new route whose stops are `[PICKUP at the child's point 1 location, DROPOFF at its point 2 location]`. Each stop's `appointment` is copied from the child's delivery point. The route `appointment` is the store end's appointment when one end of the child is a `STORE` (the pickup appointment on A → A', the drop-off appointment on B' → B), otherwise the empty window. A dock–dock child (A' → B') and a store-to-store child, if routing could not choose hubs, get their own route in the same way. Every item of the booking gets a row `{ itemId, shipmentId: child }`. A child already listed on a non-deleted route is skipped, so assignment is idempotent.
 
-- **Store and dock.** A child whose ends are a `STORE` and a `CROSS_DOCK` (A → A', or B' → B) gets a new route that carries only that child. Its two stops are that child's two `deliveryInfos`. The appointment is the store end's appointment (the pickup appointment on A → A', the drop-off appointment on B' → B). A later direct store-to-store child, if routing could not choose hubs, uses this same dedicated route. That case is not built in this step.
-- **Dock and dock.** A child whose ends are both `CROSS_DOCK` (A' → B') joins one shared route per direction, per Vietnam calendar day, per slot. The opposite direction is a different route. The key is the origin dock, the destination dock, `serviceDate` (`YYYY-MM-DD` in Vietnam time, UTC+7), and `slot`. `MORNING` has appointment 08:00–12:00 that day. `EVENING` has 18:00–22:00. A booking placed before 12:00 uses that day's morning route. A booking placed from 12:00 uses that day's evening route. The service looks for a non-deleted route with that key and status `PLANNED`. If it finds one, it appends the child to `shipmentIds`, to both stops' `shipmentIds`, and appends the item rows. If that route exists but is no longer `PLANNED`, the child goes to the next slot (the evening of the same day, or the morning of the next day). If none exists, the service creates it. Both stops are `TRANSIT`. A unique index on `fromLocationId` + `toLocationId` + `serviceDate` + `slot`, only where `slot` is set and `deletedAt` is null, stops two requests from creating the same trunk route. Those four fields equal the two stop locations, the day, and the slot.
+A failure while assigning one child does not remove the children or the routes already created. No DockTask is created by booking or by route assignment. The first tasks are created when a dock action runs ([`scanning-flows.md`](./scanning-flows.md)).
 
-A failure while assigning one child does not remove the children or the trunk routes already shared with other bookings. No DockTask is created by booking or by route assignment. The first tasks are created when a dock action runs ([`scanning-flows.md`](./scanning-flows.md)).
+**Moving legs: `PUT /routes/:id`.** Legs are put onto one route afterwards, so that unrelated legs share a truck for several stops. The caller is a `SYS_ADMIN` or `DOCK_MANAGER`. The body is `UpdateRouteDto`; every field is optional, at least one is required:
 
-**Moving a child onto a planned route.** Later, `POST /routes/:id/shipments` (a `SYS_ADMIN` or `DOCK_MANAGER`) moves one or more `CREATED` children onto a route that is already `PLANNED` and already has the same two ends. The whole request is rejected, and nothing is written, when the route is not `PLANNED`, any id is not a `CREATED` child with those ends, any id is already on this route, or any of them already has a non-deleted DockTask. Otherwise each child is removed from its current non-deleted route — `shipmentIds`, both stops' `shipmentIds`, and its item rows. A route that then has no shipments is soft-deleted, which releases the dock-lane unique index. The child is then appended to this route's `shipmentIds` and to both existing stops, and a row for each item of the booking is appended. Stops are not added or reordered. The child, the root, the stops' locations, `driverName` and `vehiclePlate` are not changed, and no DockTask is created.
+| Field | Meaning |
+| --- | --- |
+| `addShipmentIds` | legs to put on this route |
+| `removeShipmentIds` | legs to take off this route |
+| `stopOrder` | the full ordered list of the final stops, each `{ type: PICKUP or DROPOFF, locationId }` |
+| `failStops` | stops the operator marks `FAILED`, each `{ type, locationId }` |
+
+As on `PUT /shipments/:id`, `RoutesService.update()` runs all checks before the first write, and the answer is always the same `RouteViewResponse` as `GET /routes/:id`: stops with their type, status, `statusChangeLog` and legs, the shipments, the route `statusChangeLog`, and `warnings`.
+
+**Checks.** `400` for the shape, `409` for the state, `404` for an unknown id:
+
+1. Nothing sent is `400`. An id may not appear in both `addShipmentIds` and `removeShipmentIds`, and no id may be repeated.
+2. `addShipmentIds`, `removeShipmentIds` and `stopOrder` need the route `PLANNED` (`409`). `failStops` works on any non-deleted route. A stop that is `COMPLETED` or already `FAILED` is `409`. A stop that does not exist is `404`.
+3. An added leg is a non-deleted `CREATED` child (it has a `parentId`), is not already on this route, has no non-deleted DockTask, and its current route, if any, is `PLANNED`, and no other leg of the same booking would end up on this route. Otherwise `409`. The ends of the leg do not have to match anything on the route.
+4. A removed leg must be on this route.
+5. The final route is valid: every leg has a `PICKUP` stop before its `DROPOFF` stop, and every stop has a leg. If `stopOrder` is sent it must be exactly the set of final stops (type and location), otherwise `400`.
+
+**Writes**, in this fixed order:
+
+1. Each added leg leaves its current route at once: that route's stops' `shipmentIds`, its rows and its `shipmentIds`. A stop left without legs is removed and the sequences renumbered. A route left without legs is soft-deleted (`deletedAt`).
+2. The added legs are appended: `shipmentIds`, rows, and stops. A missing stop is created with the leg's delivery point appointment and status `PENDING`. Without `stopOrder`, a new `PICKUP` stop goes just before the leg's `DROPOFF` stop when that exists, otherwise at the end; a new `DROPOFF` stop goes at the end. If that would put a leg's `DROPOFF` before its `PICKUP`, the request is `409` and asks for `stopOrder`.
+3. The removed legs leave the route (the same cleanup as step 1, on this route) and are then given a new route of their own, as at booking, so no leg is left without a route. A route left empty is soft-deleted.
+4. `stopOrder` renumbers `sequence` to `1..n`.
+5. `failStops` sets those stops `FAILED`, then the route status is recomputed ([`scanning-flows.md` §6](./scanning-flows.md#6-status-rules)).
+
+Status changes go through the status-log helper ([`schema-design.md` §2](./schema-design.md#status-change-log--utilsstatus-logutilts)). The legs, the root, the locations, `driverName` and `vehiclePlate` are not changed, and no DockTask is created. A soft-deleted old route keeps its status log as it was.
+
+**Warnings.** `GET /routes/:id` and the answer of the `PUT` carry `warnings: string[]`. For a leg on the route and the previous or next leg of the same booking on another route, a warning is added when both stop appointments are known and the earlier hop's `DROPOFF` `appointment.to` is later than the later hop's `PICKUP` `appointment.from`. Empty windows give no warning. A warning never blocks a request.
+
+**Listing routes.** `GET /routes` filters by `status` and, for the routes with a stop at one Location, by `stopLocationId` and an optional `stopType` (`PICKUP` or `DROPOFF`). An unknown location gives an empty page. Each route in the list shows its stops in `sequence` order with their status and pending task count ([`scanning-flows.md` §12](./scanning-flows.md#12-dock-desk)).
 
 ## 6. Location API
 
@@ -364,11 +390,11 @@ There is no sort parameter and no `isRoot`, `parentId` or `locationId` filter: t
 
 | Field | Contents |
 | --- | --- |
-| `shipment` | the root, as `ShipmentResponse` |
+| `shipment` | the root, as `ShipmentResponse` (with `statusChangeLog`) |
 | `locations` | every Location on the root's and the children's `deliveryInfos`, as `LocationResponse` |
 | `items` | the booking's Items in item code order, as `ItemResponse` (`items/dto/item-response.dto.ts`) |
 | `children` | the child shipments in `childrenIds` order, as `ShipmentResponse` |
-| `routes` | the non-deleted routes that carry any child, as `RouteResponse` (`routes/dto/route-response.dto.ts`): `routeNumber`, `status`, `driverName`, `vehiclePlate`, `serviceDate` and `slot` (dock–dock routes only), `appointment`, `fromLocationId`, `toLocationId`, `shipmentIds`, `stops`, and `items`. The items are only the rows of this booking's legs, each with `itemId`, `shipmentId` and the item's `itemCode`, `barcode`, `description`, `itemUnit`, `weight` and `weightUnit` read from the Item. |
+| `routes` | the non-deleted routes that carry any child, as `RouteResponse` (`routes/dto/route-response.dto.ts`): `routeNumber`, `status`, `statusChangeLog`, `driverName`, `vehiclePlate`, `appointment`, `shipmentIds`, `stops` (each with its `statusChangeLog`), and `items`. The items are only the rows of this booking's legs, each with `itemId`, `shipmentId` and the item's `itemCode`, `barcode`, `description`, `itemUnit`, `weight` and `weightUnit` read from the Item. |
 
 It uses five indexed queries and no `populate` or `$lookup`: the root by `id` (with `parentId: null`), then the children by `parentId`, the Items by `id`, and the routes by `shipmentIds` together, then the Locations by `id`. A segment id or an unknown id is `404`.
 
@@ -398,7 +424,7 @@ Every field is optional, but at least one is required, and only what is sent cha
 **Writes**, in this fixed order, only for the fields sent:
 
 1. `customerName` and, if `pickup` and `dropoff` are sent, the root's `PICKUP` and `DROPOFF` appointments, in one update of the root.
-2. The appointments of the legs. The child that starts at the pickup store: its point 1. The child that ends at the drop-off store: its point 2. Then the dedicated route (a route without `slot`, §5) of each of those two children: the route `appointment` and the appointment of its stop at the store. The dock–dock route keeps its slot appointment. `actualWindow` and point statuses are not changed. An unrouted booking has no children or routes, so only the root is written.
+2. The appointments of the legs. The child that starts at the pickup store: its point 1. The child that ends at the drop-off store: its point 2. Then the route of each of those two children: the route `appointment` and the appointment of its stop at the store. `actualWindow` and point statuses are not changed. An unrouted booking has no children or routes, so only the root is written.
 3. The Items, one update per entry of `items`.
 4. The root's `cost`, set to the cost calculated in check 3 (all Items, not only the corrected ones).
 

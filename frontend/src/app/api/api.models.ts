@@ -59,6 +59,15 @@ export interface TimeWindow {
   to: string | null;
 }
 
+/**
+ * `statusChangeLog`: one object per status reached, oldest first. The key is the status
+ * in camelCase, e.g. `{ atDock: { when: '2026-12-09T08:00:00.000Z' } }`.
+ */
+export type StatusChangeLog = Record<string, { when: string }>[];
+
+/** Status of a route stop (and of a shipment delivery point, which never is `FAILED`). */
+export type PointStatus = 'PENDING' | 'ARRIVED' | 'PROCESSING' | 'COMPLETED' | 'FAILED';
+
 /** `DeliveryInfoResponse` */
 export interface DeliveryInfo {
   sequence: number;
@@ -66,7 +75,7 @@ export interface DeliveryInfo {
   type: 'PICKUP' | 'TRANSIT' | 'DROPOFF';
   appointment: TimeWindow;
   actualWindow: TimeWindow;
-  status: 'PENDING' | 'ARRIVED' | 'PROCESSING' | 'COMPLETED' | 'SKIPPED';
+  status: PointStatus;
   metadata?: Record<string, unknown>;
 }
 
@@ -99,6 +108,7 @@ export interface Shipment {
   cost?: number;
   deliveryInfos: DeliveryInfo[];
   status: ShipmentStatus;
+  statusChangeLog: StatusChangeLog;
   metadata?: Record<string, unknown>;
   createdAt: string;
   updatedAt: string;
@@ -161,23 +171,8 @@ export interface Item {
 export const ROUTE_STATUSES = ['PLANNED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'] as const;
 export type RouteStatus = (typeof ROUTE_STATUSES)[number];
 
-export const ROUTE_SLOTS = ['MORNING', 'EVENING'] as const;
-export type RouteSlot = (typeof ROUTE_SLOTS)[number];
-
-/** `RouteEndResponse`: one end of a route in a list. A missing Location keeps only its id and the stop data. */
-export interface RouteEnd {
-  id: string;
-  name: string | null;
-  type: LocationType | null;
-  province: string | null;
-  /** Status of the route stop at this Location. */
-  stopStatus: DeliveryInfo['status'];
-  /** PENDING dock tasks of the route at this Location. */
-  pendingTaskCount: number;
-}
-
-export const DOCK_DIRECTIONS = ['inbound', 'outbound'] as const;
-export type DockDirection = (typeof DOCK_DIRECTIONS)[number];
+/** Type of a route stop: the goods are loaded (`PICKUP`) or unloaded (`DROPOFF`) there. */
+export type StopType = 'PICKUP' | 'DROPOFF';
 
 export const DOCK_TASK_TYPES = [
   'SCAN_INBOUND',
@@ -254,6 +249,20 @@ export interface PhotoRequest {
   taskId: string;
 }
 
+/** `RouteStopSummaryResponse`: one stop of a route in a list. */
+export interface RouteStopSummary {
+  sequence: number;
+  type: StopType;
+  locationId: string;
+  /** Null when the Location is missing. */
+  locationName: string | null;
+  locationType: LocationType | null;
+  province: string | null;
+  status: PointStatus;
+  /** PENDING dock tasks of the route at this Location (shared by a PICKUP and a DROPOFF stop there). */
+  pendingTaskCount: number;
+}
+
 /** `RouteSummaryResponse`: one row of `GET /routes`. */
 export interface RouteSummary {
   id: string;
@@ -261,15 +270,10 @@ export interface RouteSummary {
   status: RouteStatus;
   driverName: string;
   vehiclePlate: string;
-  /** Set with `slot` on a dock–dock route; absent on a dedicated route. */
-  serviceDate?: string;
-  slot?: RouteSlot;
   appointment: TimeWindow;
   shipmentCount: number;
-  /** Stop 1. */
-  from: RouteEnd;
-  /** Stop 2. */
-  to: RouteEnd;
+  /** In `sequence` order; the first is where the route starts. */
+  stops: RouteStopSummary[];
 }
 
 /** `RouteLocationResponse`: one stop's Location on `GET /routes/:id`. */
@@ -292,49 +296,77 @@ export interface RouteShipment {
   lastStop?: { id: string; name: string; address: Address } | null;
 }
 
-/** `RouteViewResponse`: `GET /routes/:id` and the answer of the move. */
+/** `RouteViewResponse`: `GET /routes/:id` and the answer of `PUT /routes/:id`. */
 export interface RouteView {
   route: Route;
-  /** The two stop Locations, in stop order. A missing one is omitted. */
+  /** The Locations of the stops, in stop order, each once. A missing one is omitted. */
   locations: RouteLocation[];
   /** In `route.shipmentIds` order. A missing shipment is omitted. */
   shipments: RouteShipment[];
+  /** Timing problems that block nothing. */
+  warnings: string[];
 }
 
-/** `RouteCandidateResponse`: a CREATED child that may be moved onto the route. */
+/** `RouteCandidateResponse`: a CREATED leg that may be put on the route. */
 export interface RouteCandidate {
   id: string;
   code: string;
   parentCode: string | null;
   customerName: string | null;
   itemCount: number;
+  /** Point 1 of the leg. */
+  from: { id: string; name: string | null };
+  /** Point 2 of the leg. */
+  to: { id: string; name: string | null };
+}
+
+/** A stop is identified by its Location and type. */
+export interface StopRef {
+  type: StopType;
+  locationId: string;
+}
+
+/**
+ * Body of `PUT /routes/:id`. Every field is optional but at least one is required;
+ * the route must be `PLANNED` except for `failStops`.
+ */
+export interface RouteUpdate {
+  addShipmentIds?: string[];
+  removeShipmentIds?: string[];
+  /** All stops of the route after the changes, in the new order. */
+  stopOrder?: StopRef[];
+  /** Stops the operator marks `FAILED`. */
+  failStops?: StopRef[];
+}
+
+/** Body of `POST /dock-tasks/confirm`: the pickup or the delivery at one store stop. */
+export interface ConfirmStopRequest extends StopRef {
+  routeId: string;
 }
 
 /** `RouteStopResponse` */
 export interface RouteStop {
   sequence: number;
   locationId: string;
-  type: DeliveryInfo['type'];
+  type: StopType;
   shipmentIds: string[];
   appointment: TimeWindow;
   actualWindow: TimeWindow;
-  status: DeliveryInfo['status'];
+  status: PointStatus;
+  statusChangeLog: StatusChangeLog;
 }
 
-/** `RouteResponse`. `items` is the snapshot taken when the leg was assigned. */
+/** `RouteResponse`. `items` are the rows of the route with their item data. */
 export interface Route {
   id: string;
   routeNumber: string;
   status: RouteStatus;
   driverName: string;
   vehiclePlate: string;
-  /** Set with `slot` on a dock–dock route; absent on a dedicated route. */
-  serviceDate?: string;
-  slot?: RouteSlot;
   appointment: TimeWindow;
-  fromLocationId: string;
-  toLocationId: string;
+  statusChangeLog: StatusChangeLog;
   shipmentIds: string[];
+  /** In `sequence` order. */
   stops: RouteStop[];
   items: {
     itemId: string;

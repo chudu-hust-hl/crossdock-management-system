@@ -5,9 +5,13 @@ import {
   TimeWindow,
   TimeWindowSchema,
 } from '../../../common/schemas/time-window.schema';
+import { STATUS_CHANGE_LOG_PROP } from '../../../common/schemas/status-change-log.prop';
 import { hasUniqueSequences } from '../../../common/utils/sequence.util';
+import {
+  logInitialStatus,
+  StatusChangeEntry,
+} from '../../../common/utils/status-log.util';
 import { generateUlid, ulidValidator } from '../../../common/utils/ulid.util';
-import { RouteSlot } from '../enums/route-slot.enum';
 import { RouteStatus } from '../enums/route-status.enum';
 import { RouteItem, RouteItemSchema } from './route-item.schema';
 import { RouteStop, RouteStopSchema } from './route-stop.schema';
@@ -42,13 +46,14 @@ export class Route {
   @Prop({ type: [{ type: String, validate: ulidValidator }], default: [] })
   shipmentIds!: string[];
 
-  /**
-   * Item snapshots copied at assignment. A scan does not update them; a correction of
-   * the booked item (`PUT /shipments/:id/items/:itemId`) rewrites its rows.
-   */
+  /** One row per item and leg: which item travels on which leg of this route. */
   @Prop({ type: [RouteItemSchema], default: [] })
   items!: RouteItem[];
 
+  /**
+   * Ordered by `sequence`. The first stop is where the route starts and the last is
+   * where it ends; there are no separate `from` / `to` fields.
+   */
   @Prop({
     type: [RouteStopSchema],
     default: [],
@@ -59,37 +64,6 @@ export class Route {
   })
   stops!: RouteStop[];
 
-  /** ULID `id` of stop 1. */
-  @Prop({ type: String, required: true, validate: ulidValidator })
-  fromLocationId!: string;
-
-  /** ULID `id` of stop 2. */
-  @Prop({ type: String, required: true, validate: ulidValidator })
-  toLocationId!: string;
-
-  /**
-   * `YYYY-MM-DD` in Vietnam time. Set only on a dock–dock route, together with `slot`.
-   */
-  @Prop({
-    type: String,
-    trim: true,
-    match: [/^\d{4}-\d{2}-\d{2}$/, '`{VALUE}` is not a date (YYYY-MM-DD)'],
-    required: function (this: Route) {
-      return this.slot != null;
-    },
-  })
-  serviceDate?: string;
-
-  /** Set only on a dock–dock route, together with `serviceDate`. */
-  @Prop({
-    type: String,
-    enum: Object.values(RouteSlot),
-    required: function (this: Route) {
-      return this.serviceDate != null;
-    },
-  })
-  slot?: RouteSlot;
-
   @Prop({
     type: String,
     required: true,
@@ -97,6 +71,10 @@ export class Route {
     default: RouteStatus.PLANNED,
   })
   status!: RouteStatus;
+
+  /** One entry per status the route reached, oldest first (`status-log.util.ts`). */
+  @Prop(STATUS_CHANGE_LOG_PROP)
+  statusChangeLog!: StatusChangeEntry[];
 
   @Prop({ type: TimeWindowSchema, required: true, default: () => ({}) })
   appointment!: TimeWindow;
@@ -131,19 +109,18 @@ export class Route {
 export const RouteSchema = SchemaFactory.createForClass(Route);
 
 RouteSchema.index({ shipmentIds: 1 });
+/** The routes with a stop at a Location (the dock screens, `GET /routes?stopLocationId=`). */
+RouteSchema.index({ 'stops.locationId': 1, 'stops.type': 1 });
 RouteSchema.index({ status: 1, 'appointment.from': 1 });
-/**
- * One non-deleted dock–dock route per direction, Vietnam day, and slot.
- * Store–dock routes omit `slot`, so they stay outside this index.
- */
-RouteSchema.index(
-  { fromLocationId: 1, toLocationId: 1, serviceDate: 1, slot: 1 },
-  {
-    name: 'dock_lane',
-    unique: true,
-    partialFilterExpression: {
-      slot: { $exists: true },
-      deletedAt: null,
-    },
-  },
-);
+
+/** A new route logs its starting status, and so does each of its new stops. */
+RouteSchema.pre('validate', function (this: RouteDocument) {
+  if (!this.isNew) {
+    return;
+  }
+  const now = new Date();
+  logInitialStatus(this, now);
+  for (const stop of this.stops) {
+    logInitialStatus(stop, now);
+  }
+});

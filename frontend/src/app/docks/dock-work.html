@@ -3,16 +3,16 @@
   <p class="muted">Loading…</p>
 } @else if (current.status === 'error') {
   <p class="error">{{ current.message }}</p>
-} @else if (!row()) {
-  <h1>{{ current.data.routeNumber }} {{ direction() }}</h1>
-  <p class="error">This route is not {{ direction() }} at this dock.</p>
+} @else if (stopsHere().length === 0) {
+  <h1>{{ current.data.route.routeNumber }}</h1>
+  <p class="error">This route has no stop at this dock.</p>
 } @else {
-  @let dock = row()!;
   <h1>
-    {{ current.data.routeNumber }}
-    {{ direction() }}
-    {{ placeLabel(dock.otherEnd) }}
-    <span class="status" [attr.data-status]="dock.stopStatus">{{ dock.stopStatus }}</span>
+    {{ current.data.route.routeNumber }}
+    @for (stop of stopsHere(); track stop.sequence) {
+      {{ stop.type === 'DROPOFF' ? 'inbound' : 'outbound' }}
+      <span class="status" [attr.data-status]="stop.status">{{ stop.status }}</span>
+    }
   </h1>
 }
 
@@ -236,7 +236,7 @@
 
     @if (showBulk()) {
       <button type="button" class="bulk-scan" (click)="openBulk()" [disabled]="busy()">
-        {{ direction() === 'outbound' ? 'Bulk scan out' : 'Bulk scan in' }}
+        Bulk scan
       </button>
     }
   }

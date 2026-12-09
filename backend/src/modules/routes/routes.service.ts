@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
@@ -6,18 +7,17 @@ import {
 import { InjectModel } from '@nestjs/mongoose';
 import { FilterQuery, Model } from 'mongoose';
 import { BusinessCodeType } from '../../common/enums/business-code-type.enum';
-import { SortOrder } from '../../common/enums/sort-order.enum';
 import { DeliveryPointStatus } from '../../common/enums/delivery-point-status.enum';
 import { DeliveryPointType } from '../../common/enums/delivery-point-type.enum';
-import { isDuplicateKeyError } from '../../common/utils/mongo-error.util';
+import { SortOrder } from '../../common/enums/sort-order.enum';
 import { raisePoint } from '../../common/utils/delivery-point.util';
 import { buildSort, findPage } from '../../common/utils/pagination.util';
+import { setStatus } from '../../common/utils/status-log.util';
 import { containsIgnoringCase } from '../../common/utils/text-filter.util';
 import { DockTaskStatus } from '../dock-tasks/enums/dock-task-status.enum';
 import { DockTask } from '../dock-tasks/schemas/dock-task.schema';
 import { ItemStatus } from '../items/enums/item-status.enum';
 import { ItemsService } from '../items/items.service';
-import { LocationType } from '../locations/enums/location-type.enum';
 import { LocationsService } from '../locations/locations.service';
 import { DockEventType } from '../messaging/dock-event-type.enum';
 import { ItemActionEvent } from '../messaging/dock-events';
@@ -25,6 +25,7 @@ import { MetadataService } from '../metadata/metadata.service';
 import { ShipmentStatus } from '../shipments/enums/shipment-status.enum';
 import { DeliveryInfo } from '../shipments/schemas/delivery-info.schema';
 import { Shipment } from '../shipments/schemas/shipment.schema';
+import { ListRouteCandidatesQueryDto } from './dto/list-route-candidates-query.dto';
 import { ListRoutesQueryDto } from './dto/list-routes-query.dto';
 import { RouteCandidateResponse } from './dto/route-candidate-response.dto';
 import {
@@ -37,23 +38,40 @@ import {
   RouteViewResponse,
   toRouteViewResponse,
 } from './dto/route-view-response.dto';
+import { UpdateRouteDto } from './dto/update-route.dto';
 import { RouteStatus } from './enums/route-status.enum';
 import {
   ROUTE_CREATED_BY,
   ROUTE_DRIVER_NAME,
   ROUTE_VEHICLE_PLATE,
 } from './route-assignment.constants';
+import {
+  addLegs,
+  applyStopOrder,
+  LegEnds,
+  orderErrors,
+  removeLegs,
+  sameStop,
+  stopsOfLeg,
+} from './route-stops';
 import { RouteItem } from './schemas/route-item.schema';
 import { Route, RouteDocument } from './schemas/route.schema';
 import { RouteStop } from './schemas/route-stop.schema';
-import { routeEnds } from './route-ends';
-import * as trunkSlot from './trunk-slot';
 
 /** A child shipment, as `createChildShipments` returns it. */
 export type RoutedChild = Pick<Shipment, 'id' | 'parentId' | 'deliveryInfos'>;
 
-/** How far to walk when each slot already holds a route that has left `PLANNED`. */
-const MAX_SLOT_ATTEMPTS = 48;
+/**
+ * What the dock tasks say about the stops at one Location (docs/scanning-flows.md §4):
+ * the items whose scan and photo are both done there, going out (`pickedUp`, a PICKUP
+ * stop) or coming in (`droppedOff`, a DROPOFF stop), and the items marked missing there.
+ * `ItemHandledConsumer` builds it, because the dock tasks are its module's data.
+ */
+export interface StopProgress {
+  pickedUp: ReadonlySet<string>;
+  droppedOff: ReadonlySet<string>;
+  missing: ReadonlySet<string>;
+}
 
 const ROUTE_RANK: Record<RouteStatus, number> = {
   [RouteStatus.PLANNED]: 0,
@@ -61,6 +79,9 @@ const ROUTE_RANK: Record<RouteStatus, number> = {
   [RouteStatus.COMPLETED]: 2,
   [RouteStatus.CANCELLED]: 3,
 };
+
+/** Most legs `GET /routes/:id/candidates` returns. */
+const MAX_CANDIDATES = 200;
 
 @Injectable()
 export class RoutesService {
@@ -77,9 +98,10 @@ export class RoutesService {
   ) {}
 
   /**
-   * Places each child on a route (docs/business-workflows.md §5).
-   * The root is never listed. A child already on a non-deleted route is skipped.
-   * Nothing is written when there are no children. A failure does not undo the booking.
+   * Gives each child a route of its own (docs/business-workflows.md §5): a PICKUP stop
+   * at its first point and a DROPOFF stop at its second. The root is never listed. A
+   * child already on a non-deleted route is skipped. Nothing is written when there are
+   * no children. A failure does not undo the booking.
    */
   async assignForBooking(
     root: Shipment,
@@ -88,7 +110,7 @@ export class RoutesService {
     if (children.length === 0) {
       return;
     }
-    const bookedAt = trunkSlot.bookingNow();
+    const bookedAt = new Date();
     const itemIds = (await this.itemsService.findByShipmentId(root.id)).map(
       (item) => item.id,
     );
@@ -125,12 +147,19 @@ export class RoutesService {
   }
 
   /**
-   * The route half of a handled dock action (docs/scanning-flows.md §4): it marks the
-   * item's row (`leftAt`, `arrivedAt` or `missingLocationId`), then recomputes the two
-   * stops and the route status from the rows. Statuses only move forward, so running it
-   * twice writes the same values.
+   * The route half of a handled dock action (docs/scanning-flows.md §4): it recomputes
+   * the stops at the event's Location and then the route status. A missing item also
+   * shrinks what every other stop of its legs expects, so that event recomputes all
+   * stops. A manual pickup or delivery completes the PICKUP or DROPOFF stop at that
+   * store at once. At a dock, a stop is `PENDING` until an item is handled there (or
+   * marked missing there), `COMPLETED` when every expected item is handled,
+   * `PROCESSING` in between; `progressAt` says what is handled at a Location. Statuses
+   * only move forward, so running it twice writes the same values.
    */
-  async applyHandled(event: ItemActionEvent): Promise<void> {
+  async applyHandled(
+    event: ItemActionEvent,
+    progressAt: (locationId: string) => Promise<StopProgress>,
+  ): Promise<void> {
     const route = await this.routeModel.findOne({
       id: event.routeId,
       deletedAt: null,
@@ -138,98 +167,82 @@ export class RoutesService {
     if (!route) {
       throw new NotFoundException(`Route ${event.routeId} not found`);
     }
-    const row = route.items.find(
-      (entry) =>
-        entry.itemId === event.itemId && entry.shipmentId === event.legId,
+    const onRoute = route.items.some(
+      (row) => row.itemId === event.itemId && row.shipmentId === event.legId,
     );
-    if (!row) {
+    if (!onRoute) {
       throw new Error(
         `Item ${event.itemId} on leg ${event.legId} is not on route ${route.id}`,
       );
     }
-    const now = new Date();
-    if (
-      event.action === DockEventType.MANUAL_PICKUP ||
-      event.action === DockEventType.SCAN_OUTBOUND
-    ) {
-      row.leftAt ??= now;
-    } else if (
-      event.action === DockEventType.SCAN_INBOUND ||
-      event.action === DockEventType.MANUAL_DELIVERY
-    ) {
-      row.arrivedAt ??= now;
-    } else {
-      row.missingLocationId = event.locationId;
-    }
 
     const items = await this.itemsService.findByIds(
-      route.items.map((entry) => entry.itemId),
+      route.items.map((row) => row.itemId),
     );
     const isException = new Set(
       items
         .filter((item) => item.status === ItemStatus.EXCEPTION)
         .map((item) => item.id),
     );
-    const expected = route.items.filter(
-      (entry) => !isException.has(entry.itemId),
+    const now = new Date();
+    const stops = route.stops.filter(
+      (stop) =>
+        event.action === DockEventType.MISSING ||
+        stop.locationId === event.locationId,
     );
-    const { origin, destination } = routeEnds(route);
-    raisePoint(
-      origin,
-      stopStatus(route.items, expected, origin, (entry) => !!entry.leftAt),
-      now,
-    );
-    raisePoint(
-      destination,
-      stopStatus(
+    const progress = new Map<string, StopProgress>();
+    for (const stop of stops) {
+      if (!progress.has(stop.locationId)) {
+        progress.set(stop.locationId, await progressAt(stop.locationId));
+      }
+      const target = stopTarget(
+        stop,
+        event.action,
+        progress.get(stop.locationId)!,
         route.items,
-        expected,
-        destination,
-        (entry) => !!entry.arrivedAt,
-      ),
-      now,
-    );
-
-    let target: RouteStatus | null = null;
-    if (destination.status === DeliveryPointStatus.COMPLETED) {
-      target = RouteStatus.COMPLETED;
-    } else if (route.items.some((entry) => entry.leftAt || entry.arrivedAt)) {
-      target = RouteStatus.IN_PROGRESS;
-    }
-    if (target && ROUTE_RANK[target] > ROUTE_RANK[route.status]) {
-      route.status = target;
-      route.actualWindow.from ??= now;
-      if (target === RouteStatus.COMPLETED) {
-        route.actualWindow.to ??= now;
+        isException,
+      );
+      if (target) {
+        raisePoint(stop, target, now);
       }
     }
+    this.refreshStatus(route, now);
     await route.save();
   }
 
   /**
-   * Gives the dedicated route of a store–dock child (the route without a `slot`) a new
-   * appointment: the route itself and its stop at the store. A dock–dock route has a
-   * `slot`, so it never matches and keeps its slot window. `actualWindow` and the stop
+   * Gives the stops of a leg a new appointment after the booking's appointments changed:
+   * the stop of `type` at `locationId` that carries this leg, on the leg's route. The
+   * route itself gets it too when the leg is its only leg. `actualWindow` and the stop
    * status are not touched.
    */
-  async setDedicatedRouteAppointment(
+  async setLegAppointment(
     shipmentId: string,
-    storeLocationId: string,
+    locationId: string,
+    type: DeliveryPointType,
     appointment: { from: Date; to: Date },
   ): Promise<void> {
     await this.routeModel
       .updateOne(
-        { shipmentIds: shipmentId, slot: { $exists: false }, deletedAt: null },
+        { shipmentIds: shipmentId, deletedAt: null },
+        { $set: { 'stops.$[stop].appointment': appointment } },
         {
-          $set: {
-            appointment,
-            'stops.$[store].appointment': appointment,
-          },
-        },
-        {
-          arrayFilters: [{ 'store.locationId': storeLocationId }],
+          arrayFilters: [
+            {
+              'stop.locationId': locationId,
+              'stop.type': type,
+              'stop.shipmentIds': shipmentId,
+            },
+          ],
           runValidators: true,
         },
+      )
+      .exec();
+    await this.routeModel
+      .updateOne(
+        { shipmentIds: [shipmentId], deletedAt: null },
+        { $set: { appointment } },
+        { runValidators: true },
       )
       .exec();
   }
@@ -246,160 +259,32 @@ export class RoutesService {
     if (alreadyAssigned) {
       return;
     }
-
-    const [origin, destination] = endsOf(child);
-    const [originLocation, destinationLocation] = await Promise.all([
-      this.locationsService.findById(origin.locationId),
-      this.locationsService.findById(destination.locationId),
-    ]);
-    const types = new Set([originLocation.type, destinationLocation.type]);
-
-    if (types.has(LocationType.STORE) && types.has(LocationType.CROSS_DOCK)) {
-      const storePoint =
-        originLocation.type === LocationType.STORE ? origin : destination;
-      await this.createRoute({
-        shipmentIds: [child.id],
-        items: rows,
-        stops: [stopFrom(origin, child.id), stopFrom(destination, child.id)],
-        fromLocationId: origin.locationId,
-        toLocationId: destination.locationId,
-        appointment: {
-          from: storePoint.appointment.from,
-          to: storePoint.appointment.to,
-        },
-        bookedAt,
-      });
-      return;
-    }
-
-    if (
-      originLocation.type === LocationType.CROSS_DOCK &&
-      destinationLocation.type === LocationType.CROSS_DOCK
-    ) {
-      await this.joinTrunk(child.id, origin, destination, rows, bookedAt);
-    }
-  }
-
-  private async joinTrunk(
-    childId: string,
-    origin: DeliveryInfo,
-    destination: DeliveryInfo,
-    rows: RouteItem[],
-    bookedAt: Date,
-  ): Promise<void> {
-    let slot = trunkSlot.trunkSlotFor(bookedAt);
-    for (let attempt = 0; attempt < MAX_SLOT_ATTEMPTS; attempt += 1) {
-      const placed = await this.placeOnTrunk(
-        childId,
-        origin,
-        destination,
-        rows,
-        slot,
-        bookedAt,
-      );
-      if (placed) {
-        return;
-      }
-      slot = trunkSlot.nextTrunkSlot(slot);
-    }
-    throw new Error(
-      `No planned dock-dock route is open for shipment ${childId}`,
-    );
+    await this.createRoute(legEndsOf(child), rows, bookedAt);
   }
 
   /**
-   * Appends to the planned route for this lane, or creates it.
-   * Returns false when that slot exists but is no longer `PLANNED`.
+   * A new route that carries one leg: its PICKUP and DROPOFF stop, and a row for each
+   * item. The route appointment is the first appointment the leg knows (a store end), or
+   * empty when both ends are docks.
    */
-  private async placeOnTrunk(
-    childId: string,
-    origin: DeliveryInfo,
-    destination: DeliveryInfo,
+  private async createRoute(
+    leg: LegEnds,
     rows: RouteItem[],
-    slot: trunkSlot.TrunkSlot,
-    bookedAt: Date,
-  ): Promise<boolean> {
-    const key = {
-      fromLocationId: origin.locationId,
-      toLocationId: destination.locationId,
-      serviceDate: slot.serviceDate,
-      slot: slot.slot,
-      deletedAt: null,
-    };
-    const existing = await this.routeModel.findOne(key);
-    if (existing) {
-      if (existing.status !== RouteStatus.PLANNED) {
-        return false;
-      }
-      await this.appendChild(existing, childId, rows);
-      return true;
-    }
-
-    try {
-      await this.createRoute({
-        shipmentIds: [childId],
-        items: rows,
-        stops: [
-          transitStop(1, origin.locationId, childId),
-          transitStop(2, destination.locationId, childId),
-        ],
-        fromLocationId: origin.locationId,
-        toLocationId: destination.locationId,
-        serviceDate: slot.serviceDate,
-        slot: slot.slot,
-        appointment: slot.appointment,
-        bookedAt,
-      });
-      return true;
-    } catch (error) {
-      if (!isDuplicateKeyError(error)) {
-        throw error;
-      }
-      const winner = await this.routeModel.findOne(key);
-      if (!winner || winner.status !== RouteStatus.PLANNED) {
-        return false;
-      }
-      await this.appendChild(winner, childId, rows);
-      return true;
-    }
-  }
-
-  private async appendChild(
-    route: RouteDocument,
-    childId: string,
-    rows: RouteItem[],
+    now: Date,
   ): Promise<void> {
-    this.appendShipments(route, [childId], rows);
-    await route.save();
-  }
-
-  private async createRoute(input: {
-    shipmentIds: string[];
-    items: RouteItem[];
-    stops: RouteStop[];
-    fromLocationId: string;
-    toLocationId: string;
-    serviceDate?: string;
-    slot?: trunkSlot.TrunkSlot['slot'];
-    appointment: { from: Date | null; to: Date | null };
-    bookedAt: Date;
-  }): Promise<void> {
-    assertStopsInsideRoute(input);
     const routeNumber = await this.metadataService.nextBusinessCode(
       BusinessCodeType.ROUTE,
-      input.bookedAt,
+      now,
+    );
+    const known = [leg.pickup.appointment, leg.dropoff.appointment].find(
+      (window) => window.from != null || window.to != null,
     );
     await this.routeModel.create({
       routeNumber,
-      shipmentIds: input.shipmentIds,
-      items: input.items,
-      stops: input.stops,
-      fromLocationId: input.fromLocationId,
-      toLocationId: input.toLocationId,
-      ...(input.serviceDate != null && input.slot != null
-        ? { serviceDate: input.serviceDate, slot: input.slot }
-        : {}),
-      appointment: input.appointment,
+      shipmentIds: [leg.id],
+      items: rows,
+      stops: stopsOfLeg(leg, now),
+      appointment: { from: known?.from ?? null, to: known?.to ?? null },
       driverName: ROUTE_DRIVER_NAME,
       vehiclePlate: ROUTE_VEHICLE_PLATE,
       createdBy: ROUTE_CREATED_BY,
@@ -419,10 +304,9 @@ export class RoutesService {
     );
     const locationIds = [
       ...new Set(
-        page.items.flatMap((route) => [
-          route.fromLocationId,
-          route.toLocationId,
-        ]),
+        page.items.flatMap((route) =>
+          route.stops.map((stop) => stop.locationId),
+        ),
       ),
     ];
     const [locations, pending] = await Promise.all([
@@ -432,100 +316,335 @@ export class RoutesService {
     return toRoutePageResponse(page, locations, pending);
   }
 
-  /** One route, its two stop locations, and the shipments on it. */
+  /** One route, its stop locations, the shipments on it, and timing warnings. */
   async findView(id: string): Promise<RouteViewResponse> {
     const route = await this.requireRoute(id);
     return this.viewOf(route.toObject());
   }
 
   /**
-   * CREATED children whose two ends are this route's stops, in that order,
-   * and that are not already listed on it.
+   * CREATED legs that can be put on this route: not on it, not of a booking that already
+   * has a leg on it, without a dock task, and not on a route that has left `PLANNED`.
+   * Optionally only the legs that start at `fromLocationId` and end at `toLocationId`.
+   * At most 200, by code.
    */
-  async findCandidates(id: string): Promise<RouteCandidateResponse[]> {
+  async findCandidates(
+    id: string,
+    query: ListRouteCandidatesQueryDto,
+  ): Promise<RouteCandidateResponse[]> {
     const route = await this.requireRoute(id);
-    const children = await this.shipmentModel
+    const onRoute = await this.shipmentModel
+      .find({ id: { $in: route.shipmentIds } }, { parentId: 1 })
+      .lean<Pick<Shipment, 'parentId'>[]>()
+      .exec();
+    const bookings = onRoute.flatMap((leg) =>
+      leg.parentId ? [leg.parentId] : [],
+    );
+    const ends: FilterQuery<Shipment>[] = [
+      ...(query.fromLocationId
+        ? [
+            {
+              deliveryInfos: {
+                $elemMatch: { sequence: 1, locationId: query.fromLocationId },
+              },
+            },
+          ]
+        : []),
+      ...(query.toLocationId
+        ? [
+            {
+              deliveryInfos: {
+                $elemMatch: { sequence: 2, locationId: query.toLocationId },
+              },
+            },
+          ]
+        : []),
+    ];
+    const found = await this.shipmentModel
       .find({
         status: ShipmentStatus.CREATED,
         deletedAt: null,
-        parentId: { $type: 'string' },
+        parentId: { $type: 'string', $nin: bookings },
         id: { $nin: route.shipmentIds },
-        deliveryInfos: {
-          $size: 2,
-          $all: [
-            {
-              $elemMatch: {
-                sequence: 1,
-                locationId: route.fromLocationId,
-              },
-            },
-            {
-              $elemMatch: {
-                sequence: 2,
-                locationId: route.toLocationId,
-              },
-            },
-          ],
-        },
+        ...(ends.length > 0 && { $and: ends }),
       })
       .sort({ code: 1, id: 1 })
+      .limit(MAX_CANDIDATES)
       .lean<Shipment[]>()
       .exec();
-    const parents = await this.rootsOf(children);
-    const counts = await this.itemsService.countByShipmentIds([
-      ...parents.keys(),
+    const ids = found.map((leg) => leg.id);
+    const [taskedIds, lockedRoutes] = await Promise.all([
+      this.dockTaskModel.distinct('shipmentId', {
+        shipmentId: { $in: ids },
+        deletedAt: null,
+      }) as Promise<string[]>,
+      this.routeModel
+        .find(
+          {
+            shipmentIds: { $in: ids },
+            status: { $ne: RouteStatus.PLANNED },
+            deletedAt: null,
+          },
+          { shipmentIds: 1 },
+        )
+        .lean<Pick<Route, 'shipmentIds'>[]>()
+        .exec(),
     ]);
+    const blocked = new Set([
+      ...taskedIds,
+      ...lockedRoutes.flatMap((other) => other.shipmentIds),
+    ]);
+    const children = found.filter((leg) => !blocked.has(leg.id));
+
+    const parents = await this.rootsOf(children);
+    const [counts, locations] = await Promise.all([
+      this.itemsService.countByShipmentIds([...parents.keys()]),
+      this.locationsService.findSummariesByIds([
+        ...new Set(
+          children.flatMap((leg) =>
+            leg.deliveryInfos.map((point) => point.locationId),
+          ),
+        ),
+      ]),
+    ]);
+    const nameOf = new Map(locations.map((place) => [place.id, place.name]));
     return children.map((child) => {
       const parent = child.parentId ? parents.get(child.parentId) : undefined;
+      const { pickup, dropoff } = legEndsOf(child);
       return {
         id: child.id,
         code: child.code,
         parentCode: parent?.code ?? null,
         customerName: parent?.customerName ?? null,
         itemCount: counts.get(child.parentId ?? '') ?? 0,
+        from: {
+          id: pickup.locationId,
+          name: nameOf.get(pickup.locationId) ?? null,
+        },
+        to: {
+          id: dropoff.locationId,
+          name: nameOf.get(dropoff.locationId) ?? null,
+        },
       };
     });
   }
 
   /**
-   * Moves CREATED children onto this PLANNED route. Nothing is written when any
-   * id is rejected (docs/domain-model.md §4.5).
+   * `PUT /routes/:id`: puts legs on the route, takes legs off, orders the stops and
+   * marks stops `FAILED`, whichever is sent (docs/business-workflows.md §5). Every check
+   * runs before the first write, so a rejected request changes nothing. The writes then
+   * run in a fixed order: the legs taken from other routes, this route (legs, items,
+   * stops, failed stops, status), and a new route for each removed leg.
    */
-  async addShipments(
-    routeId: string,
-    shipmentIds: string[],
-  ): Promise<RouteViewResponse> {
-    const route = await this.requireRoute(routeId);
-    if (route.status !== RouteStatus.PLANNED) {
+  async update(id: string, dto: UpdateRouteDto): Promise<RouteViewResponse> {
+    const errors = updateRouteErrors(dto);
+    if (errors.length > 0) {
+      throw new BadRequestException(errors);
+    }
+    const route = await this.requireRoute(id);
+    const add = dto.addShipmentIds ?? [];
+    const remove = dto.removeShipmentIds ?? [];
+    const changesLegsOrStops =
+      add.length > 0 || remove.length > 0 || dto.stopOrder !== undefined;
+    if (changesLegsOrStops && route.status !== RouteStatus.PLANNED) {
       throw new ConflictException(
         `Route ${route.routeNumber} is ${route.status}, not PLANNED`,
       );
     }
 
-    const found = await this.shipmentModel
-      .find({ id: { $in: shipmentIds }, deletedAt: null })
-      .lean<Shipment[]>()
-      .exec();
-    const byId = new Map(found.map((shipment) => [shipment.id, shipment]));
-    const accepted: Shipment[] = [];
-    for (const id of shipmentIds) {
-      const shipment = byId.get(id);
-      if (!shipment || !hasRouteEnds(shipment, route)) {
-        throw new ConflictException(
-          `Shipment ${id} is not a CREATED child from ${route.fromLocationId} to ${route.toLocationId}`,
+    const now = new Date();
+    const removeSet = new Set(remove);
+    await this.assertRemovable(route, remove);
+    const adding = await this.findAddable(route, add, removeSet);
+    const stops = this.finalStops(route, removeSet, adding.legs, dto, now);
+    const failing = (dto.failStops ?? []).map((ref) => {
+      const stop = stops.find((candidate) => sameStop(candidate, ref));
+      if (!stop) {
+        throw new NotFoundException(
+          `Route ${route.routeNumber} has no ${ref.type} stop at ${ref.locationId}`,
         );
       }
-      accepted.push(shipment);
+      if (
+        stop.status === DeliveryPointStatus.COMPLETED ||
+        stop.status === DeliveryPointStatus.FAILED
+      ) {
+        throw new ConflictException(
+          `The ${ref.type} stop at ${ref.locationId} is already ${stop.status}`,
+        );
+      }
+      return ref;
+    });
+
+    const removedRows = route.items.filter((row) =>
+      removeSet.has(row.shipmentId),
+    );
+    const removedLegs = await this.legsByIds(remove);
+    await this.detachFromSources(adding.sources, new Set(add), now);
+
+    route.shipmentIds = [
+      ...route.shipmentIds.filter((legId) => !removeSet.has(legId)),
+      ...add,
+    ];
+    route.items = [
+      ...route.items.filter((row) => !removeSet.has(row.shipmentId)),
+      ...adding.rows,
+    ];
+    route.stops = stops;
+    route.markModified('stops');
+    route.markModified('items');
+    for (const ref of failing) {
+      const stop = route.stops.find((candidate) => sameStop(candidate, ref));
+      if (stop) {
+        raisePoint(stop, DeliveryPointStatus.FAILED, now);
+      }
     }
-    for (const id of shipmentIds) {
-      if (route.shipmentIds.includes(id)) {
-        throw new ConflictException(
-          `Shipment ${id} is already on route ${route.routeNumber}`,
+    if (failing.length > 0) {
+      this.refreshStatus(route, now);
+    }
+    if (route.shipmentIds.length === 0) {
+      route.deletedAt = now;
+    }
+    await route.save();
+
+    for (const leg of removedLegs) {
+      await this.createRoute(
+        legEndsOf(leg),
+        removedRows.filter((row) => row.shipmentId === leg.id),
+        now,
+      );
+    }
+    return this.viewOf(route.toObject());
+  }
+
+  /** The stops of the route after the legs are removed and added and `stopOrder` is applied. */
+  private finalStops(
+    route: RouteDocument,
+    removed: ReadonlySet<string>,
+    added: readonly LegEnds[],
+    dto: UpdateRouteDto,
+    now: Date,
+  ): RouteStop[] {
+    let stops = route.toObject().stops;
+    if (removed.size === 0 && added.length === 0 && !dto.stopOrder) {
+      return stops;
+    }
+    stops = addLegs(removeLegs(stops, removed), added, now);
+    if (dto.stopOrder) {
+      const ordered = applyStopOrder(stops, dto.stopOrder);
+      if (!ordered) {
+        throw new BadRequestException(
+          'stopOrder must list each stop of the route exactly once, after the legs were added and removed',
         );
       }
+      stops = ordered;
+    }
+    const legIds = [
+      ...route.shipmentIds.filter((legId) => !removed.has(legId)),
+      ...added.map((leg) => leg.id),
+    ];
+    const problems = orderErrors(stops, legIds);
+    if (problems.length > 0) {
+      if (dto.stopOrder) {
+        throw new BadRequestException(problems);
+      }
+      throw new ConflictException([
+        ...problems,
+        'Send stopOrder to put the stops in an order that works',
+      ]);
+    }
+    return stops;
+  }
+
+  /** Legs to take off must be on the route and have no dock task. */
+  private async assertRemovable(
+    route: RouteDocument,
+    remove: string[],
+  ): Promise<void> {
+    for (const legId of remove) {
+      if (!route.shipmentIds.includes(legId)) {
+        throw new ConflictException(
+          `Shipment ${legId} is not on route ${route.routeNumber}`,
+        );
+      }
+    }
+    await this.assertNoTasks(remove);
+  }
+
+  /**
+   * The legs to put on the route, their item rows, and the other routes they leave.
+   * A leg must be a CREATED non-deleted child, not on this route, without a dock task,
+   * on a `PLANNED` route or none, and no two legs of one booking may end up on this route.
+   */
+  private async findAddable(
+    route: RouteDocument,
+    add: string[],
+    removed: ReadonlySet<string>,
+  ): Promise<{ legs: LegEnds[]; rows: RouteItem[]; sources: RouteDocument[] }> {
+    if (add.length === 0) {
+      return { legs: [], rows: [], sources: [] };
+    }
+    const found = await this.legsByIds(add);
+    const byId = new Map(found.map((leg) => [leg.id, leg]));
+    for (const legId of add) {
+      const leg = byId.get(legId);
+      if (!leg) {
+        throw new NotFoundException(`Shipment ${legId} not found`);
+      }
+      if (leg.parentId == null || leg.status !== ShipmentStatus.CREATED) {
+        throw new ConflictException(`Shipment ${legId} is not a CREATED leg`);
+      }
+      if (route.shipmentIds.includes(legId) && !removed.has(legId)) {
+        throw new ConflictException(
+          `Shipment ${legId} is already on route ${route.routeNumber}`,
+        );
+      }
+    }
+    await this.assertNoTasks(add);
+
+    const sources = await this.routeModel.find({
+      id: { $ne: route.id },
+      shipmentIds: { $in: add },
+      deletedAt: null,
+    });
+    const notPlanned = sources.find(
+      (source) => source.status !== RouteStatus.PLANNED,
+    );
+    if (notPlanned) {
+      throw new ConflictException(
+        `Route ${notPlanned.routeNumber} is ${notPlanned.status}, not PLANNED; its legs cannot move`,
+      );
+    }
+
+    const staying = route.shipmentIds.filter((legId) => !removed.has(legId));
+    const stayingLegs = await this.legsByIds(staying);
+    const bookings = [...stayingLegs, ...found].map((leg) => leg.parentId);
+    if (new Set(bookings).size !== bookings.length) {
+      throw new ConflictException(
+        'A route cannot carry two legs of the same booking',
+      );
+    }
+
+    const items = await this.itemsService.findByShipmentIds([
+      ...new Set(found.flatMap((leg) => (leg.parentId ? [leg.parentId] : []))),
+    ]);
+    const rows = found.flatMap((leg) =>
+      rowsOf(
+        leg.id,
+        items
+          .filter((item) => item.shipmentId === leg.parentId)
+          .map((item) => item.id),
+      ),
+    );
+    return { legs: found.map(legEndsOf), rows, sources };
+  }
+
+  /** `409` when one of the legs already has a non-deleted dock task. */
+  private async assertNoTasks(legIds: string[]): Promise<void> {
+    if (legIds.length === 0) {
+      return;
     }
     const tasked = await this.dockTaskModel
-      .findOne({ shipmentId: { $in: shipmentIds }, deletedAt: null })
+      .findOne({ shipmentId: { $in: legIds }, deletedAt: null })
       .lean<DockTask>()
       .exec();
     if (tasked) {
@@ -533,22 +652,76 @@ export class RoutesService {
         `Shipment ${tasked.shipmentId} already has a dock task`,
       );
     }
+  }
 
-    const items = await this.itemsService.findByShipmentIds([
-      ...new Set(accepted.map((shipment) => shipment.parentId!)),
-    ]);
-    const rows = accepted.flatMap((shipment) =>
-      rowsOf(
-        shipment.id,
-        items
-          .filter((item) => item.shipmentId === shipment.parentId)
-          .map((item) => item.id),
-      ),
-    );
-    await this.detachFromOtherRoutes(shipmentIds, routeId);
-    this.appendShipments(route, shipmentIds, rows);
-    await route.save();
-    return this.viewOf(route.toObject());
+  /** The non-deleted shipments with these ids, in the order of `ids`. */
+  private async legsByIds(ids: string[]): Promise<Shipment[]> {
+    if (ids.length === 0) {
+      return [];
+    }
+    const found = await this.shipmentModel
+      .find({ id: { $in: ids }, deletedAt: null })
+      .lean<Shipment[]>()
+      .exec();
+    const byId = new Map(found.map((leg) => [leg.id, leg]));
+    return ids.flatMap((legId) => {
+      const leg = byId.get(legId);
+      return leg ? [leg] : [];
+    });
+  }
+
+  /**
+   * Takes the legs off the routes they leave: the route list, the stops (a stop left
+   * without a leg goes) and the item rows. A route left without a leg is soft-deleted.
+   */
+  private async detachFromSources(
+    sources: RouteDocument[],
+    moving: ReadonlySet<string>,
+    now: Date,
+  ): Promise<void> {
+    for (const source of sources) {
+      source.shipmentIds = source.shipmentIds.filter(
+        (legId) => !moving.has(legId),
+      );
+      source.items = source.items.filter((row) => !moving.has(row.shipmentId));
+      source.stops = removeLegs(source.toObject().stops, moving);
+      if (source.shipmentIds.length === 0) {
+        source.deletedAt = now;
+      }
+      source.markModified('stops');
+      source.markModified('items');
+      await source.save();
+    }
+  }
+
+  /**
+   * Route status from the stops: `COMPLETED` when every stop is `COMPLETED` or `FAILED`,
+   * else `IN_PROGRESS` once any stop has left `PENDING`. It only moves forward.
+   */
+  private refreshStatus(route: RouteDocument, now: Date): void {
+    const stops = route.stops;
+    let target: RouteStatus | null = null;
+    if (
+      stops.length > 0 &&
+      stops.every(
+        (stop) =>
+          stop.status === DeliveryPointStatus.COMPLETED ||
+          stop.status === DeliveryPointStatus.FAILED,
+      )
+    ) {
+      target = RouteStatus.COMPLETED;
+    } else if (
+      stops.some((stop) => stop.status !== DeliveryPointStatus.PENDING)
+    ) {
+      target = RouteStatus.IN_PROGRESS;
+    }
+    if (target && ROUTE_RANK[target] > ROUTE_RANK[route.status]) {
+      setStatus(route, target, now);
+      route.actualWindow.from ??= now;
+      if (target === RouteStatus.COMPLETED) {
+        route.actualWindow.to ??= now;
+      }
+    }
   }
 
   /**
@@ -591,16 +764,17 @@ export class RoutesService {
   }
 
   private buildListFilter(query: ListRoutesQueryDto): FilterQuery<Route> {
+    const stop = {
+      ...(query.stopLocationId && { locationId: query.stopLocationId }),
+      ...(query.stopType && { type: query.stopType }),
+    };
     return {
       deletedAt: null,
       ...(query.status && { status: query.status }),
       ...(query.routeNumber && {
         routeNumber: containsIgnoringCase(query.routeNumber),
       }),
-      ...(query.serviceDate && { serviceDate: query.serviceDate }),
-      ...(query.slot && { slot: query.slot }),
-      ...(query.fromLocationId && { fromLocationId: query.fromLocationId }),
-      ...(query.toLocationId && { toLocationId: query.toLocationId }),
+      ...(Object.keys(stop).length > 0 && { stops: { $elemMatch: stop } }),
     };
   }
 
@@ -613,19 +787,30 @@ export class RoutesService {
   }
 
   private async viewOf(route: Route): Promise<RouteViewResponse> {
-    const [locations, shipments, items] = await Promise.all([
+    const [locations, shipments, items, warnings] = await Promise.all([
       this.stopLocations(route),
       this.shipmentsOn(route),
       this.itemsService.findByIds(route.items.map((row) => row.itemId)),
+      this.warningsOf(route),
     ]);
-    return toRouteViewResponse({ route, items, locations, shipments });
+    return toRouteViewResponse({
+      route,
+      items,
+      locations,
+      shipments,
+      warnings,
+    });
   }
 
-  /** The two stop locations, in stop order. A missing Location is omitted. */
+  /** The stop locations, in stop order, each once. A missing Location is omitted. */
   private async stopLocations(route: Route): Promise<RouteStopLocation[]> {
-    const stopIds = [...route.stops]
-      .sort((left, right) => left.sequence - right.sequence)
-      .map((stop) => stop.locationId);
+    const stopIds = [
+      ...new Set(
+        [...route.stops]
+          .sort((left, right) => left.sequence - right.sequence)
+          .map((stop) => stop.locationId),
+      ),
+    ];
     const found = await this.locationsService.findByIds(stopIds);
     const byId = new Map(found.map((location) => [location.id, location]));
     return stopIds.flatMap((id) => {
@@ -641,6 +826,74 @@ export class RoutesService {
           ]
         : [];
     });
+  }
+
+  /**
+   * Timing warnings, which never block anything. For each leg on the route, with the
+   * previous and the next leg of its booking: the previous leg's DROPOFF window must not
+   * end after this leg's PICKUP window starts, and this leg's DROPOFF window must not end
+   * after the next leg's PICKUP window starts. A window that is not known is skipped.
+   */
+  private async warningsOf(route: Route): Promise<string[]> {
+    if (route.shipmentIds.length === 0) {
+      return [];
+    }
+    const legs = await this.legsByIds(route.shipmentIds);
+    const roots = await this.rootsOf(legs);
+    const neighbours = legs.flatMap((leg) => {
+      const order =
+        (leg.parentId && roots.get(leg.parentId)?.childrenIds) || [];
+      const index = order.indexOf(leg.id);
+      return [{ leg, previous: order[index - 1], next: order[index + 1] }];
+    });
+    const neighbourIds = neighbours.flatMap(({ previous, next }) =>
+      [previous, next].flatMap((legId) => (legId ? [legId] : [])),
+    );
+    const [others, otherLegs] = await Promise.all([
+      this.findForShipments(neighbourIds),
+      this.legsByIds(neighbourIds),
+    ]);
+    const codeOf = new Map(otherLegs.map((leg) => [leg.id, leg.code]));
+    const windowOf = (
+      carrier: Route | undefined,
+      legId: string,
+      type: DeliveryPointType,
+    ) =>
+      carrier?.stops.find(
+        (stop) => stop.type === type && stop.shipmentIds.includes(legId),
+      )?.appointment;
+    const warnings: string[] = [];
+    for (const { leg, previous, next } of neighbours) {
+      const previousRoute = others.find((other) =>
+        previous ? other.shipmentIds.includes(previous) : false,
+      );
+      const arrival = windowOf(
+        previousRoute,
+        previous ?? '',
+        DeliveryPointType.DROPOFF,
+      )?.to;
+      const leaves = windowOf(route, leg.id, DeliveryPointType.PICKUP)?.from;
+      if (previous && arrival && leaves && arrival > leaves) {
+        warnings.push(
+          `Leg ${leg.code} is due to leave before the previous leg ${codeOf.get(previous)} is due to arrive (route ${previousRoute?.routeNumber})`,
+        );
+      }
+      const nextRoute = others.find((other) =>
+        next ? other.shipmentIds.includes(next) : false,
+      );
+      const arrives = windowOf(route, leg.id, DeliveryPointType.DROPOFF)?.to;
+      const nextLeaves = windowOf(
+        nextRoute,
+        next ?? '',
+        DeliveryPointType.PICKUP,
+      )?.from;
+      if (next && arrives && nextLeaves && arrives > nextLeaves) {
+        warnings.push(
+          `Leg ${leg.code} is due to arrive after the next leg ${codeOf.get(next)} is due to leave (route ${nextRoute?.routeNumber})`,
+        );
+      }
+    }
+    return warnings;
   }
 
   /**
@@ -713,166 +966,99 @@ export class RoutesService {
       .exec();
     return new Map(parents.map((parent) => [parent.id, parent]));
   }
-
-  /**
-   * Removes these children from every other non-deleted route: the route list,
-   * both stops, and the snapshots. An emptied route is soft-deleted so the
-   * dock-lane index no longer holds it.
-   */
-  private async detachFromOtherRoutes(
-    shipmentIds: string[],
-    stayingOnRouteId: string,
-  ): Promise<void> {
-    const moving = new Set(shipmentIds);
-    const sources = await this.routeModel.find({
-      id: { $ne: stayingOnRouteId },
-      shipmentIds: { $in: shipmentIds },
-      deletedAt: null,
-    });
-    for (const source of sources) {
-      source.shipmentIds = source.shipmentIds.filter((id) => !moving.has(id));
-      for (const stop of source.stops) {
-        stop.shipmentIds = stop.shipmentIds.filter((id) => !moving.has(id));
-      }
-      source.items = source.items.filter(
-        (item) => !moving.has(item.shipmentId),
-      );
-      if (source.shipmentIds.length === 0) {
-        source.deletedAt = new Date();
-      }
-      assertStopsInsideRoute(source);
-      source.markModified('shipmentIds');
-      source.markModified('stops');
-      source.markModified('items');
-      await source.save();
-    }
-  }
-
-  private appendShipments(
-    route: RouteDocument,
-    shipmentIds: string[],
-    rows: RouteItem[],
-  ): void {
-    for (const shipmentId of shipmentIds) {
-      if (!route.shipmentIds.includes(shipmentId)) {
-        route.shipmentIds.push(shipmentId);
-      }
-      for (const stop of route.stops) {
-        if (!stop.shipmentIds.includes(shipmentId)) {
-          stop.shipmentIds.push(shipmentId);
-        }
-      }
-    }
-    for (const row of rows) {
-      const duplicate = route.items.some(
-        (item) =>
-          item.itemId === row.itemId && item.shipmentId === row.shipmentId,
-      );
-      if (!duplicate) {
-        route.items.push(row);
-      }
-    }
-    assertStopsInsideRoute(route);
-    route.markModified('shipmentIds');
-    route.markModified('stops');
-    route.markModified('items');
-  }
 }
 
-/** A CREATED child whose delivery infos are this route's two ends, in order. */
-function hasRouteEnds(
-  shipment: Shipment,
-  route: Pick<Route, 'fromLocationId' | 'toLocationId'>,
-): boolean {
-  if (shipment.parentId == null || shipment.status !== ShipmentStatus.CREATED) {
-    return false;
+/** Problems of the request itself, found before anything is read or written. */
+export function updateRouteErrors(dto: UpdateRouteDto): string[] {
+  const errors: string[] = [];
+  if (
+    !dto.addShipmentIds &&
+    !dto.removeShipmentIds &&
+    !dto.stopOrder &&
+    !dto.failStops
+  ) {
+    errors.push(
+      'Send at least one of addShipmentIds, removeShipmentIds, stopOrder and failStops',
+    );
   }
-  const points = [...shipment.deliveryInfos].sort(
-    (left, right) => left.sequence - right.sequence,
-  );
-  return (
-    points.length === 2 &&
-    points[0].locationId === route.fromLocationId &&
-    points[1].locationId === route.toLocationId
-  );
+  const removing = new Set(dto.removeShipmentIds ?? []);
+  if ((dto.addShipmentIds ?? []).some((legId) => removing.has(legId))) {
+    errors.push(
+      'A shipment cannot be in both addShipmentIds and removeShipmentIds',
+    );
+  }
+  for (const [name, list] of [
+    ['stopOrder', dto.stopOrder],
+    ['failStops', dto.failStops],
+  ] as const) {
+    const keys = (list ?? []).map((ref) => `${ref.type}:${ref.locationId}`);
+    if (new Set(keys).size !== keys.length) {
+      errors.push(`${name} must not repeat a stop`);
+    }
+  }
+  return errors;
 }
 
-function endsOf(child: RoutedChild): [DeliveryInfo, DeliveryInfo] {
-  const points = [...child.deliveryInfos].sort(
+/** What a handled action makes of one stop at its Location; `null` leaves the stop alone. */
+function stopTarget(
+  stop: RouteStop,
+  action: DockEventType,
+  progress: StopProgress,
+  rows: readonly RouteItem[],
+  isException: ReadonlySet<string>,
+): DeliveryPointStatus | null {
+  const manual =
+    action === DockEventType.MANUAL_PICKUP
+      ? DeliveryPointType.PICKUP
+      : action === DockEventType.MANUAL_DELIVERY
+        ? DeliveryPointType.DROPOFF
+        : null;
+  if (manual) {
+    return stop.type === manual ? DeliveryPointStatus.COMPLETED : null;
+  }
+  const handled =
+    stop.type === DeliveryPointType.PICKUP
+      ? progress.pickedUp
+      : progress.droppedOff;
+  const mine = rows.filter((row) => stop.shipmentIds.includes(row.shipmentId));
+  const expected = mine.filter((row) => !isException.has(row.itemId));
+  const done = expected.filter((row) => handled.has(row.itemId)).length;
+  const touched =
+    done > 0 || mine.some((row) => progress.missing.has(row.itemId));
+  if (!touched) {
+    return DeliveryPointStatus.PENDING;
+  }
+  return done === expected.length
+    ? DeliveryPointStatus.COMPLETED
+    : DeliveryPointStatus.PROCESSING;
+}
+
+/** The two ends of a leg, by `sequence`. */
+function legEndsOf(leg: Pick<Shipment, 'id' | 'deliveryInfos'>): LegEnds {
+  const [pickup, dropoff] = endsOf(leg);
+  return {
+    id: leg.id,
+    pickup: { locationId: pickup.locationId, appointment: pickup.appointment },
+    dropoff: {
+      locationId: dropoff.locationId,
+      appointment: dropoff.appointment,
+    },
+  };
+}
+
+function endsOf(
+  leg: Pick<Shipment, 'id' | 'deliveryInfos'>,
+): [DeliveryInfo, DeliveryInfo] {
+  const points = [...leg.deliveryInfos].sort(
     (left, right) => left.sequence - right.sequence,
   );
   if (points.length !== 2) {
-    throw new Error(`Shipment ${child.id} does not have two ends`);
+    throw new Error(`Shipment ${leg.id} does not have two ends`);
   }
   return [points[0], points[1]];
-}
-
-function stopFrom(point: DeliveryInfo, shipmentId: string): RouteStop {
-  return {
-    sequence: point.sequence,
-    locationId: point.locationId,
-    type: point.type,
-    shipmentIds: [shipmentId],
-    appointment: {
-      from: point.appointment.from,
-      to: point.appointment.to,
-    },
-    actualWindow: { from: null, to: null },
-    status: DeliveryPointStatus.PENDING,
-  };
-}
-
-function transitStop(
-  sequence: number,
-  locationId: string,
-  shipmentId: string,
-): RouteStop {
-  return {
-    sequence,
-    locationId,
-    type: DeliveryPointType.TRANSIT,
-    shipmentIds: [shipmentId],
-    appointment: { from: null, to: null },
-    actualWindow: { from: null, to: null },
-    status: DeliveryPointStatus.PENDING,
-  };
 }
 
 /** One route row for each item of a booking on one leg. */
 function rowsOf(legId: string, itemIds: string[]): RouteItem[] {
   return itemIds.map((itemId) => ({ itemId, shipmentId: legId }));
-}
-
-function assertStopsInsideRoute(route: {
-  shipmentIds: string[];
-  stops: { shipmentIds: string[] }[];
-}): void {
-  const carried = new Set(route.shipmentIds);
-  const outside = route.stops.some((stop) =>
-    stop.shipmentIds.some((id) => !carried.has(id)),
-  );
-  if (outside) {
-    throw new Error('A stop lists a shipment that is not on the route');
-  }
-}
-
-/**
- * A stop is PENDING until an item is handled there (or marked missing there),
- * COMPLETED when every expected item is handled, PROCESSING in between.
- */
-function stopStatus(
-  rows: RouteItem[],
-  expected: RouteItem[],
-  stop: RouteStop,
-  handled: (row: RouteItem) => boolean,
-): DeliveryPointStatus {
-  const touched =
-    rows.some(handled) ||
-    rows.some((row) => row.missingLocationId === stop.locationId);
-  if (!touched) {
-    return DeliveryPointStatus.PENDING;
-  }
-  return expected.every(handled)
-    ? DeliveryPointStatus.COMPLETED
-    : DeliveryPointStatus.PROCESSING;
 }

@@ -21,6 +21,14 @@
     <p class="sub">{{ lockedTitle }}</p>
   }
 
+  <p class="status-log">
+    @for (line of logLines(shipment.statusChangeLog); track $index) {
+      <span class="log-line"
+        >{{ line.status }} <span class="sub">{{ whenLabel(line.when) }}</span></span
+      >
+    }
+  </p>
+
   <dl class="fields">
     <dt>Customer</dt>
     <dd>
@@ -247,6 +255,13 @@
           }}</a>
         </span>
       </div>
+      <p class="status-log">
+        @for (line of logLines(leg.statusChangeLog); track $index) {
+          <span class="log-line"
+            >{{ line.status }} <span class="sub">{{ whenLabel(line.when) }}</span></span
+          >
+        }
+      </p>
       @let routes = routesOf(view, leg.id);
       @if (routes.length === 0) {
         <p class="muted">No route.</p>
@@ -257,8 +272,7 @@
               <a class="key" [routerLink]="['/routes', route.id]">{{ route.routeNumber }}</a>
               <span class="status" [attr.data-status]="route.status">{{ route.status }}</span>
               <span class="sub">
-                {{ route.slot ? route.slot + ' ' + route.serviceDate : 'Dedicated' }} ·
-                {{ route.driverName }} · {{ route.vehiclePlate }}
+                {{ route.stops.length }} stops · {{ route.driverName }} · {{ route.vehiclePlate }}
               </span>
               <span class="sub">
                 @for (row of snapshotOf(route, leg.id); track row.itemId; let last = $last) {

@@ -4,17 +4,9 @@ import { TestBed } from '@angular/core/testing';
 import { provideRouter, Router } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import { environment } from '../../environments/environment';
-import { RouteEnd } from '../api/api.models';
-import { placeLabel, RouteList, scheduleLabel } from './route-list';
+import { placeLabel, RouteList } from './route-list';
 
-const end = (name: string | null, province: string | null): RouteEnd => ({
-  id: 'LOC',
-  name,
-  type: name ? 'CROSS_DOCK' : null,
-  province,
-  stopStatus: 'PENDING',
-  pendingTaskCount: 0,
-});
+const end = (name: string | null, province: string | null) => ({ name, province });
 
 describe('route list labels', () => {
   it('joins the location name and province', () => {
@@ -22,14 +14,26 @@ describe('route list labels', () => {
     expect(placeLabel(end('Hanoi Dock', null))).toBe('Hanoi Dock');
     expect(placeLabel(end(null, null))).toBe('Unknown location');
   });
-
-  it('shows the slot and service date, or Dedicated', () => {
-    expect(scheduleLabel({ serviceDate: '2026-11-18', slot: 'MORNING' })).toBe(
-      'MORNING 2026-11-18',
-    );
-    expect(scheduleLabel({})).toBe('Dedicated');
-  });
 });
+
+function stop(
+  sequence: number,
+  type: 'PICKUP' | 'DROPOFF',
+  locationId: string,
+  locationName: string | null,
+  province: string | null,
+) {
+  return {
+    sequence,
+    type,
+    locationId,
+    locationName,
+    locationType: locationName ? 'CROSS_DOCK' : null,
+    province,
+    status: 'PENDING',
+    pendingTaskCount: 0,
+  };
+}
 
 describe('RouteList', () => {
   beforeEach(() => {
@@ -85,8 +89,10 @@ describe('RouteList', () => {
             vehiclePlate: '29A-123.45',
             appointment: { from: null, to: null },
             shipmentCount: 2,
-            from: { id: 'FROM', name: 'Hanoi Dock', type: 'CROSS_DOCK', province: 'Hanoi' },
-            to: { id: 'TO', name: null, type: null, province: null },
+            stops: [
+              stop(1, 'PICKUP', 'FROM', 'Hanoi Dock', 'Hanoi'),
+              stop(2, 'DROPOFF', 'TO', null, null),
+            ],
           },
         ],
         page: 1,
@@ -105,6 +111,7 @@ describe('RouteList', () => {
       ['Hanoi Dock, Hanoi', '/locations/FROM'],
     ]);
     expect(harness.routeNativeElement?.textContent).toContain('Unknown location');
+    expect(harness.routeNativeElement?.textContent).toContain('2 stops');
     http.verify();
   });
 });

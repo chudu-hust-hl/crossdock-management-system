@@ -4,7 +4,7 @@ import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import { environment } from '../../environments/environment';
-import { ShipmentView } from '../api/api.models';
+import { RouteStop, ShipmentView } from '../api/api.models';
 import {
   fromLocalInput,
   itemUpdateFromForm,
@@ -95,6 +95,7 @@ function view(status: 'CREATED' | 'IN_TRANSIT' = 'CREATED'): ShipmentView {
       cost: 1000,
       deliveryInfos: [point(1, 'STORE_A', 'PICKUP'), point(2, 'STORE_B', 'DROPOFF')],
       status,
+      statusChangeLog: [{ created: { when: '2026-12-01T01:00:00.000Z' } }],
       createdAt: '2026-12-01T00:00:00.000Z',
       updatedAt: '2026-12-01T00:00:00.000Z',
     },
@@ -124,6 +125,10 @@ function view(status: 'CREATED' | 'IN_TRANSIT' = 'CREATED'): ShipmentView {
         childrenIds: [],
         deliveryInfos: [point(1, 'STORE_A', 'PICKUP'), point(2, 'DOCK_A', 'DROPOFF')],
         status: 'CREATED',
+        statusChangeLog: [
+          { created: { when: '2026-12-01T01:00:00.000Z' } },
+          { inTransit: { when: '2026-12-02T03:30:00.000Z' } },
+        ],
         createdAt: '',
         updatedAt: '',
       },
@@ -136,13 +141,25 @@ function view(status: 'CREATED' | 'IN_TRANSIT' = 'CREATED'): ShipmentView {
         driverName: 'Nguyen Van Tai',
         vehiclePlate: '29A-123.45',
         appointment: window,
-        fromLocationId: 'STORE_A',
-        toLocationId: 'DOCK_A',
+        statusChangeLog: [{ planned: { when: '2026-12-01T01:00:00.000Z' } }],
         shipmentIds: ['LEG'],
-        stops: [],
+        stops: [routeStop(1, 'STORE_A', 'PICKUP'), routeStop(2, 'DOCK_A', 'DROPOFF')],
         items: [{ itemId: 'ITEM', shipmentId: 'LEG', itemCode: 'T-0001-1126', barcode: null }],
       },
     ],
+  };
+}
+
+function routeStop(sequence: number, locationId: string, type: 'PICKUP' | 'DROPOFF'): RouteStop {
+  return {
+    sequence,
+    locationId,
+    type,
+    shipmentIds: ['LEG'],
+    appointment: { from: null, to: null },
+    actualWindow: { from: null, to: null },
+    status: 'PENDING',
+    statusChangeLog: [{ pending: { when: '2026-12-01T01:00:00.000Z' } }],
   };
 }
 
@@ -210,7 +227,12 @@ describe('ShipmentDetail', () => {
     form.dispatchEvent(new SubmitEvent('submit', { cancelable: true }));
     const item = http.expectOne(`${API}/shipments/ROOT`);
     expect(item.request.method).toBe('PUT');
-    expect(item.request.body.items[0]).toMatchObject({ itemId: 'ITEM', itemUnit: 'BOX', weight: 3.5, weightUnit: 'KG' });
+    expect(item.request.body.items[0]).toMatchObject({
+      itemId: 'ITEM',
+      itemUnit: 'BOX',
+      weight: 3.5,
+      weightUnit: 'KG',
+    });
     item.flush(view());
     http.expectOne(`${API}/shipments/ROOT`).flush(view());
     harness.detectChanges();
@@ -240,7 +262,10 @@ describe('ShipmentDetail', () => {
     expect(text).toContain('T-0001-1126');
     expect(text).toContain('Tea · BOX · 2 KG');
     expect(text).toContain('S-0002-1126');
-    expect(text).toContain('Dedicated · Nguyen Van Tai · 29A-123.45');
+    expect(text).toContain('2 stops · Nguyen Van Tai · 29A-123.45');
+    // The log of the booking and of the leg, oldest first.
+    expect(text).toContain('created');
+    expect(text).toContain('in transit');
   });
 
   it('shows the edit buttons while the booking is CREATED', async () => {

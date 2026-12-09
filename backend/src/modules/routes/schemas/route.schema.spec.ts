@@ -21,8 +21,6 @@ function stop(sequence: number, type: DeliveryPointType) {
 function validRouteInput() {
   return {
     routeNumber: 'R-0001-1026',
-    fromLocationId: generateUlid(),
-    toLocationId: generateUlid(),
     driverName: ROUTE_DRIVER_NAME,
     vehiclePlate: ROUTE_VEHICLE_PLATE,
     createdBy: generateUlid(),
@@ -58,24 +56,23 @@ describe('RouteSchema', () => {
           { fields: { shipmentIds: 1 }, unique: false },
           { fields: { status: 1, 'appointment.from': 1 }, unique: false },
           {
-            fields: {
-              fromLocationId: 1,
-              toLocationId: 1,
-              serviceDate: 1,
-              slot: 1,
-            },
-            unique: true,
+            fields: { 'stops.locationId': 1, 'stops.type': 1 },
+            unique: false,
           },
         ]),
       );
       expect(indexes).toHaveLength(5);
-      const lane = RouteSchema.indexes().find(
-        ([fields]) => fields.slot === 1 && fields.fromLocationId === 1,
-      );
-      expect(lane?.[1]).toMatchObject({
-        unique: true,
-        partialFilterExpression: { slot: { $exists: true }, deletedAt: null },
-      });
+    });
+
+    it('has no start/end fields, no slot and no lane index: the stops say where it goes', () => {
+      for (const field of [
+        'fromLocationId',
+        'toLocationId',
+        'serviceDate',
+        'slot',
+      ]) {
+        expect(RouteSchema.path(field)).toBeUndefined();
+      }
     });
 
     it('generates id with the shared ULID utility', () => {
@@ -93,16 +90,6 @@ describe('RouteSchema', () => {
         ulidArray,
       );
       expect(RouteSchema.path('createdBy').options).toMatchObject({
-        type: String,
-        required: true,
-        validate: ulidValidator,
-      });
-      expect(RouteSchema.path('fromLocationId').options).toMatchObject({
-        type: String,
-        required: true,
-        validate: ulidValidator,
-      });
-      expect(RouteSchema.path('toLocationId').options).toMatchObject({
         type: String,
         required: true,
         validate: ulidValidator,
@@ -131,8 +118,6 @@ describe('RouteSchema', () => {
         validationErrorPaths({
           routeNumber: 'R-0001-1026',
           createdBy: objectId,
-          fromLocationId: objectId,
-          toLocationId: objectId,
           driverName: ROUTE_DRIVER_NAME,
           vehiclePlate: ROUTE_VEHICLE_PLATE,
           shipmentIds: [objectId],
@@ -140,11 +125,6 @@ describe('RouteSchema', () => {
             {
               itemId: objectId,
               shipmentId: objectId,
-              itemCode: 'T-0001-1026',
-              barcode: 'B-1',
-              itemUnit: 'BOX',
-              weight: 1,
-              weightUnit: 'KG',
             },
           ],
           stops: [
@@ -158,13 +138,11 @@ describe('RouteSchema', () => {
         }),
       ).toEqual([
         'createdBy',
-        'fromLocationId',
         'items.0.itemId',
         'items.0.shipmentId',
         'shipmentIds.0',
         'stops.0.locationId',
         'stops.0.shipmentIds.0',
-        'toLocationId',
       ]);
     });
 
@@ -187,11 +165,11 @@ describe('RouteSchema', () => {
         default: RouteStatus.PLANNED,
       });
       expect(RouteStopSchema.path('status').options).toMatchObject({
-        enum: ['PENDING', 'ARRIVED', 'PROCESSING', 'COMPLETED', 'SKIPPED'],
+        enum: ['PENDING', 'ARRIVED', 'PROCESSING', 'COMPLETED', 'FAILED'],
         default: DeliveryPointStatus.PENDING,
       });
       expect(RouteStopSchema.path('type').options).toMatchObject({
-        enum: ['PICKUP', 'TRANSIT', 'DROPOFF'],
+        enum: ['PICKUP', 'DROPOFF'],
       });
     });
   });
@@ -209,8 +187,7 @@ describe('RouteSchema', () => {
         appointment: { from: null, to: null },
         actualWindow: { from: null, to: null },
       });
-      expect(stored.serviceDate).toBeUndefined();
-      expect(stored.slot).toBeUndefined();
+      expect(stored.statusChangeLog).toEqual([]);
       expect(stored.stops[0]).toMatchObject({
         status: DeliveryPointStatus.PENDING,
         shipmentIds: [],
@@ -220,40 +197,79 @@ describe('RouteSchema', () => {
     });
   });
 
+  describe('status change log', () => {
+    it('logs the starting status of a new route and of each of its stops', async () => {
+      const route = new RouteModel(validRouteInput());
+      await route.validate();
+      const stored = route.toObject();
+
+      expect(stored.statusChangeLog).toEqual([
+        { planned: { when: expect.any(Date) } },
+      ]);
+      for (const entry of stored.stops) {
+        expect(entry.statusChangeLog).toEqual([
+          { pending: { when: expect.any(Date) } },
+        ]);
+      }
+    });
+
+    it('does not log again for a stop that already has its entry', async () => {
+      const when = new Date('2026-12-09T08:00:00.000Z');
+      const route = new RouteModel({
+        ...validRouteInput(),
+        stops: [
+          {
+            ...stop(1, DeliveryPointType.PICKUP),
+            statusChangeLog: [{ pending: { when } }],
+          },
+          stop(2, DeliveryPointType.DROPOFF),
+        ],
+      });
+      await route.validate();
+
+      expect(route.stops[0].statusChangeLog).toEqual([{ pending: { when } }]);
+      expect(route.stops[1].statusChangeLog).toHaveLength(1);
+    });
+
+    it('accepts only entries of one status key holding a date', () => {
+      expect(
+        validationErrorPaths({
+          ...validRouteInput(),
+          statusChangeLog: [{ planned: { when: 'yesterday' } }],
+        }),
+      ).toEqual(['statusChangeLog']);
+    });
+  });
+
   describe('validation', () => {
-    it('requires routeNumber, the two ends, the driver, the vehicle, and createdBy', () => {
+    it('requires routeNumber, the driver, the vehicle, and createdBy', () => {
       expect(validationErrorPaths({})).toEqual([
         'createdBy',
         'driverName',
-        'fromLocationId',
         'routeNumber',
-        'toLocationId',
         'vehiclePlate',
       ]);
     });
 
-    it('accepts the booking placeholders and a dock-dock slot', () => {
+    it('accepts the booking placeholders', () => {
       expect(
         validationErrorPaths({
           ...validRouteInput(),
           createdBy: ROUTE_CREATED_BY,
-          serviceDate: '2026-11-07',
-          slot: 'MORNING',
         }),
       ).toEqual([]);
+    });
+
+    it('rejects a TRANSIT stop: a route stop is a PICKUP or a DROPOFF', () => {
       expect(
         validationErrorPaths({
           ...validRouteInput(),
-          serviceDate: '2026-11-07',
-          slot: 'NIGHT',
+          stops: [
+            stop(1, DeliveryPointType.TRANSIT),
+            stop(2, DeliveryPointType.DROPOFF),
+          ],
         }),
-      ).toEqual(['slot']);
-      expect(
-        validationErrorPaths({
-          ...validRouteInput(),
-          slot: 'MORNING',
-        }),
-      ).toEqual(['serviceDate']);
+      ).toEqual(['stops.0.type']);
     });
 
     it('requires routeNumber in the R-<nnnn>-MMYY format', () => {

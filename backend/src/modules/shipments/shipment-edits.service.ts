@@ -42,7 +42,7 @@ export class ShipmentEditsService {
    * Applies every sent part of `PUT /shipments/:id`. All checks (a change was sent,
    * appointment order, items on the booking, pricing) run before the first write, so a
    * rejected request changes nothing. The writes then run in a fixed order: customer
-   * name, appointments (root, legs, dedicated routes), items, cost.
+   * name, appointments (root, legs, the stops of the legs on their routes), items, cost.
    */
   async update(id: string, dto: UpdateShipmentDto): Promise<ShipmentView> {
     const errors = updateErrors(dto);
@@ -107,8 +107,8 @@ export class ShipmentEditsService {
   /**
    * The pickup window goes onto the root's PICKUP point (done by the caller) and onto
    * point 1 of the child that starts at that store; the drop-off window onto point 2 of
-   * the child that ends at that store. Those children's dedicated routes get the same
-   * window. Dock–dock routes keep their slot window.
+   * the child that ends at that store. The stops of those children on their routes get
+   * the same window.
    */
   private async updateChildren(
     root: Shipment,
@@ -168,7 +168,7 @@ export class ShipmentEditsService {
 
   /**
    * The child whose point `sequence` is this store (A → A' for the pickup, B' → B for
-   * the drop-off) gets the window there, and so does its dedicated route.
+   * the drop-off) gets the window there, and so does its stop on its route.
    */
   private async updateChildEnd(
     children: Shipment[],
@@ -192,9 +192,10 @@ export class ShipmentEditsService {
         { arrayFilters: [{ 'end.sequence': sequence }], runValidators: true },
       )
       .exec();
-    await this.routesService.setDedicatedRouteAppointment(
+    await this.routesService.setLegAppointment(
       child.id,
       storeLocationId,
+      sequence === 1 ? DeliveryPointType.PICKUP : DeliveryPointType.DROPOFF,
       toWindow(appointment),
     );
   }

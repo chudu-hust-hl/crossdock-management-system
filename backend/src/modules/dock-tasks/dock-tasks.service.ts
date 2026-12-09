@@ -11,6 +11,7 @@ import { mkdir, rm, writeFile } from 'fs/promises';
 import { Model } from 'mongoose';
 import { join } from 'path';
 import { BusinessCodeType } from '../../common/enums/business-code-type.enum';
+import { DeliveryPointType } from '../../common/enums/delivery-point-type.enum';
 import { AppConfig } from '../../config/configuration';
 import { ItemStatus } from '../items/enums/item-status.enum';
 import { ItemsService } from '../items/items.service';
@@ -23,17 +24,16 @@ import {
 } from '../messaging/messaging.constants';
 import { RabbitMqService } from '../messaging/rabbitmq.service';
 import { MetadataService } from '../metadata/metadata.service';
-import { RouteStatus } from '../routes/enums/route-status.enum';
-import { routeEnds } from '../routes/route-ends';
-import { RoutesService } from '../routes/routes.service';
+import { RoutesService, StopProgress } from '../routes/routes.service';
 import { Route } from '../routes/schemas/route.schema';
+import { RouteStop } from '../routes/schemas/route-stop.schema';
 import { ShipmentsService } from '../shipments/shipments.service';
 import { AuthenticatedUser } from '../users/users.service';
 import { AssignBarcodeDto } from './dto/assign-barcode.dto';
+import { ConfirmStopDto } from './dto/confirm-stop.dto';
 import { ListDockTasksQueryDto } from './dto/list-dock-tasks-query.dto';
 import { MarkMissingDto } from './dto/mark-missing.dto';
 import { PhotoDto, UploadedPhoto } from './dto/photo.dto';
-import { RouteActionDto } from './dto/route-action.dto';
 import { ScanDto } from './dto/scan.dto';
 import { DockTaskStatus } from './enums/dock-task-status.enum';
 import { DockTaskType } from './enums/dock-task-type.enum';
@@ -45,7 +45,7 @@ export interface DockActionResult {
   pending: DockTask[];
 }
 
-/** A task of the dock screen, with the item as the route snapshot shows it. */
+/** A task of the dock screen, with the item's data from the Item. */
 export interface DockTaskRow {
   task: DockTask;
   itemCode: string | null;
@@ -128,46 +128,49 @@ export class DockTasksService {
   }
 
   /**
-   * §4.1 and §4.5: the one confirmation of a route that has a store at one end. A route
-   * that starts at a store is picked up; a route that ends at a store is delivered.
+   * §4.1 and §4.5: the one confirmation of a store stop of a route. A PICKUP stop at a
+   * store is picked up; a DROPOFF stop at a store is delivered. Neither is a scan.
    */
-  async confirm(dto: RouteActionDto): Promise<DockActionResult> {
+  async confirm(dto: ConfirmStopDto): Promise<DockActionResult> {
     const route = await this.routesService.findById(dto.routeId);
-    const { origin, destination } = routeEnds(route);
-    const [from, to] = await Promise.all([
-      this.locationsService.findById(origin.locationId),
-      this.locationsService.findById(destination.locationId),
-    ]);
-    if (from.type === LocationType.STORE) {
-      return this.confirmPickup(route);
-    }
-    if (to.type === LocationType.STORE) {
-      return this.confirmDelivery(route);
-    }
-    throw new ConflictException(
-      `Route ${route.routeNumber} has no store at either end; there is nothing to confirm`,
+    const stop = route.stops.find(
+      (candidate) =>
+        candidate.locationId === dto.locationId && candidate.type === dto.type,
     );
-  }
-
-  /** §4.1: the truck has taken every expected item of a PLANNED store–dock route. */
-  private async confirmPickup(route: Route): Promise<DockActionResult> {
-    if (route.status !== RouteStatus.PLANNED) {
-      throw new ConflictException(
-        `Route ${route.routeNumber} is ${route.status}; only a PLANNED route can be picked up`,
+    if (!stop) {
+      throw new NotFoundException(
+        `Route ${route.routeNumber} has no ${dto.type} stop at ${dto.locationId}`,
       );
     }
-    const { origin } = routeEnds(route);
+    const location = await this.locationsService.findById(dto.locationId);
+    if (location.type !== LocationType.STORE) {
+      throw new ConflictException(
+        `${location.name} is not a store; there is nothing to confirm there`,
+      );
+    }
+    return dto.type === DeliveryPointType.PICKUP
+      ? this.confirmPickup(route, stop)
+      : this.confirmDelivery(route, stop);
+  }
+
+  /** §4.1: the truck has taken every expected item of the legs of a store PICKUP stop. */
+  private async confirmPickup(
+    route: Route,
+    stop: RouteStop,
+  ): Promise<DockActionResult> {
     const items = new Map(
       (
         await this.itemsService.findByIds(route.items.map((row) => row.itemId))
       ).map((item) => [item.id, item]),
     );
     const rows = route.items.filter(
-      (row) => items.get(row.itemId)?.status === ItemStatus.CREATED,
+      (row) =>
+        stop.shipmentIds.includes(row.shipmentId) &&
+        items.get(row.itemId)?.status === ItemStatus.CREATED,
     );
     if (rows.length === 0) {
       throw new ConflictException(
-        `Route ${route.routeNumber} has no item left to pick up`,
+        `Route ${route.routeNumber} has no item left to pick up at this stop`,
       );
     }
     this.rabbit.assertConnected();
@@ -181,7 +184,7 @@ export class DockTasksService {
           action: DockEventType.MANUAL_PICKUP,
           itemId: row.itemId,
           routeId: route.id,
-          locationId: origin.locationId,
+          locationId: stop.locationId,
           legId: row.shipmentId,
           taskId: null,
         })),
@@ -318,9 +321,14 @@ export class DockTasksService {
       })
       .lean<DockTask[]>();
     const openScan = open.find((task) => task.type !== DockTaskType.PHOTO);
-    // Without an open scan task, the stop decides which way the item was going.
-    const atDestination =
-      routeEnds(route).destination.locationId === dto.locationId;
+    // Without an open scan task, the stop decides which way the item was going: a DROPOFF
+    // stop at this Location that carries the item's leg means it was arriving.
+    const atDestination = route.stops.some(
+      (stop) =>
+        stop.type === DeliveryPointType.DROPOFF &&
+        stop.locationId === dto.locationId &&
+        stop.shipmentIds.includes(row.shipmentId),
+    );
     const legIds = openScan
       ? {
           inboundLegId: openScan.inboundLegId,
@@ -372,9 +380,11 @@ export class DockTasksService {
     return result;
   }
 
-  /** §4.5: every expected item of a dock–store route was handed over at the store. */
-  private async confirmDelivery(route: Route): Promise<DockActionResult> {
-    const { destination } = routeEnds(route);
+  /** §4.5: every expected item of the legs of a store DROPOFF stop was handed over there. */
+  private async confirmDelivery(
+    route: Route,
+    stop: RouteStop,
+  ): Promise<DockActionResult> {
     const items = new Map(
       (
         await this.itemsService.findByIds(route.items.map((row) => row.itemId))
@@ -382,7 +392,11 @@ export class DockTasksService {
     );
     const rows = route.items.filter((row) => {
       const item = items.get(row.itemId);
-      return item !== undefined && item.status !== ItemStatus.EXCEPTION;
+      return (
+        stop.shipmentIds.includes(row.shipmentId) &&
+        item !== undefined &&
+        item.status !== ItemStatus.EXCEPTION
+      );
     });
     const notReady = rows.filter((row) => {
       const item = items.get(row.itemId)!;
@@ -393,7 +407,7 @@ export class DockTasksService {
     });
     if (rows.length === 0 || notReady.length > 0) {
       throw new ConflictException(
-        `Every expected item of route ${route.routeNumber} must be IN_TRANSIT on this leg ` +
+        `Every expected item of this stop of route ${route.routeNumber} must be IN_TRANSIT on its leg ` +
           `(scanned out of the last dock) before delivery; not ready: ` +
           (notReady.map((row) => items.get(row.itemId)!.itemCode).join(', ') ||
             'no expected item'),
@@ -407,12 +421,59 @@ export class DockTasksService {
         action: DockEventType.MANUAL_DELIVERY,
         itemId: row.itemId,
         routeId: route.id,
-        locationId: destination.locationId,
+        locationId: stop.locationId,
         legId: row.shipmentId,
         taskId: null,
       });
     }
     return { completed: [], pending: [] };
+  }
+
+  /**
+   * What the tasks of one route at one Location say about its stops
+   * (`RoutesService.applyHandled`): the items whose scan and photo are both COMPLETED
+   * (not closed by "mark missing"), outbound for a PICKUP stop and inbound for a DROPOFF
+   * stop, and the items marked missing there.
+   */
+  async stopProgress(
+    routeId: string,
+    locationId: string,
+  ): Promise<StopProgress> {
+    const tasks = await this.dockTaskModel
+      .find({ routeId, locationId, deletedAt: null })
+      .lean<DockTask[]>();
+    const completed = (task: DockTask) =>
+      task.status === DockTaskStatus.COMPLETED &&
+      task.metadata?.reason !== DockEventType.MISSING;
+    const photoDone = new Set(
+      tasks
+        .filter((task) => task.type === DockTaskType.PHOTO && completed(task))
+        .map((task) => task.itemId),
+    );
+    const scanned = (type: DockTaskType) =>
+      new Set(
+        tasks
+          .filter(
+            (task) =>
+              task.type === type &&
+              completed(task) &&
+              photoDone.has(task.itemId),
+          )
+          .map((task) => task.itemId),
+      );
+    return {
+      pickedUp: scanned(DockTaskType.SCAN_OUTBOUND),
+      droppedOff: scanned(DockTaskType.SCAN_INBOUND),
+      missing: new Set(
+        tasks
+          .filter(
+            (task) =>
+              task.type === DockTaskType.EXCEPTION &&
+              task.errorCode === MISSING_ERROR_CODE,
+          )
+          .map((task) => task.itemId),
+      ),
+    };
   }
 
   /** The non-deleted tasks of one route at one Location, every status, oldest first. */
@@ -555,8 +616,18 @@ export class DockTasksService {
       action === DockEventType.MANUAL_PICKUP ||
       action === DockEventType.SCAN_OUTBOUND
     ) {
+      // The leg's second point: the DROPOFF stop that carries the leg.
       const route = await this.routesService.findById(complete.routeId);
-      const { destination } = routeEnds(route);
+      const destination = route.stops.find(
+        (stop) =>
+          stop.type === DeliveryPointType.DROPOFF &&
+          stop.shipmentIds.includes(legId),
+      );
+      if (!destination) {
+        throw new Error(
+          `Leg ${legId} has no DROPOFF stop on route ${route.id}`,
+        );
+      }
       const location = await this.locationsService.findById(
         destination.locationId,
       );

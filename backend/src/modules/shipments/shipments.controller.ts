@@ -297,8 +297,8 @@ export class ShipmentsController {
       'before `to`, the pickup ending no later than the drop-off starts) come together: ' +
       'the pickup window is written to the root PICKUP point and to point 1 of the leg ' +
       'starting at that store, the drop-off window to the root DROPOFF point and to ' +
-      "point 2 of the leg ending there, and those legs' dedicated routes get the same " +
-      'window (a dock–dock route keeps its slot window). `items` lists corrections ' +
+      'point 2 of the leg ending there, and the stops of those legs on their routes get the ' +
+      'same window. `items` lists corrections ' +
       '`{ itemId, description?, itemUnit?, weight?, weightUnit?, dimensions? }`, each ' +
       'item once; `description: null` removes it, and the booking cost is recalculated ' +
       'from all its items. Everything is checked before the first write.',

@@ -1,6 +1,6 @@
 import { Component, DestroyRef, inject, signal } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
-import { ActivatedRoute, RouterLink } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import {
   BehaviorSubject,
   combineLatest,
@@ -17,28 +17,35 @@ import {
   RouteCandidate,
   RouteLocation,
   RouteShipment,
-  RouteStatus,
   RouteStop,
+  RouteUpdate,
   RouteView,
+  StopRef,
   UserRole,
 } from '../api/api.models';
-import { ApiService, errorMessage } from '../api/api.service';
+import { ApiService, ListQuery, errorMessage } from '../api/api.service';
 import { load, LOADING } from '../api/load-state';
 import { Session } from '../auth/session';
+import { logLines, whenLabel } from '../shared/status-log';
 import { windowLabel } from '../shared/time-window';
-import { scheduleLabel } from './route-list';
 
-/** Who may move shipments onto a route and confirm a store end; the same roles the API accepts. */
-const CAN_ADD: readonly UserRole[] = ['SYS_ADMIN', 'DOCK_MANAGER'];
-/** After pickup or delivery the detail is reloaded this often, at most `RELOAD_TIMES` more times. */
+/** Who may change a route and confirm a store stop; the same roles the API accepts. */
+const CAN_MANAGE: readonly UserRole[] = ['SYS_ADMIN', 'DOCK_MANAGER'];
+/** After a store action the detail is reloaded this often, at most `RELOAD_TIMES` more times. */
 const RELOAD_MS = 500;
 const RELOAD_TIMES = 6;
 
-/** Snapshot rows of one child shipment; `bookingId` is the page that code opens. */
+/** Rows of one leg; `bookingId` is the page that code opens. */
 interface SnapshotGroup {
   code: string;
   bookingId: string | null;
   rows: RouteView['route']['items'];
+}
+
+/** A Location a candidate leg starts or ends at: a choice of the two filters. */
+interface Place {
+  id: string;
+  name: string;
 }
 
 @Component({
@@ -50,17 +57,19 @@ interface SnapshotGroup {
 export class RouteDetail {
   private readonly api = inject(ApiService);
   private readonly route = inject(ActivatedRoute);
+  private readonly router = inject(Router);
   private readonly session = inject(Session);
   private readonly destroyRef = inject(DestroyRef);
   private readonly reloads = new BehaviorSubject<void>(undefined);
-  private readonly candidateLoads = new Subject<string>();
-  /** The reload that waits for the route status to change after a store action. */
+  private readonly candidateLoads = new Subject<ListQuery>();
+  /** The reload that waits for the stops to change after a store action. */
   private statusReload: Subscription | null = null;
 
-  protected readonly scheduleLabel = scheduleLabel;
   protected readonly windowLabel = windowLabel;
+  protected readonly logLines = logLines;
+  protected readonly whenLabel = whenLabel;
 
-  /** `GET /routes/:id` for the ULID in the URL; again after a saved move. */
+  /** `GET /routes/:id` for the ULID in the URL; again after every saved change. */
   protected readonly state = toSignal(
     combineLatest([this.route.paramMap, this.reloads]).pipe(
       switchMap(([params]) => load(this.api.getRoute(params.get('id') ?? ''))),
@@ -70,39 +79,53 @@ export class RouteDetail {
 
   /** The add panel is open. It is not a separate route. */
   protected readonly adding = signal(false);
-  protected readonly saving = signal(false);
   protected readonly selected = signal<ReadonlySet<string>>(new Set());
-  /** The failure of the last save, shown in the panel. The selection stays. */
-  protected readonly addError = signal<string | null>(null);
-  /** A pickup or delivery request is running. */
-  protected readonly confirming = signal(false);
-  /** The failure of the last store action, shown above the buttons. The view stays. */
+  /** The filters of the add panel: the Location the legs start and end at. */
+  protected readonly filterFrom = signal('');
+  protected readonly filterTo = signal('');
+  /** The choices of the two filters, taken from the unfiltered list. */
+  protected readonly fromPlaces = signal<Place[]>([]);
+  protected readonly toPlaces = signal<Place[]>([]);
+  /** A request that changes the route is running. */
+  protected readonly saving = signal(false);
+  /** The failure of the last change, shown above the stops. The view stays. */
   protected readonly actionError = signal<string | null>(null);
+  /** The stop whose "mark failed" waits for a second click. */
+  protected readonly failing = signal<StopRef | null>(null);
   protected readonly candidates = toSignal(
-    this.candidateLoads.pipe(switchMap((id) => load(this.api.getRouteCandidates(id)))),
+    this.candidateLoads.pipe(
+      switchMap((query) =>
+        load(
+          this.api.getRouteCandidates(this.route.snapshot.paramMap.get('id') ?? '', query).pipe(
+            tap((rows) => {
+              if (!query['fromLocationId'] && !query['toLocationId']) {
+                this.fromPlaces.set(places(rows.map((row) => row.from)));
+                this.toPlaces.set(places(rows.map((row) => row.to)));
+              }
+            }),
+          ),
+        ),
+      ),
+    ),
     { initialValue: LOADING },
   );
 
-  /** Add is shown only on a PLANNED route, and only for a dock manager or a system admin. */
-  protected canAdd(view: RouteView): boolean {
-    return view.route.status === 'PLANNED' && this.mayConfirm();
+  /** Adding, removing and reordering are for a PLANNED route and a dock manager or admin. */
+  protected canEdit(view: RouteView): boolean {
+    return view.route.status === 'PLANNED' && this.mayManage();
   }
 
-  /** Pickup is the store at stop 1 of a route that has not left yet. */
-  protected canConfirmPickup(view: RouteView): boolean {
-    return (
-      view.route.status === 'PLANNED' &&
-      this.mayConfirm() &&
-      this.locationOf(view, view.route.fromLocationId)?.type === 'STORE'
-    );
+  /** A stop that has not finished can be marked failed by a dock manager or admin. */
+  protected canFail(stop: RouteStop): boolean {
+    return this.mayManage() && stop.status !== 'COMPLETED' && stop.status !== 'FAILED';
   }
 
-  /** Delivery is the store at stop 2 of a route that is already on the road. */
-  protected canConfirmDelivery(view: RouteView): boolean {
+  /** Pickup or delivery is confirmed at a store stop that has not finished. */
+  protected canConfirm(view: RouteView, stop: RouteStop): boolean {
     return (
-      view.route.status === 'IN_PROGRESS' &&
-      this.mayConfirm() &&
-      this.locationOf(view, view.route.toLocationId)?.type === 'STORE'
+      this.canFail(stop) &&
+      view.route.status !== 'COMPLETED' &&
+      this.locationOf(view, stop.locationId)?.type === 'STORE'
     );
   }
 
@@ -128,7 +151,7 @@ export class RouteDetail {
     });
   }
 
-  /** Snapshot rows grouped by the child shipment's code. */
+  /** Item rows grouped by the code of the leg that carries them. */
   protected snapshotGroups(view: RouteView): SnapshotGroup[] {
     const byId = new Map(view.shipments.map((shipment) => [shipment.id, shipment]));
     const groups = new Map<string, SnapshotGroup>();
@@ -149,17 +172,61 @@ export class RouteDetail {
     return [...groups.values()];
   }
 
+  /** Swaps the stop with its neighbour and sends the whole new order. */
+  protected move(view: RouteView, index: number, step: -1 | 1): void {
+    const refs = this.stops(view).map(toRef);
+    const target = index + step;
+    if (target < 0 || target >= refs.length) {
+      return;
+    }
+    [refs[index], refs[target]] = [refs[target], refs[index]];
+    this.update(view.route.id, { stopOrder: refs });
+  }
+
+  protected removeLeg(view: RouteView, shipmentId: string): void {
+    this.update(view.route.id, { removeShipmentIds: [shipmentId] });
+  }
+
+  /** The first click asks, the second one marks the stop failed. */
+  protected askFail(stop: RouteStop): void {
+    this.failing.set(toRef(stop));
+  }
+
+  protected cancelFail(): void {
+    this.failing.set(null);
+  }
+
+  protected isFailing(stop: RouteStop): boolean {
+    const target = this.failing();
+    return target?.locationId === stop.locationId && target.type === stop.type;
+  }
+
+  protected fail(view: RouteView, stop: RouteStop): void {
+    this.failing.set(null);
+    this.update(view.route.id, { failStops: [toRef(stop)] });
+  }
+
   protected openAdd(): void {
     this.adding.set(true);
     this.selected.set(new Set());
-    this.addError.set(null);
-    this.candidateLoads.next(this.route.snapshot.paramMap.get('id') ?? '');
+    this.filterFrom.set('');
+    this.filterTo.set('');
+    this.actionError.set(null);
+    this.candidateLoads.next({});
   }
 
   /** Closes the panel. It does not call the API. */
   protected cancelAdd(): void {
     this.adding.set(false);
-    this.addError.set(null);
+  }
+
+  protected setFilter(which: 'from' | 'to', value: string): void {
+    (which === 'from' ? this.filterFrom : this.filterTo).set(value);
+    this.selected.set(new Set());
+    this.candidateLoads.next({
+      fromLocationId: this.filterFrom(),
+      toLocationId: this.filterTo(),
+    });
   }
 
   protected toggle(id: string, checked: boolean): void {
@@ -176,70 +243,80 @@ export class RouteDetail {
     return event.target instanceof HTMLInputElement && event.target.checked;
   }
 
+  protected selectValue(event: Event): string {
+    return (event.target as HTMLSelectElement).value;
+  }
+
   protected saveSelected(routeId: string): void {
     const listed = this.candidates();
-    this.save(routeId, listed.status === 'loaded' ? listed.data : []);
-  }
-
-  /** One store action at a time. The status on screen comes only from the next reload. */
-  /** The pickup of a route that starts at a store, the delivery of one that ends at a store. */
-  protected confirm(): void {
-    const current = this.state();
-    if (this.confirming() || current.status !== 'loaded') {
-      return;
-    }
-    const before = current.data.route.status;
-    const routeId = current.data.route.id;
-    this.actionError.set(null);
-    this.confirming.set(true);
-    this.api
-      .confirmRoute(routeId)
-      .pipe(
-        finalize(() => this.confirming.set(false)),
-        takeUntilDestroyed(this.destroyRef),
-      )
-      .subscribe({
-        next: () => {
-          this.actionError.set(null);
-          this.reloadUntilStatusChanges(before);
-        },
-        error: (error: unknown) => this.actionError.set(errorMessage(error)),
-      });
-  }
-
-  protected save(routeId: string, rows: RouteCandidate[]): void {
+    const rows: RouteCandidate[] = listed.status === 'loaded' ? listed.data : [];
     const chosen = this.selected();
-    const shipmentIds = rows.filter((row) => chosen.has(row.id)).map((row) => row.id);
-    if (shipmentIds.length === 0 || this.saving()) {
+    const addShipmentIds = rows.filter((row) => chosen.has(row.id)).map((row) => row.id);
+    if (addShipmentIds.length === 0) {
       return;
     }
+    this.update(routeId, { addShipmentIds }, () => this.adding.set(false));
+  }
+
+  /** The pickup or the delivery of one store stop. The status on screen comes from the next reload. */
+  protected confirm(view: RouteView, stop: RouteStop): void {
+    if (this.saving()) {
+      return;
+    }
+    const before = statusKey(view);
+    this.actionError.set(null);
     this.saving.set(true);
-    this.addError.set(null);
     this.api
-      .addRouteShipments(routeId, shipmentIds)
+      .confirmStop({ routeId: view.route.id, locationId: stop.locationId, type: stop.type })
       .pipe(
         finalize(() => this.saving.set(false)),
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe({
-        next: () => {
-          this.adding.set(false);
-          this.reloads.next();
-        },
-        error: (error: unknown) => this.addError.set(errorMessage(error)),
+        next: () => this.reloadUntilStatusChanges(before),
+        error: (error: unknown) => this.actionError.set(errorMessage(error)),
       });
   }
 
-  private mayConfirm(): boolean {
+  /**
+   * One change at a time: `PUT /routes/:id`. The error (400, 409) is shown as it is. A
+   * route that lost its last leg is gone, so the page returns to the list.
+   */
+  private update(routeId: string, body: RouteUpdate, done?: () => void): void {
+    if (this.saving()) {
+      return;
+    }
+    this.saving.set(true);
+    this.actionError.set(null);
+    this.api
+      .updateRoute(routeId, body)
+      .pipe(
+        finalize(() => this.saving.set(false)),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe({
+        next: (view) => {
+          done?.();
+          if (view.route.shipmentIds.length === 0) {
+            void this.router.navigate(['/routes']);
+          } else {
+            this.reloads.next();
+          }
+        },
+        error: (error: unknown) => this.actionError.set(errorMessage(error)),
+      });
+  }
+
+  private mayManage(): boolean {
     const roles = this.session.user()?.roles ?? [];
-    return roles.some((role) => CAN_ADD.includes(role));
+    return roles.some((role) => CAN_MANAGE.includes(role));
   }
 
   /**
    * The queue chain runs after the action returns, so the route is reloaded at once
-   * and then until its status changes. The page never sets a status itself.
+   * and then until a status changes. The page never sets a status itself.
    */
-  private reloadUntilStatusChanges(before: RouteStatus): void {
+  private reloadUntilStatusChanges(before: string): void {
     this.statusReload?.unsubscribe();
     this.reloads.next();
     this.statusReload = timer(RELOAD_MS, RELOAD_MS)
@@ -252,8 +329,23 @@ export class RouteDetail {
       .subscribe();
   }
 
-  private statusChanged(before: RouteStatus): boolean {
+  private statusChanged(before: string): boolean {
     const current = this.state();
-    return current.status === 'loaded' && current.data.route.status !== before;
+    return current.status === 'loaded' && statusKey(current.data) !== before;
   }
+}
+
+function toRef(stop: RouteStop): StopRef {
+  return { type: stop.type, locationId: stop.locationId };
+}
+
+/** The route status and the stop statuses as one string; it changes when any of them moves on. */
+function statusKey(view: RouteView): string {
+  return [view.route.status, ...view.route.stops.map((stop) => stop.status)].join(',');
+}
+
+/** The distinct Locations, by id, named when known. */
+function places(ends: { id: string; name: string | null }[]): Place[] {
+  const byId = new Map(ends.map((end) => [end.id, end.name ?? end.id]));
+  return [...byId].map(([id, name]) => ({ id, name }));
 }

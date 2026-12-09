@@ -71,7 +71,7 @@ export class RouteShipmentResponse {
   lastStop!: RouteLastStopResponse | null;
 }
 
-/** `GET /routes/:id` and the body returned after a move. */
+/** `GET /routes/:id` and the body returned by `PUT /routes/:id`. */
 export class RouteViewResponse {
   @ApiProperty({ type: RouteResponse })
   route!: RouteResponse;
@@ -79,7 +79,7 @@ export class RouteViewResponse {
   @ApiProperty({
     type: [RouteLocationResponse],
     description:
-      'The two stop Locations, in stop order. A missing one is omitted.',
+      'The Locations of the stops, in stop order, each once (a Location can be a PICKUP and a DROPOFF stop). A missing one is omitted.',
   })
   locations!: RouteLocationResponse[];
 
@@ -89,6 +89,13 @@ export class RouteViewResponse {
       'One entry per id in `route.shipmentIds`, in that order. A missing shipment is omitted.',
   })
   shipments!: RouteShipmentResponse[];
+
+  @ApiProperty({
+    type: [String],
+    description:
+      'Timing problems that do not block anything: a leg of this route would leave a stop before the previous hop of its booking is due to arrive, or arrive after the next hop is due to leave.',
+  })
+  warnings!: string[];
 }
 
 export interface RouteStopLocation {
@@ -103,10 +110,12 @@ export function toRouteViewResponse(view: {
   items: readonly Item[];
   locations: RouteStopLocation[];
   shipments: RouteShipmentResponse[];
+  warnings: string[];
 }): RouteViewResponse {
   return {
     route: toRouteResponse(view.route, view.items),
     locations: view.locations,
     shipments: view.shipments,
+    warnings: view.warnings,
   };
 }

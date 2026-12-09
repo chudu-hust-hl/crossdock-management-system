@@ -16,21 +16,6 @@
       }
     </select>
   </label>
-  <label>
-    Service date
-    <input type="date" name="serviceDate" [value]="params().get('serviceDate') ?? ''" />
-  </label>
-  <label>
-    Slot
-    <select name="slot">
-      <option value="">All</option>
-      @for (slot of slots; track slot) {
-        <option [value]="slot" [selected]="params().get('slot') === slot">
-          {{ slot }}
-        </option>
-      }
-    </select>
-  </label>
   <div class="filter-actions">
     <button type="submit" class="primary">Search</button>
     <button type="button" (click)="clear()">Clear</button>
@@ -53,7 +38,7 @@
           <tr>
             <th>Route</th>
             <th>Lane</th>
-            <th>Schedule</th>
+            <th>Appointment</th>
             <th>Driver</th>
             <th class="num">Shipments</th>
           </tr>
@@ -66,19 +51,28 @@
                 <span class="status" [attr.data-status]="route.status">{{ route.status }}</span>
               </td>
               <td class="lane" data-label="Lane">
-                @if (route.from.name) {
-                  <a [routerLink]="['/locations', route.from.id]">{{ placeLabel(route.from) }}</a>
-                } @else {
-                  {{ placeLabel(route.from) }}
-                }
-                <span>→</span>
-                @if (route.to.name) {
-                  <a [routerLink]="['/locations', route.to.id]">{{ placeLabel(route.to) }}</a>
-                } @else {
-                  {{ placeLabel(route.to) }}
+                @let first = route.stops[0];
+                @let last = route.stops[route.stops.length - 1];
+                @if (first && last) {
+                  @if (first.locationName) {
+                    <a [routerLink]="['/locations', first.locationId]">{{
+                      placeLabel({ name: first.locationName, province: first.province })
+                    }}</a>
+                  } @else {
+                    {{ placeLabel({ name: null, province: null }) }}
+                  }
+                  <span>→</span>
+                  @if (last.locationName) {
+                    <a [routerLink]="['/locations', last.locationId]">{{
+                      placeLabel({ name: last.locationName, province: last.province })
+                    }}</a>
+                  } @else {
+                    {{ placeLabel({ name: null, province: null }) }}
+                  }
+                  <span class="sub">{{ route.stops.length }} stops</span>
                 }
               </td>
-              <td data-label="Schedule">{{ scheduleLabel(route) }}</td>
+              <td data-label="Appointment">{{ windowLabel(route.appointment) }}</td>
               <td data-label="Driver">
                 {{ route.driverName }}
                 <span class="sub">{{ route.vehiclePlate }}</span>

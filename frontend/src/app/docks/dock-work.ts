@@ -16,7 +16,6 @@ import {
   combineLatest,
   concatMap,
   forkJoin,
-  map,
   of,
   Subscription,
   switchMap,
@@ -24,20 +23,12 @@ import {
   takeWhile,
   timer,
 } from 'rxjs';
-import {
-  DockActionResult,
-  DockDirection,
-  DockTaskRow,
-  RouteSummary,
-  RouteView,
-  UserRole,
-} from '../api/api.models';
+import { DockActionResult, DockTaskRow, RouteStop, RouteView, UserRole } from '../api/api.models';
 import { ApiService, errorMessage } from '../api/api.service';
 import { load, LOADING } from '../api/load-state';
 import { Session } from '../auth/session';
-import { placeLabel } from '../routes/route-list';
 import { DockCamera } from './dock-camera';
-import { DockRow, dockRouteQuery, dockRow } from './dock-row';
+import { stopsAtDock } from './dock-row';
 import { ItemLabel, printLabels } from './dock-label';
 
 /** Who may see the cards and mark a row missing. */
@@ -57,12 +48,8 @@ type ScanStep = 'closed' | 'camera' | 'typing' | 'photo' | 'preview';
 /** Which camera the open scanner should be running. */
 type CameraWanted = 'barcode' | 'photo' | null;
 
-/** The route, plus the dock row for this direction when the list includes it. */
-interface DockWorkView {
-  routeNumber: string;
-  row: DockRow | null;
-  view: RouteView;
-}
+/** Which way an item moves at this dock: it is scanned in, or scanned out. */
+type ItemDirection = 'inbound' | 'outbound';
 
 /** What is known about one item at this dock: the route snapshot and its tasks here. */
 interface ItemRow {
@@ -75,6 +62,8 @@ interface ItemRow {
   weight: number | null;
   weightUnit: string | null;
   barcode: string | null;
+  /** Scan in at a DROPOFF stop here, scan out at a PICKUP stop here. */
+  direction: ItemDirection;
   /**
    * `work`: the item has its scan and PHOTO task here. `absent`: outbound only, the
    * item has not reached this dock. `missing`: it was marked missing.
@@ -117,40 +106,10 @@ export class DockWork {
   private readonly camera = inject(DockCamera);
   private readonly destroyRef = inject(DestroyRef);
 
-  protected readonly placeLabel = placeLabel;
-
-  protected readonly direction = toSignal(
-    this.route.queryParamMap.pipe(map((params) => params.get('direction') as DockDirection)),
-    { requireSync: true },
-  );
-
-  /**
-   * The route number and the snapshot come from `GET /routes/:id`. The other
-   * end and stop status come from the dock list for this direction.
-   */
+  /** `GET /routes/:id`: the route number, its stops and the rows of its items. */
   protected readonly state = toSignal(
-    combineLatest([this.route.paramMap, this.route.queryParamMap]).pipe(
-      switchMap(([params, query]) => {
-        const locationId = params.get('locationId') ?? '';
-        const routeId = params.get('routeId') ?? '';
-        const direction = query.get('direction') ?? '';
-        return load(
-          forkJoin({
-            view: this.api.getRoute(routeId),
-            page: this.api.getRoutes({
-              ...dockRouteQuery(locationId, direction),
-              page: 1,
-              limit: 100,
-            }),
-          }).pipe(
-            map(({ view, page }): DockWorkView => ({
-              routeNumber: view.route.routeNumber,
-              row: dockRowOf(page.items, routeId, direction),
-              view,
-            })),
-          ),
-        );
-      }),
+    this.route.paramMap.pipe(
+      switchMap((params) => load(this.api.getRoute(params.get('routeId') ?? ''))),
     ),
     { initialValue: LOADING },
   );
@@ -160,9 +119,9 @@ export class DockWork {
    * logged-in user may work a dock.
    */
   protected readonly tasks = toSignal(
-    combineLatest([this.route.paramMap, this.route.queryParamMap]).pipe(
-      switchMap(([params, query]) => {
-        if (!this.canWork() || !query.get('direction')) {
+    this.route.paramMap.pipe(
+      switchMap((params) => {
+        if (!this.canWork()) {
           return of(null);
         }
         const locationId = params.get('locationId') ?? '';
@@ -182,14 +141,21 @@ export class DockWork {
   /**
    * Every item of this route at this dock: the route snapshot first, then any item that
    * only appears in the tasks. An item is `work` with its scan task here, `missing` when
-   * it was marked missing, and, outbound only, `absent` while it has no scan-out task.
+   * it was marked missing, and `absent` while an item of a PICKUP stop here has no scan-out task.
    */
   private readonly items = computed<ItemRow[]>(() => {
     const all = this.rows();
-    const current = this.state();
-    const loaded = current.status === 'loaded' ? current.data.view : null;
+    const loaded = this.view();
+    const outLegs = new Set(
+      this.stopsHere()
+        .filter((stop) => stop.type === 'PICKUP')
+        .flatMap((stop) => stop.shipmentIds),
+    );
     const codeOf = new Map((loaded?.shipments ?? []).map((entry) => [entry.id, entry.code]));
     const missing = new Set(all.filter((row) => row.type === 'EXCEPTION').map((row) => row.itemId));
+    const legOf = new Map(
+      (loaded?.route.items ?? []).map((item) => [item.itemId, item.shipmentId]),
+    );
     const known = new Map<string, Partial<ItemRow> & { itemId: string }>();
     for (const item of loaded?.route.items ?? []) {
       known.set(item.itemId, {
@@ -215,11 +181,18 @@ export class DockWork {
         mine.find((row) => row.type === 'SCAN_INBOUND' || row.type === 'SCAN_OUTBOUND') ?? null;
       const photo = mine.find((row) => row.type === 'PHOTO') ?? null;
       const source = scan ?? mine[0] ?? null;
+      const direction: ItemDirection = scan
+        ? scan.type === 'SCAN_OUTBOUND'
+          ? 'outbound'
+          : 'inbound'
+        : outLegs.has(legOf.get(base.itemId) ?? '')
+          ? 'outbound'
+          : 'inbound';
       const kind: ItemRow['kind'] | null = missing.has(base.itemId)
         ? 'missing'
         : scan
           ? 'work'
-          : this.direction() === 'outbound'
+          : direction === 'outbound'
             ? 'absent'
             : null;
       if (!kind) {
@@ -235,6 +208,7 @@ export class DockWork {
         weight: source?.weight ?? base.weight ?? null,
         weightUnit: source?.weightUnit ?? base.weightUnit ?? null,
         barcode: scan?.barcode ?? base.barcode ?? null,
+        direction,
         kind,
         scan,
         photo,
@@ -243,10 +217,17 @@ export class DockWork {
     return rows;
   });
 
+  /** The statuses of the stops here as one string; it changes when a stop moves on. */
+  private stopsKey(): string {
+    return this.stopsHere()
+      .map((stop) => stop.status)
+      .join(',');
+  }
+
   /** One card per shipment of the route that has an item here, in route order. */
   protected readonly cards = computed<ShipmentCard[]>(() => {
     const current = this.state();
-    const shipments = current.status === 'loaded' ? current.data.view.shipments : [];
+    const shipments = this.view()?.shipments ?? [];
     const groups = new Map<string, ItemRow[]>();
     for (const item of this.items()) {
       const code = item.shipmentCode && item.shipmentCode.length > 0 ? item.shipmentCode : '–';
@@ -286,7 +267,7 @@ export class DockWork {
   protected readonly progress = computed(() => {
     const work = this.items().filter((row) => row.kind === 'work');
     return {
-      label: work.filter((row) => needsLabel(row, this.direction())).length,
+      label: work.filter((row) => needsLabel(row)).length,
       scan: work.filter((row) => row.scan?.status === 'PENDING' && row.barcode).length,
       photo: work.filter((row) => row.photo?.status === 'PENDING').length,
       done:
@@ -295,13 +276,19 @@ export class DockWork {
     };
   });
 
-  /** The dock row as the last reload after a photo or a missing mark returned it. */
-  private readonly reloadedRow = signal<DockRow | null>(null);
+  /** The route as the last reload after a photo or a missing mark returned it. */
+  private readonly reloadedView = signal<RouteView | null>(null);
 
-  /** The dock row of the heading: from those reloads, else from `state`. */
-  protected readonly row = computed(() => {
+  /** The route of the page: from those reloads, else from `state`. */
+  protected readonly view = computed<RouteView | null>(() => {
     const current = this.state();
-    return this.reloadedRow() ?? (current.status === 'loaded' ? current.data.row : null);
+    return this.reloadedView() ?? (current.status === 'loaded' ? current.data : null);
+  });
+
+  /** The stops of the route at this dock: a PICKUP stop, a DROPOFF stop, or both. */
+  protected readonly stopsHere = computed<RouteStop[]>(() => {
+    const view = this.view();
+    return view ? stopsAtDock(view, this.locationId()) : [];
   });
 
   /** Closed until a button opens the scanner. */
@@ -391,10 +378,10 @@ export class DockWork {
 
   /** The caption of the first tile: Assign & scan until the item has a barcode, then Scan in or Scan out. */
   protected scanCaption(row: ItemRow): string {
-    if (needsLabel(row, this.direction())) {
+    if (needsLabel(row)) {
       return 'Assign & scan';
     }
-    return this.direction() === 'outbound' ? 'Scan out' : 'Scan in';
+    return row.direction === 'outbound' ? 'Scan out' : 'Scan in';
   }
 
   protected scanDone(row: ItemRow): boolean {
@@ -424,7 +411,7 @@ export class DockWork {
     if (!this.scanEnabled(row)) {
       return;
     }
-    if (needsLabel(row, this.direction())) {
+    if (needsLabel(row)) {
       this.assignAndScan(row);
     } else {
       this.openScan(row);
@@ -543,7 +530,7 @@ export class DockWork {
     this.miss.set(false);
     this.error.set(null);
     this.busy.set(true);
-    const stopStatus = this.row()?.stopStatus;
+    const stopStatus = this.stopsKey();
     this.api
       .scan({ taskId: task.scan.id, barcode: code })
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -620,7 +607,7 @@ export class DockWork {
     const itemId = this.rows().find((row) => row.id === photoTaskId)?.itemId;
     this.error.set(null);
     this.busy.set(true);
-    const stopStatus = this.row()?.stopStatus;
+    const stopStatus = this.stopsKey();
     this.api
       .addPhoto({ taskId: photoTaskId }, photo)
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -657,7 +644,7 @@ export class DockWork {
     }
     this.error.set(null);
     this.busy.set(true);
-    const stopStatus = this.row()?.stopStatus;
+    const stopStatus = this.stopsKey();
     this.api
       .markMissing({
         routeId: this.routeId(),
@@ -688,7 +675,7 @@ export class DockWork {
   private applyCompleted(
     itemId: string | undefined,
     result: DockActionResult,
-    stopStatus: string | undefined,
+    stopStatus: string,
   ): void {
     const ids = new Set(result.completedTasks.map((task) => task.id));
     this.rows.update((rows) =>
@@ -734,7 +721,7 @@ export class DockWork {
 
   private printRows(rows: ItemRow[]): void {
     const current = this.state();
-    const routeNumber = current.status === 'loaded' ? current.data.routeNumber : '';
+    const routeNumber = current.status === 'loaded' ? current.data.route.routeNumber : '';
     const labels: ItemLabel[] = rows
       .filter((row) => row.barcode)
       .map((row) => ({
@@ -777,7 +764,7 @@ export class DockWork {
    * The statuses and the next tasks come from queues, so the stop status and the
    * tasks are reloaded until the stop changes. The page never sets a status itself.
    */
-  private reloadAfterAction(before: string | undefined): void {
+  private reloadAfterAction(before: string): void {
     this.reload?.unsubscribe();
     const locationId = this.locationId();
     const routeId = this.routeId();
@@ -786,26 +773,22 @@ export class DockWork {
         take(RELOAD_TIMES),
         concatMap(() =>
           forkJoin({
-            page: this.api.getRoutes({
-              ...dockRouteQuery(locationId, this.direction()),
-              page: 1,
-              limit: 100,
-            }),
+            view: this.api.getRoute(routeId),
             tasks: this.api.getDockTasks({ locationId, routeId }),
           }),
         ),
-        takeWhile(({ page }) => {
-          const row = dockRowOf(page.items, routeId, this.direction());
-          return row !== null && row.stopStatus === before;
-        }, true),
+        takeWhile(
+          ({ view }) =>
+            stopsAtDock(view, locationId)
+              .map((stop) => stop.status)
+              .join(',') === before,
+          true,
+        ),
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe({
-        next: ({ page, tasks }) => {
-          const row = dockRowOf(page.items, routeId, this.direction());
-          if (row) {
-            this.reloadedRow.set(row);
-          }
+        next: ({ view, tasks }) => {
+          this.reloadedView.set(view);
           if (!this.busy()) {
             this.rows.set(tasks);
           }
@@ -839,19 +822,16 @@ function isFinished(row: ItemRow): boolean {
 }
 
 /** An inbound item that still waits for its barcode, and so for its label. */
-function needsLabel(row: ItemRow, direction: DockDirection): boolean {
+function needsLabel(row: ItemRow): boolean {
   return (
-    direction === 'inbound' && row.kind === 'work' && row.scan?.status === 'PENDING' && !row.barcode
+    row.direction === 'inbound' &&
+    row.kind === 'work' &&
+    row.scan?.status === 'PENDING' &&
+    !row.barcode
   );
 }
 
 function cameraError(error: unknown): string {
   const reason = error instanceof Error ? error.message : String(error);
   return `Cannot use the camera: ${reason}`;
-}
-
-/** The dock's view of one route of a `GET /routes` page, or `null` when the page lacks it. */
-function dockRowOf(routes: RouteSummary[], routeId: string, direction: string): DockRow | null {
-  const route = routes.find((item) => item.id === routeId);
-  return route ? dockRow(route, direction) : null;
 }

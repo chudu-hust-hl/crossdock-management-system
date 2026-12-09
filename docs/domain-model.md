@@ -156,13 +156,14 @@ Who may call an endpoint:
 | `POST /shipments/book` and `PUT /shipments/:id` | `SYS_ADMIN` or `ADMIN` |
 | `GET /shipments/book/template`, `POST /shipments/book/import`, `GET /shipments/book/imports/:id` | `SYS_ADMIN` or `ADMIN`. One Excel file books many one-item shipments for the customer named in that file. The file has no barcode. Each booked row is planned on `shipment.booked` ([`business-workflows.md` §4.5](./business-workflows.md#45-bulk-booking-from-excel)). |
 | `POST /users`, `GET /users`, `GET /users/:id`, `PUT /users/:id` | `SYS_ADMIN` |
-| `POST /dock-tasks/confirm` | `SYS_ADMIN` or `DOCK_MANAGER`. Pickup of a route that starts at a store, delivery of a route that ends at a store. |
+| `POST /dock-tasks/confirm` | `SYS_ADMIN` or `DOCK_MANAGER`. JSON `{ routeId, locationId, type }`: manual pickup at a `PICKUP` stop that is a store, or manual delivery at a `DROPOFF` stop that is a store. |
 | `POST /dock-tasks/missing` | `SYS_ADMIN`, `DOCK_MANAGER`, or `DOCK_OPERATOR` |
 | `POST /dock-tasks/barcode` | `SYS_ADMIN` or `DOCK_OPERATOR`. Assigns `barcode` once, on a pending scan-in whose item has none. A second call returns the existing value and writes nothing ([`scanning-flows.md` §4.2](./scanning-flows.md#42-scan-in-at-a-dock)). |
 | `POST /dock-tasks/scan` | `SYS_ADMIN` or `DOCK_OPERATOR`. JSON `{ taskId, barcode }`. Completes the scan task; the item does not change until its photo task is also completed ([`scanning-flows.md` §4.2](./scanning-flows.md#42-scan-in-at-a-dock)). |
 | `POST /dock-tasks/photo` | `SYS_ADMIN` or `DOCK_OPERATOR`. Multipart `{ taskId, photo }` with the id of the `PHOTO` task. Completes that task. When both tasks of the pair are completed, the same request creates the next pair and publishes one message; one consumer then lets the items, routes, and shipments services update their status ([`scanning-flows.md` §4.6](./scanning-flows.md#46-photograph-an-item)). |
 | `GET /dock-tasks` | `SYS_ADMIN`, `DOCK_MANAGER`, or `DOCK_OPERATOR` |
-| `GET /routes`, `GET /routes/:id`, `GET /routes/:id/candidates` | Anyone, no token. `GET /routes` lists routes; `toLocationId` and `fromLocationId` give the inbound and outbound routes of one dock, with the stop status and the pending task count of each end ([`scanning-flows.md` §12](./scanning-flows.md#12-dock-desk)). |
+| `GET /routes`, `GET /routes/:id`, `GET /routes/:id/candidates` | Anyone, no token. `GET /routes` lists routes; `stopLocationId` with an optional `stopType` gives the routes that have a stop at one Location (of that type), with the status and the pending task count of each stop ([`scanning-flows.md` §12](./scanning-flows.md#12-dock-desk)). |
+| `PUT /routes/:id` | `SYS_ADMIN` or `DOCK_MANAGER`. Moves legs onto or off the route, reorders its stops, or marks stops `FAILED` ([`business-workflows.md` §5](./business-workflows.md#5-routing)). |
 
 The dock actions are implemented ([`scanning-flows.md` §11](./scanning-flows.md#11-implementation)). `performedBy` on every task they complete is the id from the token. Booking still writes the placeholder ULID on a route's `createdBy`.
 
@@ -207,6 +208,7 @@ Content (implemented):
 - `cost` — the booking cost in whole VND, calculated by the system ([`business-workflows.md` §4.3](./business-workflows.md#43-cost)); required on a root shipment
 - `deliveryInfos` — ordered delivery points (see below)
 - `status`: `CREATED`, `IN_TRANSIT`, `AT_DOCK`, `DELIVERED`, `CANCELLED`, `EXCEPTION`
+- `statusChangeLog` — the history of `status` ([Status change log](#status-change-log))
 - `metadata`
 - `createdAt`, `updatedAt`
 
@@ -224,12 +226,12 @@ Each `deliveryInfos` entry contains:
 - `type` — `PICKUP`, `TRANSIT`, or `DROPOFF`
 - `appointment: { from, to }`
 - `actualWindow: { from, to }`
-- `status`: `PENDING`, `ARRIVED`, `PROCESSING`, `COMPLETED`, `SKIPPED` (same values as route stops)
+- `status`: `PENDING`, `ARRIVED`, `PROCESSING`, `COMPLETED`, `FAILED` (same values as route stop statuses; a delivery point is never set to `FAILED`)
 - `metadata`
 
 ### 4.5 Route
 
-An operational route that contains multiple shipment segments and embedded, ordered stops.
+An operational route that carries one or more shipment segments (legs) through embedded, ordered stops.
 
 Content (implemented):
 
@@ -238,41 +240,54 @@ Content (implemented):
 - `shipmentIds` — ULID `id`s of shipment segments
 - `stops` — embedded, ordered (see below)
 - `status`: `PLANNED`, `IN_PROGRESS`, `COMPLETED`, `CANCELLED`
+- `statusChangeLog` — the history of `status` ([Status change log](#status-change-log))
 - `appointment: { from, to }`
 - `actualWindow: { from, to }`
 - `createdBy` — User reference (required). Until users exist, booking uses the fixed placeholder ULID `01ARZ3NDEKTSV4RRFFQ69G5FAV`.
 - `driverName`, `vehiclePlate` — plain text. Until dispatch exists, every new route uses `Nguyen Van Tai` and `29A-000.01`.
-- `items` — one row per item and leg: `itemId`, `shipmentId` (the leg that carries it on this route), and three optional marks `leftAt`, `arrivedAt` and `missingLocationId`. A row holds no item data: the code, description, unit, weight and barcode are read from the Item whenever a route is shown, so a correction of the Item or a new barcode is visible at once. A scan request does not write the row; the marks are written by `RoutesService` when the consumer runs ([`scanning-flows.md` §4.7](./scanning-flows.md#47-what-each-service-does-with-an-action)).
-- `fromLocationId`, `toLocationId` — the two ends. On a dock–dock route they form the lane key together with `serviceDate` (`YYYY-MM-DD`, Vietnam time) and `slot` (`MORNING` or `EVENING`). A store–dock route leaves `serviceDate` and `slot` unset.
+- `items` — one row per item and leg: `itemId` and `shipmentId` (the leg that carries it on this route). A row holds no item data and no marks: the code, description, unit, weight and barcode are read from the Item whenever a route is shown, so a correction of the Item or a new barcode is visible at once.
 - `metadata`
 - `createdAt`, `updatedAt`
 
+A route has no `fromLocationId`, `toLocationId`, date or slot. Its ends are its first and last stop by `sequence`.
+
 Rules:
 
-- A shipment segment belongs to one non-deleted route. A route may carry many segments. The service layer enforces this. The root shipment is never on a route.
-- A `CREATED` child may be moved onto an existing `PLANNED` route that already has the same two ends (`fromLocationId` then `toLocationId`). It is taken off its current non-deleted route (that route's `shipmentIds`, both stops' `shipmentIds`, and its item rows). If that route then has no shipments, it is soft-deleted so the dock-lane index no longer holds it. The destination gains the child on its `shipmentIds` and on both existing stops, plus one row for each item of the booking. Stops are not added or reordered. No DockTask is created. A child that is already on that route, or that already has a non-deleted DockTask, is not moved.
-- A store–dock segment gets its own route. A dock–dock segment joins that direction's morning or evening route for the Vietnam calendar day ([`business-workflows.md` §5](./business-workflows.md#5-routing)).
+- A shipment segment belongs to one non-deleted route. A route may carry many segments, and there is no limit or lane uniqueness that stops another leg from joining it. The service layer enforces the one-route rule. The root shipment is never on a route.
+- A route never carries two legs of the same booking (same `parentId`).
+- Booking gives every leg its own route with a pickup stop and a drop-off stop ([`business-workflows.md` §5](./business-workflows.md#5-routing)). `PUT /routes/:id` later moves legs between routes, reorders the stops, and marks stops `FAILED`. A leg moved onto a route leaves its current route; a route left without legs is soft-deleted.
 - Every stop is connected to a Location through its required `locationId`. The location must exist and must not be deleted.
 - Stops are embedded in the Route document. Do **not** create a separate RouteStop collection.
 - Stops and the segments' `deliveryInfos` are kept in sync by explicit service logic, not by schema middleware.
 
 Each stop contains:
 
-- `sequence`
+- `sequence` — `1..n`, no gaps
 - `locationId`
-- `type`: `PICKUP`, `TRANSIT`, `DROPOFF` (same values as delivery infos)
+- `type`: `PICKUP` or `DROPOFF` (a route stop is never `TRANSIT`; that value exists only on shipment delivery points)
 - `shipmentIds` — the segments handled at this stop
 - `appointment: { from, to }`
 - `actualWindow: { from, to }`
-- `status`: `PENDING`, `ARRIVED`, `PROCESSING`, `COMPLETED`, `SKIPPED`
+- `status`: `PENDING`, `ARRIVED`, `PROCESSING`, `COMPLETED`, `FAILED`. `ARRIVED` is defined but not used. `FAILED` is set by the operator ([`scanning-flows.md` §6](./scanning-flows.md#6-status-rules)).
+- `statusChangeLog` — the history of `status` ([Status change log](#status-change-log))
 
-**Later: routes with more than two stops.** Today a route in the dock flow has exactly two stops and every segment on it goes from stop 1 to stop 2. A later version may let a route have many stops and let unrelated segments join it for a long leg. The data already allows it: `stop.shipmentIds` lists the segments handled at a stop, and a segment appears on exactly two stops, the first by `sequence` is where it is loaded and the second where it is unloaded. A segment that only passes through a stop is not listed there. The marks `leftAt` and `arrivedAt` on a route row also stay valid, because a row still has one load and one unload. What would have to change:
+A **multi-stop route** is the general case: a route has many stops and unrelated legs may share it.
 
-- `routeEnds()` assumes two stops and throws otherwise; origin and destination become the load and unload stop of each segment.
-- A stop's status is computed over the rows of the segments loaded or unloaded at that stop, not over all rows.
-- The dock screens select inbound and outbound routes by the route's stop list, not by `fromLocationId` and `toLocationId`.
-- The scan and photo pairs are created at the load and unload stop of each segment, not at the route's two ends.
-- The rows and their marks live inside the Route document, and `RoutesService` loads the whole document for every handled action. That is fine for tens or hundreds of items; a very large route would need its rows in a collection of their own.
+- A stop is identified by `(locationId, type)`. The same Location may be one `PICKUP` stop and one `DROPOFF` stop on a route.
+- A leg is on exactly one `PICKUP` stop (its delivery point 1) and one `DROPOFF` stop (its delivery point 2). The `PICKUP` stop has the lower `sequence`.
+- Legs that start (or end) at the same Location share one stop of that type. Every stop has at least one leg.
+- A leg's own ends are its delivery points 1 and 2, not the route's first and last stop. The work of a leg is done at its two stops only; a leg is not listed at the stops it passes.
+- A stop's status is computed from the rows of the legs at that stop only ([`scanning-flows.md` §6](./scanning-flows.md#6-status-rules)).
+- The rows live inside the Route document, and `RoutesService` loads the whole document for every handled action. That is fine for tens or hundreds of items; a very large route would need its rows in a collection of their own.
+
+#### Status change log
+
+`Shipment` (root and leg), `Route` and each `RouteStop` have a `statusChangeLog`. `Item` and a shipment's `deliveryInfos` do not.
+
+- It is an array of one-key objects, `{ atDock: { when } }`, `{ delivered: { when } }`. The key is the status in camelCase (`IN_TRANSIT` is `inTransit`, `AT_DOCK` is `atDock`). A status may appear several times: a root alternates `IN_TRANSIT` and `AT_DOCK`.
+- The first entry is the initial status (`CREATED`, `PLANNED`, `PENDING`).
+- One helper, `common/utils/status-log.util.ts`, is the only writer: it sets the status and appends the entry only when the status really changes, so a retried consumer adds no duplicate ([`schema-design.md` §2](./schema-design.md#status-change-log--utilsstatus-logutilts)).
+- Entries made before this field existed are unknown; a migration gives each document its creation status at `createdAt` and, when different, its current status at `updatedAt`.
 
 ### 4.6 DockTask
 
@@ -311,11 +326,11 @@ Questions 1–27 are resolved and kept here for traceability. Schema-level choic
 5. ~~What `inboundLegId` / `outboundLegId` reference.~~ Resolved: a leg is a child shipment, so both reference `Shipment` (§4.4, §4.6).
 6. ~~Which leg references each DockTask type requires.~~ Resolved: the per-type rules are enforced in the service layer, not in the schema.
 7. ~~Whether `childrenIds` is maintained.~~ Resolved: stored on the parent, in path order, and kept equal to the children found by `parentId` (§4.4).
-8. ~~Route stop types.~~ Resolved: same values as delivery info types.
+8. ~~Route stop types.~~ Resolved: `PICKUP` and `DROPOFF` only; `TRANSIT` stays on shipment delivery points (§4.5).
 9. ~~Code formats.~~ Resolved: see §3 *Business codes*. `locationCode` was removed.
 10. ~~Weight and dimension units.~~ Resolved: `KG` / `LB` and `CM` / `IN`.
 11. ~~Deletion policy.~~ Resolved: soft delete for all collections (§3).
-12. ~~Shared segments.~~ Resolved: a segment belongs to one route; a route may carry many segments (§4.5).
+12. ~~Shared segments.~~ Resolved: a segment belongs to one route; a route may carry many segments, with many stops (§4.5).
 13. ~~Business code generation details.~~ Resolved: 4-digit zero-padded counter, restarting **monthly** (`MMYY`), chosen over weekly because a calendar month needs no week-numbering rules. The month is taken in Vietnam time (§3 *Business codes*).
 14. ~~`AT_DOCK` status name.~~ Resolved: `AT_DOCK` is kept. It means the item or shipment is at a cross-dock or a warehouse.
 15. ~~Delivery points and Locations.~~ Resolved: every shipment `deliveryInfos` entry and every route stop has a required `locationId` referencing a Location. Services check that the location exists and is not deleted (§4.4, §4.5).
@@ -327,7 +342,7 @@ Questions 1–27 are resolved and kept here for traceability. Schema-level choic
 20. ~~Roles of `WAREHOUSE` and `CUSTOMER`.~~ Resolved: kept, but not used by any workflow yet.
 21. ~~Routing inputs.~~ Resolved: the booking routing step reads the `provinces` collection and each Location's `address.province` ([`business-workflows.md` §5](./business-workflows.md#5-routing)). Postal-code ranges and distances are not used.
 22. ~~How a routing result is stored.~~ Resolved: the booking routing step inserts the cross-dock hubs into the root shipment's `deliveryInfos`. The same request then creates one child shipment per hop ([`business-workflows.md` §5](./business-workflows.md#5-routing)).
-26. ~~How a child shipment is placed on a route.~~ Resolved: a store–dock child gets its own route; a dock–dock child joins that direction's morning or evening route. `driverName` and `vehiclePlate` are fixed placeholder text until dispatch exists (§4.5). DockTasks are not created at assignment.
+26. ~~How a child shipment is placed on a route.~~ Resolved: every child gets its own route at booking, and `PUT /routes/:id` moves it later. `driverName` and `vehiclePlate` are fixed placeholder text until dispatch exists (§4.5). DockTasks are not created at assignment.
 27. ~~Who may call the API.~~ Resolved: four roles, a user may hold several, no public registration, token login (§4.2). `GET` reads stay open until the frontend has a login screen. Dock actions were added later, with the roles in §4.2.
 23. ~~Same pickup and drop-off.~~ Resolved: the request is rejected.
 24. ~~Appointments at creation.~~ Resolved: pickup and drop-off appointments are supplied when the shipment is created (added to `CreateShipmentDto` with the shipment task).

@@ -1,7 +1,12 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument, Schema as MongooseSchema } from 'mongoose';
 import { SHIPMENT_CODE_PATTERN } from '../../../common/constants/business-code-patterns';
+import { STATUS_CHANGE_LOG_PROP } from '../../../common/schemas/status-change-log.prop';
 import { hasUniqueSequences } from '../../../common/utils/sequence.util';
+import {
+  logInitialStatus,
+  StatusChangeEntry,
+} from '../../../common/utils/status-log.util';
 import { generateUlid, ulidValidator } from '../../../common/utils/ulid.util';
 import { ShipmentStatus } from '../enums/shipment-status.enum';
 import { DeliveryInfo, DeliveryInfoSchema } from './delivery-info.schema';
@@ -102,6 +107,10 @@ export class Shipment {
   })
   status!: ShipmentStatus;
 
+  /** One entry per status the shipment reached, oldest first (`status-log.util.ts`). */
+  @Prop(STATUS_CHANGE_LOG_PROP)
+  statusChangeLog!: StatusChangeEntry[];
+
   @Prop({ type: MongooseSchema.Types.Mixed })
   metadata?: Record<string, unknown>;
 
@@ -117,3 +126,10 @@ export const ShipmentSchema = SchemaFactory.createForClass(Shipment);
 
 ShipmentSchema.index({ parentId: 1 });
 ShipmentSchema.index({ status: 1, updatedAt: -1 });
+
+/** A new shipment logs the status it starts with. */
+ShipmentSchema.pre('validate', function (this: ShipmentDocument) {
+  if (this.isNew) {
+    logInitialStatus(this, new Date());
+  }
+});

@@ -65,10 +65,18 @@ Validation: when both are set, `from <= to`. The check is declared on both paths
 
 | Enum | Values | Used by |
 | --- | --- | --- |
-| `DeliveryPointType` | `PICKUP`, `TRANSIT`, `DROPOFF` | `DeliveryInfo.type`, `RouteStop.type` |
-| `DeliveryPointStatus` | `PENDING`, `ARRIVED`, `PROCESSING`, `COMPLETED`, `SKIPPED` | `DeliveryInfo.status`, `RouteStop.status` |
+| `DeliveryPointType` | `PICKUP`, `TRANSIT`, `DROPOFF` | `DeliveryInfo.type`. `RouteStop.type` uses only `PICKUP` and `DROPOFF` |
+| `DeliveryPointStatus` | `PENDING`, `ARRIVED`, `PROCESSING`, `COMPLETED`, `FAILED` | `DeliveryInfo.status`, `RouteStop.status` |
 
-A delivery info and a route stop are both "a visit to a location at a position in an ordered sequence", so they share one type enum and one status enum instead of two identical pairs.
+A delivery info and a route stop are both "a visit to a location at a position in an ordered sequence", so they share the status enum (and the type enum, which a route stop narrows to `PICKUP` and `DROPOFF`). `ARRIVED` is defined but not used. `FAILED` has the highest rank, so a failed stop is never overwritten by a computed status; only a route stop gets it, set by the operator.
+
+### Status change log — `utils/status-log.util.ts`
+
+`Shipment` (root and leg), `Route` and `RouteStop` carry `statusChangeLog`. `Item` and `deliveryInfos` do not. It is an array of one-key objects `{ <status in camelCase>: { when: Date } }`, for example `{ atDock: { when } }` for `AT_DOCK`. The Mongoose type is `[Mixed]`; a validator checks that every entry has exactly one key whose value is `{ when: Date }`. A status can appear several times. API responses return `when` as an ISO string.
+
+The helper in this file is the **only writer** of `status` on these three documents: it sets the status and pushes the entry only when the status really changes, so a retried consumer adds no duplicate. Where a write is a Mongo update query, `$set` of the status and `$push` of the entry are in the same update. A unit test scans the source files and fails when a Shipment, Route or RouteStop `status` is assigned outside the helper.
+
+The initial status is logged centrally by a `pre('validate')` hook on new documents (and on new stops inside a route), also for `insertMany`: Shipment `CREATED`, Route `PLANNED`, stop `PENDING`. No creation site writes it.
 
 ### `hasUniqueSequences` — `utils/sequence.util.ts`
 
@@ -175,6 +183,7 @@ No shipment history is stored on the Item. History comes from DockTask records.
 | `cost` | `Number` | on a root shipment | | `min: 0`; whole VND, calculated at booking |
 | `deliveryInfos` | `DeliveryInfo[]` (embedded) | no | `[]` | sequences must be unique |
 | `status` | `ShipmentStatus` | yes | `CREATED` | `CREATED`, `IN_TRANSIT`, `AT_DOCK`, `DELIVERED`, `CANCELLED`, `EXCEPTION` |
+| `statusChangeLog` | `[Mixed]` | no | `[]` | history of `status`; written only by the status-log helper (§2) |
 | `metadata` | `Mixed` | no | | |
 
 `customerName` and `cost` describe the booking, so they are required only when `parentId` is `null`. Segments (legs) do not repeat them.
@@ -204,13 +213,11 @@ No shipment history is stored on the Item. History comes from DockTask records.
 | `id` | `String` | yes | `generateUlid()` | common `id` convention |
 | `routeNumber` | `String` | yes | | unique, trimmed, `R-<nnnn>-MMYY` |
 | `shipmentIds` | `String[]` (ULIDs) → `Shipment` | no | `[]` | shipment segments carried by the route |
-| `items` | `RouteItem[]` (embedded) | no | `[]` | one row per item and leg: `itemId`, `shipmentId` and the marks below. No item data. Only `RoutesService` writes it |
-| `stops` | `RouteStop[]` (embedded) | no | `[]` | sequences must be unique; no RouteStop collection |
-| `fromLocationId` | `String` (ULID) → `Location` | yes | | first stop; with `toLocationId`, `serviceDate`, and `slot` it identifies a dock–dock route |
-| `toLocationId` | `String` (ULID) → `Location` | yes | | second stop |
-| `serviceDate` | `String` | on a dock–dock route | | `YYYY-MM-DD` in Vietnam time (UTC+7). Omitted on a store–dock route. |
-| `slot` | `String` | on a dock–dock route | | `MORNING` or `EVENING`. Omitted on a store–dock route. |
+| `items` | `RouteItem[]` (embedded) | no | `[]` | one row per item and leg: `itemId` and `shipmentId`. No item data and no marks. Only `RoutesService` writes it |
+| `stops` | `RouteStop[]` (embedded) | no | `[]` | sequences must be unique, `1..n` without gaps; no RouteStop collection |
 | `status` | `RouteStatus` | yes | `PLANNED` | `PLANNED`, `IN_PROGRESS`, `COMPLETED`, `CANCELLED` |
+| `statusChangeLog` | `[Mixed]` | no | `[]` | history of `status`; written only by the status-log helper (§2) |
+| `statusChangeLog` | `[Mixed]` | no | `[]` | history of `status`; written only by the status-log helper (§2) |
 | `appointment` | `TimeWindow` | yes | `{ from: null, to: null }` | |
 | `actualWindow` | `TimeWindow` | yes | `{ from: null, to: null }` | |
 | `driverName` | `String` | yes | | trimmed plain text. Placeholder until dispatch: `Nguyen Van Tai`. |
@@ -218,7 +225,7 @@ No shipment history is stored on the Item. History comes from DockTask records.
 | `createdBy` | `String` (ULID) → `User` | yes | | Placeholder until users exist: `01ARZ3NDEKTSV4RRFFQ69G5FAV`. |
 | `metadata` | `Mixed` | no | | |
 
-`RouteItem` (`_id: false`): `itemId` (ULID `String` → `Item`), `shipmentId` (ULID `String` → `Shipment`, the leg that carries the item on this route), and three optional marks written by the Routes consumer step after a dock action (never by a scan request): `leftAt` (`Date`, the item left the origin stop), `arrivedAt` (`Date`, the item arrived at the destination stop), and `missingLocationId` (ULID `String` → `Location`, the stop at which the item was marked missing). The marks are absent until set. A row holds no item data (code, description, unit, weight, barcode): those are read from the Item when a route is shown, so a correction of the Item or a new barcode needs no write on the route. Rows are created at route assignment from the booking's Items, one per item for each leg on the route.
+`RouteItem` (`_id: false`): `itemId` (ULID `String` → `Item`) and `shipmentId` (ULID `String` → `Shipment`, the leg that carries the item on this route). There are no marks: what a stop has done is computed from the completed tasks ([`scanning-flows.md` §6](./scanning-flows.md#6-status-rules)). A row holds no item data (code, description, unit, weight, barcode): those are read from the Item when a route is shown, so a correction of the Item or a new barcode needs no write on the route. Rows are created at route assignment from the booking's Items, one per item for each leg on the route.
 
 No `plannedStartAt` / `plannedEndAt` / `actualStartAt` / `actualEndAt`.
 
@@ -228,15 +235,16 @@ No `plannedStartAt` / `plannedEndAt` / `actualStartAt` / `actualEndAt`.
 | --- | --- | --- | --- | --- |
 | `sequence` | `Number` | yes | | integer ≥ 1 |
 | `locationId` | `String` (ULID) → `Location` | yes | | |
-| `type` | `DeliveryPointType` | yes | | |
-| `shipmentIds` | `String[]` (ULIDs) → `Shipment` | no | `[]` | segments handled at this stop |
-
-Today a route has two stops and every segment is listed on both. If a route later has more stops, a segment is listed on exactly two of them: the first by `sequence` is where it is loaded and the second where it is unloaded; a segment that only passes through a stop is not listed there ([`domain-model.md` §4.5](./domain-model.md#45-route)).
+| `type` | `DeliveryPointType` | yes | | only `PICKUP` or `DROPOFF` |
+| `shipmentIds` | `String[]` (ULIDs) → `Shipment` | no | `[]` | segments handled at this stop; at least one |
 | `appointment` | `TimeWindow` | yes | `{ from: null, to: null }` | |
 | `actualWindow` | `TimeWindow` | yes | `{ from: null, to: null }` | |
-| `status` | `DeliveryPointStatus` | yes | `PENDING` | |
+| `status` | `DeliveryPointStatus` | yes | `PENDING` | `FAILED` is set by the operator |
+| `statusChangeLog` | `[Mixed]` | no | `[]` | history of `status`; written only by the status-log helper (§2) |
 
-**Indexes:** `{ id: 1 }`, `{ routeNumber: 1 }` unique; multikey `{ shipmentIds: 1 }` (routes carrying a segment); `{ status: 1, 'appointment.from': 1 }` (upcoming routes by status). Unique partial index on `fromLocationId` + `toLocationId` + `serviceDate` + `slot` where `slot` is set and `deletedAt` is null, so one open dock–dock route exists per direction, day, and slot.
+A segment is listed on exactly two stops: the `PICKUP` stop at its delivery point 1 and the `DROPOFF` stop at its delivery point 2, the first with the lower `sequence`. A stop is identified by `(locationId, type)` ([`domain-model.md` §4.5](./domain-model.md#45-route)).
+
+**Indexes:** `{ id: 1 }`, `{ routeNumber: 1 }` unique; multikey `{ shipmentIds: 1 }` (routes carrying a segment); `{ status: 1, 'appointment.from': 1 }` (upcoming routes by status); multikey `{ 'stops.locationId': 1, 'stops.type': 1 }` (the routes with a stop at a Location, for the dock lists). There is no lane index: a route is never full, and any number of routes may share the same stops.
 
 ## 8. `dock_tasks`
 
@@ -303,7 +311,9 @@ These rules span documents, or depend on workflow state, so the schemas cannot e
 - Every `stops[].locationId` references an existing, non-deleted Location.
 - Stops are synchronised with the segments' `deliveryInfos` by explicit service logic, not by schema middleware.
 - A segment belongs to one non-deleted route (the multikey index does not prevent a second one; the service checks).
-- On a dock–dock route, `fromLocationId`, `toLocationId`, `serviceDate`, and `slot` match the two stops, the Vietnam day, and the morning or evening window ([`business-workflows.md` §5](./business-workflows.md#5-routing)).
+- A route never carries two legs of the same booking (same `parentId`).
+- Every segment is on one `PICKUP` stop at its delivery point 1 and one `DROPOFF` stop at its delivery point 2, with the `PICKUP` stop first. Every stop has at least one segment; `sequence` is `1..n` without gaps.
+- `status` and `statusChangeLog` of a Shipment, Route and RouteStop change only through the status-log helper (§2).
 
 **DockTask**
 

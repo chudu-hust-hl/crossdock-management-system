@@ -71,6 +71,7 @@ describe('ShipmentsService summary page', () => {
       customerName: 'Cong ty ABC',
       cost: 40500,
       status: ShipmentStatus.CREATED,
+      statusChangeLog: [],
       deliveryInfos: locationIds.map((locationId, index) => ({
         sequence: index + 1,
         locationId,

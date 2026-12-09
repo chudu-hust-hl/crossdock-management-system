@@ -59,11 +59,7 @@ describe('ApiService', () => {
       weightUnit: 'KG' as const,
     };
 
-    const bodies = [
-      { customerName: 'Cong ty XYZ' },
-      windows,
-      { items: [{ itemId, ...item }] },
-    ];
+    const bodies = [{ customerName: 'Cong ty XYZ' }, windows, { items: [{ itemId, ...item }] }];
     bodies.forEach((body) => api.updateShipment(ULID, body).subscribe());
 
     const requests = http.match(`${environment.apiBaseUrl}/shipments/${ULID}`);
@@ -73,31 +69,55 @@ describe('ApiService', () => {
     );
   });
 
-  it('lists routes and moves shipments onto one', () => {
+  it('lists routes, reads one with its candidates, and changes it with one PUT', () => {
+    const update = {
+      addShipmentIds: ['01M5HM0P9Q8R7S6T5V4W3X2Y1Z'],
+      stopOrder: [{ type: 'PICKUP' as const, locationId: ULID }],
+    };
     api.getRoutes({ page: 1, limit: 20, status: 'PLANNED', routeNumber: '' }).subscribe();
     api.getRoute(ULID).subscribe();
     api.getRouteCandidates(ULID).subscribe();
-    api.addRouteShipments(ULID, ['01M5HM0P9Q8R7S6T5V4W3X2Y1Z']).subscribe();
+    api.getRouteCandidates(ULID, { fromLocationId: ULID, toLocationId: '' }).subscribe();
+    api.updateRoute(ULID, update).subscribe();
 
     const list = http.expectOne((req) => req.url === `${environment.apiBaseUrl}/routes`);
     expect(list.request.params.toString()).toBe('page=1&limit=20&status=PLANNED');
     list.flush({ items: [], page: 1, limit: 20, total: 0 });
 
-    http.expectOne(`${environment.apiBaseUrl}/routes/${ULID}`).flush({});
-    http.expectOne(`${environment.apiBaseUrl}/routes/${ULID}/candidates`).flush([]);
-    const move = http.expectOne(`${environment.apiBaseUrl}/routes/${ULID}/shipments`);
-    expect(move.request.method).toBe('POST');
-    expect(move.request.body).toEqual({ shipmentIds: ['01M5HM0P9Q8R7S6T5V4W3X2Y1Z'] });
-    move.flush({});
+    const routeUrl = `${environment.apiBaseUrl}/routes/${ULID}`;
+    http.expectOne({ method: 'GET', url: routeUrl }).flush({});
+    const candidates = http.match((req) => req.url === `${routeUrl}/candidates`);
+    expect(candidates.map((request) => request.request.params.toString())).toEqual([
+      '',
+      `fromLocationId=${ULID}`,
+    ]);
+    candidates.forEach((request) => request.flush([]));
+    const change = http.expectOne({ method: 'PUT', url: routeUrl });
+    expect(change.request.body).toEqual(update);
+    change.flush({});
   });
 
-  it('lists a dock’s routes by their end and its tasks', () => {
-    api.getRoutes({ toLocationId: ULID, page: 1, limit: 20, status: '' }).subscribe();
+  it('confirms one store stop', () => {
+    const body = { routeId: ULID, locationId: ULID, type: 'PICKUP' as const };
+    api.confirmStop(body).subscribe();
+
+    const request = http.expectOne(`${environment.apiBaseUrl}/dock-tasks/confirm`);
+    expect(request.request.method).toBe('POST');
+    expect(request.request.body).toEqual(body);
+    request.flush({ completedTasks: [], pendingTasks: [] });
+  });
+
+  it('lists a dock’s routes by their stop and its tasks', () => {
+    api
+      .getRoutes({ stopLocationId: ULID, stopType: 'DROPOFF', page: 1, limit: 20, status: '' })
+      .subscribe();
     api.getDockTasks({ locationId: ULID, routeId: ULID }).subscribe();
 
     const routes = http.expectOne((req) => req.url === `${environment.apiBaseUrl}/routes`);
     expect(routes.request.method).toBe('GET');
-    expect(routes.request.params.toString()).toBe(`toLocationId=${ULID}&page=1&limit=20`);
+    expect(routes.request.params.toString()).toBe(
+      `stopLocationId=${ULID}&stopType=DROPOFF&page=1&limit=20`,
+    );
     routes.flush({ items: [], page: 1, limit: 20, total: 0 });
 
     const tasks = http.expectOne((req) => req.url === `${environment.apiBaseUrl}/dock-tasks`);

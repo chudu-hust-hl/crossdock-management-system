@@ -20,6 +20,7 @@ import {
 } from '../api/api.models';
 import { ApiService, errorMessage } from '../api/api.service';
 import { load, LOADING } from '../api/load-state';
+import { logLines, whenLabel } from '../shared/status-log';
 import { windowLabel } from '../shared/time-window';
 
 type StoreEnd = 'pickup' | 'dropoff';
@@ -49,6 +50,8 @@ export class ShipmentDetail {
   protected readonly dimensionUnits = DIMENSION_UNITS;
   protected readonly toLocalInput = toLocalInput;
   protected readonly windowLabel = windowLabel;
+  protected readonly logLines = logLines;
+  protected readonly whenLabel = whenLabel;
   protected readonly lockedTitle = 'This booking can no longer be edited';
 
   /** `GET /shipments/:id` for the ULID in the URL; again after each saved edit. */

@@ -16,7 +16,6 @@ import { LocationType } from '../src/modules/locations/enums/location-type.enum'
 import { Location } from '../src/modules/locations/schemas/location.schema';
 import { Metadata } from '../src/modules/metadata/schemas/metadata.schema';
 import { Route } from '../src/modules/routes/schemas/route.schema';
-import * as trunkSlot from '../src/modules/routes/trunk-slot';
 import { Province } from '../src/modules/routing/schemas/province.schema';
 import { ShipmentResponse } from '../src/modules/shipments/dto/shipment-response.dto';
 import { ShipmentPageResponse } from '../src/modules/shipments/dto/shipment-summary-response.dto';
@@ -45,12 +44,6 @@ const DROPOFF = {
   from: '2026-11-12T06:00:00.000Z',
   to: '2026-11-12T10:00:00.000Z',
 };
-/** The morning dock–dock window of 2026-11-07 (08:00–12:00 Vietnam time). */
-const TRUNK_WINDOW = {
-  from: new Date('2026-11-07T01:00:00.000Z'),
-  to: new Date('2026-11-07T05:00:00.000Z'),
-};
-
 function store(name: string, postalCode: string, province: string) {
   return {
     name,
@@ -134,9 +127,6 @@ describe('Shipment summary, view and update API (integration)', () => {
 
   beforeEach(async () => {
     await Promise.all(models.map((model) => model.deleteMany({})));
-    jest
-      .spyOn(trunkSlot, 'bookingNow')
-      .mockReturnValue(new Date('2026-11-07T02:00:00.000Z'));
     await provinceModel.create([
       { id: '01', name: { local: 'Hà Nội', en: 'Hanoi', slug: 'ha-noi-01' } },
       {
@@ -347,14 +337,21 @@ describe('Shipment summary, view and update API (integration)', () => {
       );
       expect(body.locations[0]).toHaveProperty('address');
       expect(body.routes).toHaveLength(3);
-      expect(body.routes.filter((route) => route.slot)).toEqual([
-        expect.objectContaining({
-          slot: 'MORNING',
-          serviceDate: '2026-11-07',
-          fromLocationId: hanoiDockId,
-          toLocationId: hcmcDockId,
-        }),
-      ]);
+      for (const route of body.routes) {
+        expect(route.stops.map((stop) => stop.type)).toEqual([
+          'PICKUP',
+          'DROPOFF',
+        ]);
+        expect(route).not.toHaveProperty('slot');
+        expect(route).not.toHaveProperty('fromLocationId');
+        expect(route.statusChangeLog).toEqual([
+          { planned: { when: expect.any(String) } },
+        ]);
+      }
+      expect(
+        body.routes.find((route) => route.stops[0].locationId === hanoiDockId)!
+          .stops[1].locationId,
+      ).toBe(hcmcDockId);
       expect(Object.keys(body.routes[0].items[0]).sort()).toEqual([
         'barcode',
         'description',
@@ -367,25 +364,26 @@ describe('Shipment summary, view and update API (integration)', () => {
       ]);
     });
 
-    it('leaves the items of other bookings off a route they share', async () => {
+    it('lists only the rows of its own booking on each route', async () => {
       const first = await book('R');
       const second = await book('S');
 
       const body = await view(first.id);
-      const trunk = body.routes.find((route) => route.slot)!;
-      const full = await routeModel.findOne({ id: trunk.id }).lean<Route>();
 
-      // Both bookings ride the same dock–dock route, but each view lists only its own rows.
-      expect(full!.items).toHaveLength(4);
-      expect(trunk.items).toHaveLength(2);
-      expect(
-        trunk.items.every((row) =>
-          body.children.some((child) => child.id === row.shipmentId),
-        ),
-      ).toBe(true);
-      expect(
-        (await view(second.id)).routes.find((r) => r.slot)!.items,
-      ).toHaveLength(2);
+      // Every leg has its own route: two rows each, all of this booking's legs.
+      expect(body.routes).toHaveLength(3);
+      for (const route of body.routes) {
+        const full = await routeModel.findOne({ id: route.id }).lean<Route>();
+        expect(full!.items).toHaveLength(2);
+        expect(route.items).toHaveLength(2);
+        expect(
+          route.items.every((row) =>
+            body.children.some((child) => child.id === row.shipmentId),
+          ),
+        ).toBe(true);
+      }
+      expect((await view(second.id)).routes).toHaveLength(3);
+      expect(await routeModel.countDocuments()).toBe(6);
     });
 
     it('returns empty children and routes for a booking routing could not route', async () => {
@@ -499,7 +497,7 @@ describe('Shipment summary, view and update API (integration)', () => {
         }
       });
 
-      it('leaves a dock–dock route with its slot, day and window', async () => {
+      it('leaves a dock–dock route untouched', async () => {
         const routed = await book('R');
         const { trunkRoute: before } = await routesOf(await view(routed.id));
 
@@ -507,10 +505,7 @@ describe('Shipment summary, view and update API (integration)', () => {
           .body as ShipmentViewResponse;
         const { trunkRoute: after } = await routesOf(body);
 
-        expect(after.appointment).toEqual(TRUNK_WINDOW);
         expect(after).toMatchObject({
-          slot: 'MORNING',
-          serviceDate: '2026-11-07',
           appointment: before.appointment,
           stops: before.stops,
           updatedAt: before.updatedAt,

@@ -88,7 +88,7 @@ export class DockTaskResponse {
   updatedAt!: Date;
 }
 
-/** One row of `GET /dock-tasks`: the task and the item as the route snapshot shows it. */
+/** One row of `GET /dock-tasks`: the task and the item's data from the Item. */
 export class DockTaskRowResponse extends DockTaskResponse {
   @ApiProperty({ type: String, nullable: true, example: 'T-0001-1126' })
   itemCode!: string | null;

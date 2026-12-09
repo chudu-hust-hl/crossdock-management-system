@@ -385,7 +385,7 @@ h1 .status {
 
 .status[data-status='CANCELLED'],
 .status[data-status='EXCEPTION'],
-.status[data-status='SKIPPED'],
+.status[data-status='FAILED'],
 .status[data-status='INACTIVE'] {
   color: var(--error);
   background: #fdeceb;
@@ -1630,4 +1630,45 @@ app-dock-work.has-bulk {
 .soft .lines li {
   padding-top: 6px;
   border-top: 1px solid var(--soft-line);
+}
+
+/* Status change log: the statuses a document reached, oldest first, on one wrapped line. */
+.soft .status-log {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 0.75rem;
+  margin: 0.25rem 0 0.5rem;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.soft .status-log:empty {
+  display: none;
+}
+
+.soft .log-line {
+  white-space: nowrap;
+}
+
+.soft .stop-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.5rem;
+}
+
+/* A timing warning of a route: it blocks nothing. */
+.soft .warning {
+  margin: 0.25rem 0;
+  padding: 0.35rem 0.6rem;
+  border-radius: var(--radius-sm);
+  color: var(--warn);
+  background: #fff7e6;
+  font-size: 0.8125rem;
+}
+
+.soft button.danger {
+  color: #fff;
+  background: var(--error);
+  border-color: var(--error);
 }

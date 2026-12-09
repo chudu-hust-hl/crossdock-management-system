@@ -1,16 +1,24 @@
 import { DeliveryPointStatus } from '../enums/delivery-point-status.enum';
 import { TimeWindow } from '../schemas/time-window.schema';
+import { setStatus, StatusChangeEntry } from './status-log.util';
 
-/** A route stop or a shipment delivery point. */
-export type Point = { status: DeliveryPointStatus; actualWindow: TimeWindow };
+/**
+ * A route stop or a shipment delivery point. A stop has a `statusChangeLog`, which gets
+ * an entry for every move; a delivery point has none.
+ */
+export type Point = {
+  status: DeliveryPointStatus;
+  actualWindow: TimeWindow;
+  statusChangeLog?: StatusChangeEntry[];
+};
 
-// Statuses only move to a higher rank. SKIPPED is never overwritten.
+// Statuses only move to a higher rank. FAILED is never overwritten.
 const POINT_RANK: Record<DeliveryPointStatus, number> = {
   [DeliveryPointStatus.PENDING]: 0,
   [DeliveryPointStatus.ARRIVED]: 1,
   [DeliveryPointStatus.PROCESSING]: 2,
   [DeliveryPointStatus.COMPLETED]: 3,
-  [DeliveryPointStatus.SKIPPED]: 4,
+  [DeliveryPointStatus.FAILED]: 4,
 };
 
 /**
@@ -27,7 +35,15 @@ export function raisePoint(
   if (POINT_RANK[target] <= POINT_RANK[point.status]) {
     return;
   }
-  point.status = target;
+  if (point.statusChangeLog) {
+    setStatus(
+      point as Point & { statusChangeLog: StatusChangeEntry[] },
+      target,
+      now,
+    );
+  } else {
+    point.status = target;
+  }
   const from = point.actualWindow.from ?? source?.from ?? now;
   point.actualWindow.from = from;
   if (target === DeliveryPointStatus.COMPLETED && !point.actualWindow.to) {

@@ -30,7 +30,6 @@ import { LocationType } from '../src/modules/locations/enums/location-type.enum'
 import { Location } from '../src/modules/locations/schemas/location.schema';
 import { Metadata } from '../src/modules/metadata/schemas/metadata.schema';
 import { Route } from '../src/modules/routes/schemas/route.schema';
-import * as trunkSlot from '../src/modules/routes/trunk-slot';
 import { Province } from '../src/modules/routing/schemas/province.schema';
 import { ShipmentResponse } from '../src/modules/shipments/dto/shipment-response.dto';
 import { Shipment } from '../src/modules/shipments/schemas/shipment.schema';
@@ -191,9 +190,6 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     rabbit.queue = [];
     delivered = [];
     rabbit.publishEvent.mockClear();
-    jest
-      .spyOn(trunkSlot, 'bookingNow')
-      .mockReturnValue(new Date('2026-11-07T02:00:00.000Z'));
     await provinceModel.create([
       { id: '01', name: { local: 'Hà Nội', en: 'Hanoi', slug: 'ha-noi-01' } },
       {
@@ -276,6 +272,8 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     return {
       root: booked,
       storeAId: booked.deliveryInfos[0].locationId,
+      storeBId:
+        booked.deliveryInfos[booked.deliveryInfos.length - 1].locationId,
       legs: { leg1, leg2, leg3 },
       box1,
       box2,
@@ -285,6 +283,20 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     };
   }
   type Booked = Awaited<ReturnType<typeof book>>;
+
+  /** The body of `POST /dock-tasks/confirm` for the store stop of a pickup or a delivery. */
+  const pickupBody = (b: Booked) => ({
+    routeId: b.pickupRoute.id,
+    locationId: b.storeAId,
+    type: 'PICKUP',
+  });
+  const deliveryBody = (b: Booked) => ({
+    routeId: b.dropoffRoute.id,
+    locationId: b.storeBId,
+    type: 'DROPOFF',
+  });
+  const logKeys = (doc: { statusChangeLog: Record<string, unknown>[] }) =>
+    doc.statusChangeLog.map((entry) => Object.keys(entry)[0]);
 
   function post(path: string, token: string, body: object) {
     return http().post(path).set('Authorization', bearer(token)).send(body);
@@ -323,9 +335,7 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
 
   /** Picks up route 1 and runs the chain: the scan-in pairs now wait at dock A'. */
   async function pickedUp(b: Booked) {
-    await post('/dock-tasks/confirm', managerToken, {
-      routeId: b.pickupRoute.id,
-    }).expect(201);
+    await post('/dock-tasks/confirm', managerToken, pickupBody(b)).expect(201);
     await drain();
   }
 
@@ -376,9 +386,7 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     // Confirm pickup at store A: leaving the store writes no task for the pickup itself.
     // The request creates the scan and photo pair of each item at dock A'.
     const pickup = (
-      await post('/dock-tasks/confirm', managerToken, {
-        routeId: b.pickupRoute.id,
-      }).expect(201)
+      await post('/dock-tasks/confirm', managerToken, pickupBody(b)).expect(201)
     ).body as DockActionResponse;
     expect(pickup.completedTasks).toEqual([]);
     expect(pickup.pendingTasks.map((task) => task.type).sort()).toEqual([
@@ -497,6 +505,27 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     expect((await routeNow(b.pickupRoute.id)).status).toBe('COMPLETED');
     expect((await shipmentNow(b.legs.leg1)).status).toBe('AT_DOCK');
     expect((await shipmentNow(b.root.id)).status).toBe('AT_DOCK');
+    // Every status change left one entry, in order, with no repeat.
+    const pickedRoute = await routeNow(b.pickupRoute.id);
+    expect(logKeys(pickedRoute)).toEqual([
+      'planned',
+      'inProgress',
+      'completed',
+    ]);
+    expect(pickedRoute.stops.map((stop) => logKeys(stop))).toEqual([
+      ['pending', 'completed'],
+      ['pending', 'processing', 'completed'],
+    ]);
+    expect(logKeys(await shipmentNow(b.legs.leg1))).toEqual([
+      'created',
+      'inTransit',
+      'atDock',
+    ]);
+    expect(logKeys(await shipmentNow(b.root.id))).toEqual([
+      'created',
+      'inTransit',
+      'atDock',
+    ]);
 
     const waiting = (
       await http()
@@ -596,9 +625,9 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     expect((await shipmentNow(b.legs.leg3)).status).toBe('IN_TRANSIT');
 
     // Confirm delivery at store B.
-    await post('/dock-tasks/confirm', managerToken, {
-      routeId: b.dropoffRoute.id,
-    }).expect(201);
+    await post('/dock-tasks/confirm', managerToken, deliveryBody(b)).expect(
+      201,
+    );
     await drain();
     expect(await itemNow(b.box1)).toMatchObject({
       status: 'DELIVERED',
@@ -610,9 +639,9 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     expect((await shipmentNow(b.root.id)).status).toBe('EXCEPTION');
 
     // Delivering again is refused: nothing is left to deliver.
-    await post('/dock-tasks/confirm', managerToken, {
-      routeId: b.dropoffRoute.id,
-    }).expect(409);
+    await post('/dock-tasks/confirm', managerToken, deliveryBody(b)).expect(
+      409,
+    );
 
     // Every message again changes nothing.
     const snapshot = async () => ({
@@ -722,9 +751,7 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     expect((denied.body as { message: string }).message).toBe(
       'Requires one of the roles: SYS_ADMIN, DOCK_OPERATOR',
     );
-    await post('/dock-tasks/confirm', operatorToken, {
-      routeId: b.pickupRoute.id,
-    }).expect(403);
+    await post('/dock-tasks/confirm', operatorToken, pickupBody(b)).expect(403);
     await assign(generateUlid(), managerToken).expect(403);
     expect(rabbit.publishEvent).not.toHaveBeenCalled();
     expect(await dockTaskModel.countDocuments()).toBe(0);
@@ -883,9 +910,7 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     expect((await itemNow(b.box1)).status).toBe('IN_TRANSIT');
 
     const b2 = await book();
-    await post('/dock-tasks/confirm', managerToken, {
-      routeId: b2.pickupRoute.id,
-    }).expect(503);
+    await post('/dock-tasks/confirm', managerToken, pickupBody(b2)).expect(503);
     expect(
       await dockTaskModel.countDocuments({ routeId: b2.pickupRoute.id }),
     ).toBe(0);
@@ -896,21 +921,19 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
 
     // Pickup: the first publish fails after the pair was created.
     rabbit.publishEvent.mockRejectedValueOnce(new Error('no confirm'));
-    const failed = await post('/dock-tasks/confirm', managerToken, {
-      routeId: b.pickupRoute.id,
-    }).expect(503);
+    const failed = await post(
+      '/dock-tasks/confirm',
+      managerToken,
+      pickupBody(b),
+    ).expect(503);
     expect((failed.body as { message: string }).message).toContain(
       'was not published',
     );
     expect(await dockTaskModel.countDocuments()).toBe(2);
-    await post('/dock-tasks/confirm', managerToken, {
-      routeId: b.pickupRoute.id,
-    }).expect(201);
+    await post('/dock-tasks/confirm', managerToken, pickupBody(b)).expect(201);
     expect(await dockTaskModel.countDocuments()).toBe(4);
     rabbit.queue = [];
-    await post('/dock-tasks/confirm', managerToken, {
-      routeId: b.pickupRoute.id,
-    }).expect(201);
+    await post('/dock-tasks/confirm', managerToken, pickupBody(b)).expect(201);
     await drain();
     expect((await itemNow(b.box1)).status).toBe('IN_TRANSIT');
     expect(await dockTaskModel.countDocuments()).toBe(4);
@@ -935,38 +958,46 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     expect((await itemNow(b.box1)).status).toBe('AT_DOCK');
   }, 30_000);
 
-  it('confirms a pickup or a delivery with one endpoint, by the store end of the route', async () => {
+  it('confirms a pickup or a delivery of a store stop, named by route, Location and type', async () => {
     const b = await book();
-    await http()
-      .post('/dock-tasks/confirm')
-      .send({ routeId: b.pickupRoute.id })
-      .expect(401);
-    await post('/dock-tasks/confirm', operatorToken, {
-      routeId: b.pickupRoute.id,
-    }).expect(403);
-    await post('/dock-tasks/confirm', adminToken, {
-      routeId: b.pickupRoute.id,
-    }).expect(403);
+    await http().post('/dock-tasks/confirm').send(pickupBody(b)).expect(401);
+    await post('/dock-tasks/confirm', operatorToken, pickupBody(b)).expect(403);
+    await post('/dock-tasks/confirm', adminToken, pickupBody(b)).expect(403);
 
-    // The dock–dock route has a cross-dock at both ends: there is nothing to confirm.
+    // The dock–dock route has a cross-dock at both stops: there is nothing to confirm.
     const none = await post('/dock-tasks/confirm', managerToken, {
       routeId: b.trunkRoute.id,
+      locationId: hanoiDockId,
+      type: 'PICKUP',
     }).expect(409);
     expect((none.body as { message: string }).message).toContain(
-      'no store at either end',
+      'is not a store',
     );
+    // A stop the route does not have, an unknown route, and a bad body.
     await post('/dock-tasks/confirm', managerToken, {
+      ...pickupBody(b),
+      type: 'DROPOFF',
+    }).expect(404);
+    await post('/dock-tasks/confirm', managerToken, {
+      ...pickupBody(b),
       routeId: generateUlid(),
     }).expect(404);
+    await post('/dock-tasks/confirm', managerToken, {
+      routeId: b.pickupRoute.id,
+    }).expect(400);
+    await post('/dock-tasks/confirm', managerToken, {
+      ...pickupBody(b),
+      type: 'TRANSIT',
+    }).expect(400);
     expect(await dockTaskModel.countDocuments()).toBe(0);
     expect(rabbit.publishEvent).not.toHaveBeenCalled();
 
-    // A store–dock route is a pickup (SYS_ADMIN may confirm too).
+    // A PICKUP stop at a store is a pickup (SYS_ADMIN may confirm too).
     const sysAdminToken = await tokenFor(moduleRef, UserRole.SYS_ADMIN);
     const pickup = (
-      await post('/dock-tasks/confirm', sysAdminToken, {
-        routeId: b.pickupRoute.id,
-      }).expect(201)
+      await post('/dock-tasks/confirm', sysAdminToken, pickupBody(b)).expect(
+        201,
+      )
     ).body as DockActionResponse;
     expect(pickup.pendingTasks).toHaveLength(4);
     expect(pickup.completedTasks).toEqual([]);
@@ -1008,11 +1039,13 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     await pickedUp(b);
     rabbit.publishEvent.mockClear();
 
-    const response = await post('/dock-tasks/confirm', managerToken, {
-      routeId: b.dropoffRoute.id,
-    }).expect(409);
+    const response = await post(
+      '/dock-tasks/confirm',
+      managerToken,
+      deliveryBody(b),
+    ).expect(409);
     expect((response.body as { message: string }).message).toContain(
-      'must be IN_TRANSIT on this leg',
+      'must be IN_TRANSIT on its leg',
     );
     expect(
       await dockTaskModel.countDocuments({ routeId: b.dropoffRoute.id }),
@@ -1022,20 +1055,118 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
 
   it('does not duplicate anything when a pickup is repeated, and refuses it once handled', async () => {
     const b = await book();
-    await post('/dock-tasks/confirm', managerToken, {
-      routeId: b.pickupRoute.id,
-    }).expect(201);
+    await post('/dock-tasks/confirm', managerToken, pickupBody(b)).expect(201);
     // Before the consumer ran, the items are still CREATED: the repeat publishes again
     // but creates no second pair.
-    await post('/dock-tasks/confirm', managerToken, {
-      routeId: b.pickupRoute.id,
-    }).expect(201);
+    await post('/dock-tasks/confirm', managerToken, pickupBody(b)).expect(201);
     expect(await dockTaskModel.countDocuments()).toBe(4);
     await drain();
     expect((await itemNow(b.box1)).status).toBe('IN_TRANSIT');
     expect(await dockTaskModel.countDocuments()).toBe(4);
-    await post('/dock-tasks/confirm', managerToken, {
-      routeId: b.pickupRoute.id,
-    }).expect(409);
+    await post('/dock-tasks/confirm', managerToken, pickupBody(b)).expect(409);
   });
+
+  it('does not block scans at a stop the operator marked FAILED', async () => {
+    const b = await book();
+    await pickedUp(b);
+    const barcode1 = await labeled(b.box1, b.pickupRoute.id, hanoiDockId);
+    const barcode2 = await labeled(b.box2, b.pickupRoute.id, hanoiDockId);
+
+    // The dock stop is failed by hand: the route has a result at every stop.
+    const failed = await http()
+      .put(`/routes/${b.pickupRoute.id}`)
+      .set('Authorization', bearer(managerToken))
+      .send({ failStops: [{ type: 'DROPOFF', locationId: hanoiDockId }] })
+      .expect(200);
+    expect((failed.body as { route: { status: string } }).route.status).toBe(
+      'COMPLETED',
+    );
+
+    // Scans and photos still work, and the items still move; the stop stays FAILED.
+    await handle(b.box1, b.pickupRoute.id, hanoiDockId, barcode1);
+    await handle(b.box2, b.pickupRoute.id, hanoiDockId, barcode2);
+    expect((await itemNow(b.box1)).status).toBe('AT_DOCK');
+    expect((await itemNow(b.box2)).status).toBe('AT_DOCK');
+    const route = await routeNow(b.pickupRoute.id);
+    expect(stopStatuses(route)).toEqual(['COMPLETED', 'FAILED']);
+    expect(route.status).toBe('COMPLETED');
+    expect(
+      route.stops[1].statusChangeLog.map((entry) => Object.keys(entry)[0]),
+    ).toEqual(['pending', 'failed']);
+    expect((await shipmentNow(b.legs.leg1)).status).toBe('AT_DOCK');
+  }, 30_000);
+
+  it('carries the legs of two bookings on one route: a shared stop completes only when all its items are done', async () => {
+    const b1 = await book();
+    const b2 = await book();
+
+    // Put the dock–dock leg of booking 2 onto the dock–dock route of booking 1.
+    const merged = (
+      await http()
+        .put(`/routes/${b1.trunkRoute.id}`)
+        .set('Authorization', bearer(managerToken))
+        .send({ addShipmentIds: [b2.legs.leg2] })
+        .expect(200)
+    ).body as {
+      route: { id: string; shipmentIds: string[]; stops: unknown[] };
+    };
+    expect(merged.route.shipmentIds).toEqual([b1.legs.leg2, b2.legs.leg2]);
+    expect(merged.route.stops).toHaveLength(2);
+    expect((await routeNow(b2.trunkRoute.id)).deletedAt).not.toBeNull();
+    const trunkId = b1.trunkRoute.id;
+
+    // Both bookings go to dock A'; every item is scanned in there.
+    await pickedUp(b1);
+    await pickedUp(b2);
+    const boxes = [
+      { box: b1.box1, route: b1.pickupRoute.id },
+      { box: b1.box2, route: b1.pickupRoute.id },
+      { box: b2.box1, route: b2.pickupRoute.id },
+      { box: b2.box2, route: b2.pickupRoute.id },
+    ];
+    const barcodes = new Map<string, string>();
+    for (const { box, route } of boxes) {
+      barcodes.set(box, await labeled(box, route, hanoiDockId));
+      await handle(box, route, hanoiDockId, barcodes.get(box)!);
+    }
+    // The next pairs were created on the shared route, one per item.
+    for (const { box } of boxes) {
+      expect((await pair(box, trunkId, hanoiDockId)).count).toBe(2);
+    }
+
+    // Load at A': the PICKUP stop is PROCESSING until the fourth item is out.
+    for (const [index, { box }] of boxes.entries()) {
+      await handle(box, trunkId, hanoiDockId, barcodes.get(box)!);
+      const route = await routeNow(trunkId);
+      expect(route.stops[0].status).toBe(
+        index === boxes.length - 1 ? 'COMPLETED' : 'PROCESSING',
+      );
+      expect(route.stops[1].status).toBe('PENDING');
+    }
+    expect((await itemNow(b2.box2)).currentLegId).toBe(b2.legs.leg2);
+    expect((await shipmentNow(b1.legs.leg2)).status).toBe('IN_TRANSIT');
+    expect((await shipmentNow(b2.legs.leg2)).status).toBe('IN_TRANSIT');
+
+    // Unload at B': the DROPOFF stop completes with the last item, and so does the route.
+    for (const [index, { box }] of boxes.entries()) {
+      await handle(box, trunkId, hcmcDockId, barcodes.get(box)!);
+      const route = await routeNow(trunkId);
+      expect(route.stops[1].status).toBe(
+        index === boxes.length - 1 ? 'COMPLETED' : 'PROCESSING',
+      );
+      expect(route.status).toBe(
+        index === boxes.length - 1 ? 'COMPLETED' : 'IN_PROGRESS',
+      );
+    }
+    const done = await routeNow(trunkId);
+    expect(logKeys(done)).toEqual(['planned', 'inProgress', 'completed']);
+    expect(done.stops.map((stop) => logKeys(stop))).toEqual([
+      ['pending', 'processing', 'completed'],
+      ['pending', 'processing', 'completed'],
+    ]);
+    for (const b of [b1, b2]) {
+      expect((await shipmentNow(b.legs.leg2)).status).toBe('AT_DOCK');
+      expect((await shipmentNow(b.root.id)).status).toBe('AT_DOCK');
+    }
+  }, 120_000);
 });
