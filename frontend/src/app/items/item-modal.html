@@ -1,0 +1,67 @@
+<dialog #dialog class="item-modal" (click)="onClick($event)" (close)="modal.close()">
+  @if (modal.itemId()) {
+    <div class="item-modal-body">
+      @let current = state();
+      @if (current === null || current.status === 'loading') {
+        <p class="muted">Loading…</p>
+      } @else if (current.status === 'error') {
+        <p class="error">{{ current.message }}</p>
+      } @else {
+        @let item = current.data.item;
+        <p class="line head">
+          <span class="key">{{ item.itemCode }}</span>
+          <span class="status" [attr.data-status]="item.status">{{ item.status }}</span>
+        </p>
+        <p class="line">
+          <a [routerLink]="['/shipments', item.shipmentId]" (click)="modal.close()">{{
+            item.shipmentCode
+          }}</a>
+          · {{ item.description ?? 'No description' }} · {{ item.itemUnit }} ·
+          {{ item.weight ?? '–' }} {{ item.weightUnit }}
+        </p>
+        <p class="line">
+          <span class="id">{{ item.barcode ?? 'No barcode' }}</span>
+          @if (item.currentLocation) {
+            · at {{ item.currentLocation.name }}
+          }
+        </p>
+
+        <p class="label">Legs</p>
+        @for (leg of current.data.legs; track leg.id) {
+          <p class="line">
+            <span class="key">{{ leg.code }}</span>
+            <span class="status" [attr.data-status]="leg.status">{{ leg.status }}</span>
+            @if (leg.routeId) {
+              <a [routerLink]="['/routes', leg.routeId]" (click)="modal.close()">{{
+                leg.routeNumber
+              }}</a>
+              ·
+            }
+            {{ leg.from.name }} → {{ leg.to.name }}
+          </p>
+        }
+
+        <p class="label">Timeline</p>
+        @for (event of current.data.events; track $index) {
+          <p class="line">
+            {{ whenLabel(event.at) }} · <span class="key">{{ eventLabel(event.type) }}</span>
+            @if (event.location) {
+              · {{ event.location.name }}
+            }
+            @if (event.performedBy) {
+              · {{ event.performedBy.name ?? event.performedBy.id }}
+            }
+            @if (event.note) {
+              · “{{ event.note }}”
+            }
+          </p>
+        } @empty {
+          <p class="line muted">Nothing has happened yet.</p>
+        }
+      }
+      <button type="button" class="item-modal-close" aria-label="Close" (click)="modal.close()">
+        ×
+      </button>
+    </div>
+  }
+</dialog>

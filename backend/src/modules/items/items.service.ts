@@ -94,7 +94,8 @@ export class ItemsService {
    *
    * - pickup and scan-out: the item is `CREATED` or `AT_DOCK` at the event's Location;
    * - scan-in and delivery: the item is `IN_TRANSIT` on the event's leg;
-   * - missing: the item is not `DELIVERED`.
+   * - missing: the item is not `DELIVERED`;
+   * - found: the item is `EXCEPTION`; it becomes `AT_DOCK` at the event's Location.
    */
   async applyHandled(event: ItemActionEvent): Promise<void> {
     const { expected, changes, leavesLeg } = transitionOf(event);
@@ -297,6 +298,15 @@ function transitionOf(event: ItemActionEvent): {
         },
         changes: {
           status: ItemStatus.DELIVERED,
+          currentLocationId: event.locationId,
+        },
+        leavesLeg: true,
+      };
+    case DockEventType.FOUND:
+      return {
+        expected: { status: ItemStatus.EXCEPTION },
+        changes: {
+          status: ItemStatus.AT_DOCK,
           currentLocationId: event.locationId,
         },
         leavesLeg: true,

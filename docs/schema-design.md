@@ -255,7 +255,7 @@ A segment is listed on exactly two stops: the `PICKUP` stop at its delivery poin
 | --- | --- | --- | --- | --- |
 | `id` | `String` | yes | `generateUlid()` | common `id` convention |
 | `taskNumber` | `String` | yes | | unique, trimmed, `<nnnn>-MMYY` |
-| `itemId` | `String` (ULID) → `Item` | yes | | exactly one item per task. With `routeId` and `locationId` it is the key of a scan task and its `PHOTO` task (the pair): one pair per key |
+| `itemId` | `String` (ULID) → `Item` | yes | | exactly one item per task. With `routeId`, `locationId`, and `shipmentId` it is the key of a scan task and its `PHOTO` task (the pair): one pair per key, not counting tasks closed by mark-missing |
 | `shipmentId` | `String` (ULID) → `Shipment` | yes | | |
 | `routeId` | `String` (ULID) → `Route` | yes | | |
 | `locationId` | `String` (ULID) → `Location` | yes | | where the action happens |
@@ -265,7 +265,7 @@ A segment is listed on exactly two stops: the `PICKUP` stop at its delivery poin
 | `status` | `DockTaskStatus` | yes | `PENDING` | `PENDING`, `IN_PROGRESS`, `COMPLETED`, `FAILED`, `CANCELLED` |
 | `performedBy` | `String` (ULID) → `User` | no | `null` | |
 | `completedAt` | `Date` | no | `null` | |
-| `metadata` | `Mixed` | no | | `reason` on the tasks of mark-missing; `podPath` on a `PHOTO` task ([`scanning-flows.md`](./scanning-flows.md)) |
+| `metadata` | `Mixed` | no | | `reason` on the tasks of mark-missing; `podPath` on a `PHOTO` task; `foundAt`, `foundBy`, `foundNote` on the `EXCEPTION` task of an item that was found again ([`scanning-flows.md`](./scanning-flows.md)) |
 | `errorCode` | `String` | no | | trimmed |
 | `errorMessage` | `String` | no | | trimmed |
 

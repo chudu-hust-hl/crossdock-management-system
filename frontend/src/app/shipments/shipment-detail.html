@@ -133,7 +133,7 @@
         @let editing = isEditingItem(item.id);
         <li class="row">
           <div class="row-main">
-            <span class="key">{{ item.itemCode }}</span>
+            <button class="key" [appItemLink]="item.id">{{ item.itemCode }}</button>
             <span class="status" [attr.data-status]="item.status">{{ item.status }}</span>
             @if (!editing) {
               <span class="sub">
@@ -276,7 +276,7 @@
               </span>
               <span class="sub">
                 @for (row of snapshotOf(route, leg.id); track row.itemId; let last = $last) {
-                  {{ row.itemCode }}
+                  <button [appItemLink]="row.itemId">{{ row.itemCode }}</button>
                   @if (row.barcode) {
                     <span class="id"> {{ row.barcode }}</span>
                   }

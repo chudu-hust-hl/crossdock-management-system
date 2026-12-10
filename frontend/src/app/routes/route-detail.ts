@@ -26,6 +26,7 @@ import { load, LOADING } from '../api/load-state';
 import { Session } from '../auth/session';
 import { logLines, whenLabel } from '../shared/status-log';
 import { windowLabel } from '../shared/time-window';
+import { ItemLink } from '../items/item-modal';
 
 /** Who may change a route and confirm a store stop; the same roles the API accepts. */
 const CAN_MANAGE: readonly UserRole[] = ['SYS_ADMIN', 'DOCK_MANAGER'];
@@ -42,7 +43,7 @@ interface SnapshotGroup {
 
 @Component({
   selector: 'app-route-detail',
-  imports: [RouterLink],
+  imports: [ItemLink, RouterLink],
   templateUrl: './route-detail.html',
   host: { class: 'soft' },
 })

@@ -813,6 +813,91 @@ describe('DockWork', () => {
     flushReload('PROCESSING', pendingRows().slice(2));
   });
 
+  /** Item 1 was marked missing here: its pair is closed and an EXCEPTION task is open. */
+  function missingRows(): DockTaskRow[] {
+    const closed = { status: 'COMPLETED' as const, metadata: { reason: 'MISSING' } };
+    const base = { itemId: ITEM_1, itemCode: 'T-0001-1126', barcode: 'BC-1' };
+    return [
+      taskRow({ ...base, ...closed, id: TASK_1 }),
+      taskRow({ ...base, ...closed, id: PHOTO_1, type: 'PHOTO' }),
+      taskRow({ ...base, ...closed, id: '01EXCEPTION000000000000000', type: 'EXCEPTION' }),
+    ];
+  }
+
+  it('shows Found for an item marked missing here and sends it; its new pair then replaces Missing', async () => {
+    signIn('DOCK_OPERATOR');
+    const harness = await RouterTestingHarness.create();
+    await harness.navigateByUrl(`/docks/${DOCK}/routes/${ROUTE}`);
+    flushWork();
+    flushTasks(missingRows());
+    await settle(harness);
+
+    expect(root(harness).querySelector('[data-kind="missing"]')).not.toBeNull();
+    expect(liveTiles(harness, 'Scan in')).toHaveLength(0);
+    button(harness, 'Found')?.click();
+    const posted = http.expectOne(`${API}/dock-tasks/found`);
+    expect(posted.request.method).toBe('POST');
+    expect(posted.request.body).toEqual({ routeId: ROUTE, locationId: DOCK, itemId: ITEM_1 });
+    posted.flush({ completedTasks: [], pendingTasks: [] }, { status: 201, statusText: 'Created' });
+    await settle(harness);
+
+    // The API resolved the EXCEPTION task and created a new pair next to the closed one.
+    const resolved = missingRows();
+    resolved[2] = {
+      ...resolved[2],
+      metadata: { reason: 'MISSING', foundAt: '2026-11-18T01:00:00Z' },
+    };
+    flushReload(
+      'PROCESSING',
+      pairRows({
+        scanId: 'NEWSCAN',
+        photoId: 'NEWPHOTO',
+        itemId: ITEM_1,
+        itemCode: 'T-0001-1126',
+        barcode: 'BC-1',
+      }),
+      resolved,
+    );
+    await settle(harness);
+
+    expect(root(harness).querySelector('[data-kind="missing"]')).toBeNull();
+    expect(liveTiles(harness, 'Scan in')).toHaveLength(1);
+    expect(button(harness, 'Found')).toBeUndefined();
+  });
+
+  it('shows the error and keeps Found when the API refuses', async () => {
+    signIn('DOCK_OPERATOR');
+    const harness = await RouterTestingHarness.create();
+    await harness.navigateByUrl(`/docks/${DOCK}/routes/${ROUTE}`);
+    flushWork();
+    flushTasks(missingRows());
+    await settle(harness);
+
+    button(harness, 'Found')?.click();
+    http
+      .expectOne(`${API}/dock-tasks/found`)
+      .flush(
+        { message: 'Item T-0001-1126 is not EXCEPTION' },
+        { status: 409, statusText: 'Conflict' },
+      );
+    await settle(harness);
+
+    expect(root(harness).textContent).toContain('Item T-0001-1126 is not EXCEPTION');
+    expect(button(harness, 'Found')).toBeDefined();
+  });
+
+  it('does not offer Found to a dock manager', async () => {
+    signIn('DOCK_MANAGER');
+    const harness = await RouterTestingHarness.create();
+    await harness.navigateByUrl(`/docks/${DOCK}/routes/${ROUTE}`);
+    flushWork();
+    flushTasks(missingRows());
+    await settle(harness);
+
+    expect(root(harness).querySelector('[data-kind="missing"]')).not.toBeNull();
+    expect(button(harness, 'Found')).toBeUndefined();
+  });
+
   it('stops the camera when the page is left', async () => {
     const harness = await openWork('DOCK_OPERATOR');
     camera.stop.mockClear();

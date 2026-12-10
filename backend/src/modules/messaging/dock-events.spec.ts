@@ -35,6 +35,21 @@ describe('dock events', () => {
     ).toThrow('Not a dock event');
   });
 
+  it('reads a found event, which needs the missing task that it resolves', () => {
+    const event = {
+      action: DockEventType.FOUND,
+      taskId: generateUlid(),
+      itemId: generateUlid(),
+      routeId: generateUlid(),
+      locationId: generateUlid(),
+      legId: generateUlid(),
+    };
+    expect(parseItemAction(body(event)).action).toBe(DockEventType.FOUND);
+    expect(() => parseItemAction(body({ ...event, taskId: null }))).toThrow(
+      'Not a dock event',
+    );
+  });
+
   it('reads a pickup or delivery event without a task', () => {
     const event = {
       action: DockEventType.MANUAL_PICKUP,

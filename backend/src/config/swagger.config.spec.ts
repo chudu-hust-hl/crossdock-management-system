@@ -7,6 +7,7 @@ import { AuthController } from '../modules/auth/auth.controller';
 import { AuthService } from '../modules/auth/auth.service';
 import { DockTasksController } from '../modules/dock-tasks/dock-tasks.controller';
 import { DockTasksService } from '../modules/dock-tasks/dock-tasks.service';
+import { ItemHistoryService } from '../modules/dock-tasks/item-history.service';
 import { LocationsController } from '../modules/locations/locations.controller';
 import { LocationsService } from '../modules/locations/locations.service';
 import { RoutesController } from '../modules/routes/routes.controller';
@@ -39,6 +40,7 @@ describe('Swagger document', () => {
       ],
       providers: [
         { provide: DockTasksService, useValue: {} },
+        { provide: ItemHistoryService, useValue: {} },
         { provide: AuthService, useValue: {} },
         { provide: UsersService, useValue: {} },
         { provide: JwtService, useValue: {} },
@@ -64,6 +66,8 @@ describe('Swagger document', () => {
       '/dock-tasks',
       '/dock-tasks/barcode',
       '/dock-tasks/confirm',
+      '/dock-tasks/found',
+      '/dock-tasks/history',
       '/dock-tasks/missing',
       '/dock-tasks/photo',
       '/dock-tasks/scan',
@@ -204,12 +208,14 @@ describe('Swagger document', () => {
       .sort();
     expect(secured).toEqual([
       'GET /dock-tasks',
+      'GET /dock-tasks/history',
       'GET /shipments/book/imports/{id}',
       'GET /shipments/book/template',
       'GET /users',
       'GET /users/{id}',
       'POST /dock-tasks/barcode',
       'POST /dock-tasks/confirm',
+      'POST /dock-tasks/found',
       'POST /dock-tasks/missing',
       'POST /dock-tasks/photo',
       'POST /dock-tasks/scan',
@@ -330,7 +336,7 @@ describe('Swagger document', () => {
       $ref: '#/components/schemas/DockActionResponse',
     };
 
-    for (const action of ['confirm', 'missing']) {
+    for (const action of ['confirm', 'found', 'missing']) {
       const path = `/dock-tasks/${action}`;
       expect([path, responses(path, 'post')]).toEqual([
         path,
@@ -370,7 +376,42 @@ describe('Swagger document', () => {
       '403',
       '404',
     ]);
-    for (const action of ['confirm', 'scan', 'photo', 'missing']) {
+    expect(responses('/dock-tasks/history', 'get')).toEqual([
+      '200',
+      '400',
+      '401',
+      '403',
+      '404',
+    ]);
+    const history = document.paths['/dock-tasks/history'].get!;
+    expect(
+      (history.parameters as { name: string; required: boolean }[]).map((p) => [
+        p.name,
+        p.required,
+      ]),
+    ).toEqual([['itemId', true]]);
+    expect(
+      (
+        history.responses['200'] as {
+          content: Record<string, { schema: unknown }>;
+        }
+      ).content['application/json'].schema,
+    ).toEqual({ $ref: '#/components/schemas/ItemHistoryResponse' });
+    expect(schema('ItemHistoryResponse').required).toEqual([
+      'item',
+      'legs',
+      'events',
+    ]);
+    expect(schema('ItemHistoryEventType').enum).toEqual([
+      'PICKED_UP',
+      'SCANNED_IN',
+      'SCANNED_OUT',
+      'PHOTO',
+      'MISSING',
+      'FOUND',
+      'DELIVERED',
+    ]);
+    for (const action of ['confirm', 'scan', 'photo', 'found', 'missing']) {
       const created = document.paths[`/dock-tasks/${action}`].post!.responses[
         '201'
       ] as {

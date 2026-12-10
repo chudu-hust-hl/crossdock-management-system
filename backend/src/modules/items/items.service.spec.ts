@@ -97,6 +97,18 @@ describe('ItemsService.applyHandled', () => {
     expect(write().unset).toBeUndefined();
   });
 
+  it('writes a found item back to AT_DOCK at the dock, only from EXCEPTION', async () => {
+    const found = event(DockEventType.FOUND);
+    await service.applyHandled(found);
+
+    expect(write().filter).toMatchObject({ status: ItemStatus.EXCEPTION });
+    expect(write().set).toEqual({
+      status: ItemStatus.AT_DOCK,
+      currentLocationId: found.locationId,
+    });
+    expect(write().unset).toEqual({ currentLegId: 1 });
+  });
+
   it('does nothing when the item is already past the action', async () => {
     updateOne.mockReturnValue({
       exec: () => Promise.resolve({ matchedCount: 0 }),

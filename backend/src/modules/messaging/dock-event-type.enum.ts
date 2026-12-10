@@ -8,4 +8,5 @@ export enum DockEventType {
   MANUAL_PICKUP = 'MANUAL_PICKUP',
   MANUAL_DELIVERY = 'MANUAL_DELIVERY',
   MISSING = 'MISSING',
+  FOUND = 'FOUND',
 }

@@ -34,6 +34,7 @@ import { Roles } from '../auth/roles.decorator';
 import { UserRole } from '../users/enums/user-role.enum';
 import type { AuthenticatedUser } from '../users/users.service';
 import { DockTasksService } from './dock-tasks.service';
+import { ItemHistoryService } from './item-history.service';
 import { AssignBarcodeDto } from './dto/assign-barcode.dto';
 import {
   BarcodeResponse,
@@ -42,7 +43,10 @@ import {
   toDockActionResponse,
   toDockTaskRowResponse,
 } from './dto/dock-task-response.dto';
+import { ItemHistoryQueryDto } from './dto/item-history-query.dto';
+import { ItemHistoryResponse } from './dto/item-history-response.dto';
 import { ListDockTasksQueryDto } from './dto/list-dock-tasks-query.dto';
+import { FoundItemDto } from './dto/found-item.dto';
 import { MarkMissingDto } from './dto/mark-missing.dto';
 import { PhotoDto, PhotoFormDto } from './dto/photo.dto';
 import type { UploadedPhoto } from './dto/photo.dto';
@@ -71,7 +75,10 @@ const ACTION_RESULT =
 @Controller('dock-tasks')
 @UseGuards(AuthGuard)
 export class DockTasksController {
-  constructor(private readonly dockTasksService: DockTasksService) {}
+  constructor(
+    private readonly dockTasksService: DockTasksService,
+    private readonly itemHistoryService: ItemHistoryService,
+  ) {}
 
   @Post('confirm')
   @Roles(UserRole.SYS_ADMIN, UserRole.DOCK_MANAGER)
@@ -273,6 +280,46 @@ export class DockTasksController {
     );
   }
 
+  @Post('found')
+  @Roles(UserRole.SYS_ADMIN, UserRole.DOCK_MANAGER, UserRole.DOCK_OPERATOR)
+  @ApiOperation({
+    summary: 'An item marked missing at a dock is found again',
+    description:
+      'The item must be EXCEPTION and have a missing task at that stop of the route. The ' +
+      'missing task is resolved (`metadata.foundAt`), the item goes back to AT_DOCK at the ' +
+      'dock and its scan and photo tasks are made again: when it was missing on arrival, ' +
+      'the scan-out pair of the next leg; when it was missing as it was about to leave, a ' +
+      'new scan-out pair of the same leg. Publishes `dock.item.handled` with action FOUND. ' +
+      'A repeated request after a `503` only publishes again.',
+  })
+  @ApiCreatedResponse({ type: DockActionResponse, description: ACTION_RESULT })
+  @ApiBadRequestResponse({
+    type: ErrorResponseDto,
+    description: 'An id is not a ULID, or the note is too long.',
+  })
+  @ApiUnauthorizedResponse(UNAUTHORIZED)
+  @ApiForbiddenResponse({
+    type: ErrorResponseDto,
+    description:
+      'The caller is not a SYS_ADMIN, a DOCK_MANAGER, or a DOCK_OPERATOR.',
+  })
+  @ApiNotFoundResponse({
+    type: ErrorResponseDto,
+    description:
+      'No such route, the Location is not one of its stops, the item is not on it, or it was not marked missing there.',
+  })
+  @ApiConflictResponse({
+    type: ErrorResponseDto,
+    description: 'The Location is not a dock, or the item is not EXCEPTION.',
+  })
+  @ApiServiceUnavailableResponse(NOT_PUBLISHED)
+  async found(
+    @Body() dto: FoundItemDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<DockActionResponse> {
+    return toDockActionResponse(await this.dockTasksService.found(dto, user));
+  }
+
   @Get()
   @Roles(UserRole.SYS_ADMIN, UserRole.DOCK_MANAGER, UserRole.DOCK_OPERATOR)
   @ApiOperation({
@@ -303,5 +350,35 @@ export class DockTasksController {
   ): Promise<DockTaskRowResponse[]> {
     const rows = await this.dockTasksService.findTasks(query);
     return rows.map((row) => toDockTaskRowResponse(row));
+  }
+
+  @Get('history')
+  @Roles(UserRole.SYS_ADMIN, UserRole.DOCK_MANAGER, UserRole.DOCK_OPERATOR)
+  @ApiOperation({
+    summary: 'The history of one item',
+    description:
+      'The item, the legs that carry it, and what happened to it, oldest first: pickup ' +
+      'and delivery at a store (read from the completed stop), scan in, scan out and photo ' +
+      'at a dock, missing and found again. A pair closed by "mark missing" is not an event.',
+  })
+  @ApiOkResponse({ type: ItemHistoryResponse })
+  @ApiBadRequestResponse({
+    type: ErrorResponseDto,
+    description: '`itemId` is missing or not a ULID.',
+  })
+  @ApiUnauthorizedResponse(UNAUTHORIZED)
+  @ApiForbiddenResponse({
+    type: ErrorResponseDto,
+    description:
+      'The caller is not a SYS_ADMIN, a DOCK_MANAGER or a DOCK_OPERATOR.',
+  })
+  @ApiNotFoundResponse({
+    type: ErrorResponseDto,
+    description: 'No such item.',
+  })
+  findHistory(
+    @Query() query: ItemHistoryQueryDto,
+  ): Promise<ItemHistoryResponse> {
+    return this.itemHistoryService.find(query);
   }
 }

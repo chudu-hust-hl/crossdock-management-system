@@ -197,6 +197,8 @@ export interface DockTaskRow {
   itemUnit: string | null;
   weight: number | null;
   weightUnit: string | null;
+  /** `reason: 'MISSING'` marks a task closed by "mark missing"; `foundAt` marks a resolved EXCEPTION task. */
+  metadata?: { reason?: string; foundAt?: string };
 }
 
 /** `DockTaskResponse`: the fields the work page reads. */
@@ -236,6 +238,14 @@ export interface MarkMissingRequest {
   locationId: string;
   itemId: string;
   note: string;
+}
+
+/** Body of `POST /dock-tasks/found`: the item marked missing at this stop is back at the dock. */
+export interface FoundItemRequest {
+  routeId: string;
+  locationId: string;
+  itemId: string;
+  note?: string;
 }
 
 /** Body of `POST /dock-tasks/scan`: the scan task and the barcode read for it. */
@@ -441,4 +451,58 @@ export interface ItemUpdate {
   weight: number;
   weightUnit: WeightUnit;
   dimensions?: Dimensions;
+}
+
+export const ITEM_EVENT_TYPES = [
+  'PICKED_UP',
+  'SCANNED_IN',
+  'SCANNED_OUT',
+  'PHOTO',
+  'MISSING',
+  'FOUND',
+  'DELIVERED',
+] as const;
+export type ItemEventType = (typeof ITEM_EVENT_TYPES)[number];
+
+/** A place as the item page names it. */
+export interface PlaceRef {
+  id: string;
+  name: string;
+}
+
+/** `ItemHistoryResponse`: one item, the legs that carry it, and what happened to it. */
+export interface ItemHistory {
+  item: {
+    id: string;
+    itemCode: string;
+    barcode: string | null;
+    description: string | null;
+    itemUnit: string;
+    weight: number | null;
+    weightUnit: string | null;
+    status: 'CREATED' | 'IN_TRANSIT' | 'AT_DOCK' | 'DELIVERED' | 'EXCEPTION';
+    currentLocation: PlaceRef | null;
+    currentLegId: string | null;
+    shipmentId: string;
+    shipmentCode: string;
+  };
+  legs: {
+    id: string;
+    code: string;
+    status: string;
+    routeId: string | null;
+    routeNumber: string | null;
+    from: PlaceRef;
+    to: PlaceRef;
+  }[];
+  events: {
+    at: string;
+    type: ItemEventType;
+    location: PlaceRef | null;
+    routeId: string;
+    routeNumber: string;
+    legCode: string | null;
+    performedBy: { id: string; name: string | null } | null;
+    note: string | null;
+  }[];
 }

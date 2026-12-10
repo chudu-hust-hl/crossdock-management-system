@@ -158,10 +158,12 @@ Who may call an endpoint:
 | `POST /users`, `GET /users`, `GET /users/:id`, `PUT /users/:id` | `SYS_ADMIN` |
 | `POST /dock-tasks/confirm` | `SYS_ADMIN` or `DOCK_MANAGER`. JSON `{ routeId, locationId, type }`: manual pickup at a `PICKUP` stop that is a store, or manual delivery at a `DROPOFF` stop that is a store. |
 | `POST /dock-tasks/missing` | `SYS_ADMIN`, `DOCK_MANAGER`, or `DOCK_OPERATOR` |
+| `POST /dock-tasks/found` | `SYS_ADMIN` or `DOCK_OPERATOR`. JSON `{ routeId, locationId, itemId, note? }`. An item marked missing at a dock is found again: it becomes `AT_DOCK` there and its next scan pair is created ([`scanning-flows.md` §4.8](./scanning-flows.md#48-found-again-at-a-dock)). |
 | `POST /dock-tasks/barcode` | `SYS_ADMIN` or `DOCK_OPERATOR`. Assigns `barcode` once, on a pending scan-in whose item has none. A second call returns the existing value and writes nothing ([`scanning-flows.md` §4.2](./scanning-flows.md#42-scan-in-at-a-dock)). |
 | `POST /dock-tasks/scan` | `SYS_ADMIN` or `DOCK_OPERATOR`. JSON `{ taskId, barcode }`. Completes the scan task; the item does not change until its photo task is also completed ([`scanning-flows.md` §4.2](./scanning-flows.md#42-scan-in-at-a-dock)). |
 | `POST /dock-tasks/photo` | `SYS_ADMIN` or `DOCK_OPERATOR`. Multipart `{ taskId, photo }` with the id of the `PHOTO` task. Completes that task. When both tasks of the pair are completed, the same request creates the next pair and publishes one message; one consumer then lets the items, routes, and shipments services update their status ([`scanning-flows.md` §4.6](./scanning-flows.md#46-photograph-an-item)). |
 | `GET /dock-tasks` | `SYS_ADMIN`, `DOCK_MANAGER`, or `DOCK_OPERATOR` |
+| `GET /dock-tasks/history?itemId=` | `SYS_ADMIN`, `DOCK_MANAGER`, or `DOCK_OPERATOR`. The item, its legs, and its events read from its DockTasks and its store stops ([`scanning-flows.md` §12](./scanning-flows.md#12-dock-desk)). |
 | `GET /routes`, `GET /routes/:id` | Anyone, no token. `GET /routes` lists routes; `stopLocationId` with an optional `stopType` gives the routes that have a stop at one Location (of that type), with the status and the pending task count of each stop ([`scanning-flows.md` §12](./scanning-flows.md#12-dock-desk)). |
 | `PUT /routes/:id` | `SYS_ADMIN` or `DOCK_MANAGER`. Moves legs onto or off the route, reorders its stops, or marks stops `FAILED` ([`business-workflows.md` §5](./business-workflows.md#5-routing)). |
 
@@ -190,7 +192,9 @@ Content (implemented):
 - `metadata`
 - `createdAt`, `updatedAt`
 
-The Item stores its current state only. Its movement history comes from DockTask records, not from fields on the Item.
+The Item stores its current state only. Its movement history comes from DockTask records (and, for the manual pickup and delivery at a store, from the `statusChangeLog` of the store stops), not from fields on the Item; `GET /dock-tasks/history` reads it.
+
+`EXCEPTION` is not final. An item marked missing at a dock (`MISSING`) can be found again there (`FOUND`) and goes back to `AT_DOCK` at that dock ([`scanning-flows.md` §4.8](./scanning-flows.md#48-found-again-at-a-dock)). The dock events are `SCAN_INBOUND`, `SCAN_OUTBOUND`, `MANUAL_PICKUP`, `MANUAL_DELIVERY`, `MISSING`, and `FOUND`.
 
 ### 4.4 Shipment
 
@@ -294,7 +298,7 @@ A **multi-stop route** is the general case: a route has many stops and unrelated
 
 One operational action on **one** item. It is not a bulk task containing many items.
 
-To inbound or outbound one item at a dock, two tasks are created together, both `PENDING`: a scan task (`SCAN_INBOUND` or `SCAN_OUTBOUND`) and a `PHOTO` task. They are a **pair**, identified by the same `itemId`, `routeId`, and `locationId`; there is one pair per key, and no field links them. They may be completed in either order, and the item changes only when both are `COMPLETED`; the request that completes the second one creates the next pair and publishes the action. Manual pickup and delivery at a store are not scans and write no task. A missing item writes one `COMPLETED` `EXCEPTION` task and is complete alone ([`scanning-flows.md`](./scanning-flows.md)).
+To inbound or outbound one item at a dock, two tasks are created together, both `PENDING`: a scan task (`SCAN_INBOUND` or `SCAN_OUTBOUND`) and a `PHOTO` task. They are a **pair**, identified by the same `itemId`, `routeId`, `locationId`, and leg (`shipmentId`); there is one pair per key, and no field links them. A pair closed by mark-missing is ignored when the pair of a found item is created ([`scanning-flows.md` §4.8](./scanning-flows.md#48-found-again-at-a-dock)). They may be completed in either order, and the item changes only when both are `COMPLETED`; the request that completes the second one creates the next pair and publishes the action. Manual pickup and delivery at a store are not scans and write no task. A missing item writes one `COMPLETED` `EXCEPTION` task and is complete alone ([`scanning-flows.md`](./scanning-flows.md)).
 
 Content (implemented):
 
@@ -306,7 +310,7 @@ Content (implemented):
 - `status`: `PENDING`, `IN_PROGRESS`, `COMPLETED`, `FAILED`, `CANCELLED`
 - `performedBy` — User reference; nullable
 - `completedAt`; nullable
-- `metadata`
+- `metadata` (`reason` on tasks closed by mark-missing; `foundAt`, `foundBy`, `foundNote` on a missing task whose item was found again)
 - `errorCode`, `errorMessage`
 - `createdAt`, `updatedAt`
 
