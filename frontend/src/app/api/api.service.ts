@@ -9,6 +9,8 @@ import {
   DockActionResult,
   MarkMissingRequest,
   DockTaskRow,
+  FoundItemRequest,
+  ItemHistory,
   Location,
   LoginResponse,
   Page,
@@ -107,6 +109,18 @@ export class ApiService {
   /** Marks one item missing. A photo is not required. */
   markMissing(body: MarkMissingRequest): Observable<DockActionResult> {
     return this.http.post<DockActionResult>(`${this.baseUrl}/dock-tasks/missing`, body);
+  }
+
+  /** The item marked missing at this stop was found again: it is back at the dock. */
+  foundItem(body: FoundItemRequest): Observable<DockActionResult> {
+    return this.http.post<DockActionResult>(`${this.baseUrl}/dock-tasks/found`, body);
+  }
+
+  /** One item with its legs and its timeline. */
+  getItemHistory(itemId: string): Observable<ItemHistory> {
+    return this.http.get<ItemHistory>(`${this.baseUrl}/dock-tasks/history`, {
+      params: { itemId },
+    });
   }
 
   /**

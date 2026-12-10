@@ -32,6 +32,7 @@ import { AuthenticatedUser } from '../users/users.service';
 import { AssignBarcodeDto } from './dto/assign-barcode.dto';
 import { ConfirmStopDto } from './dto/confirm-stop.dto';
 import { ListDockTasksQueryDto } from './dto/list-dock-tasks-query.dto';
+import { FoundItemDto } from './dto/found-item.dto';
 import { MarkMissingDto } from './dto/mark-missing.dto';
 import { PhotoDto, UploadedPhoto } from './dto/photo.dto';
 import { ScanDto } from './dto/scan.dto';
@@ -91,6 +92,8 @@ interface CompleteAction {
   legId: string;
   /** The task that decides the action (the scan of a pair, or the EXCEPTION task); `null` for pickup and delivery. */
   taskId: string | null;
+  /** FOUND only: the item was missing on arrival, so it counts as scanned in there. */
+  arrived?: boolean;
 }
 
 /** Accepted photo types: the file extension and the first bytes of such a file. */
@@ -388,6 +391,83 @@ export class DockTasksService {
     return result;
   }
 
+  /**
+   * §4.8: an item marked missing at a dock stop is found again there. The item goes back
+   * to `AT_DOCK` at that dock and its scan and photo tasks are made again, so it can go
+   * on. A retry after a failed publish only publishes again.
+   */
+  async found(
+    dto: FoundItemDto,
+    user: AuthenticatedUser,
+  ): Promise<DockActionResult> {
+    const route = await this.routesService.findById(dto.routeId);
+    if (!route.stops.some((stop) => stop.locationId === dto.locationId)) {
+      throw new NotFoundException(
+        `Location ${dto.locationId} is not a stop of route ${route.routeNumber}`,
+      );
+    }
+    const location = await this.locationsService.findById(dto.locationId);
+    if (location.type !== LocationType.CROSS_DOCK) {
+      throw new ConflictException(
+        `${location.name} is not a dock; an item is found again at a dock only`,
+      );
+    }
+    if (!route.items.some((entry) => entry.itemId === dto.itemId)) {
+      throw new NotFoundException(
+        `Item ${dto.itemId} is not on route ${route.routeNumber}`,
+      );
+    }
+    const missing = await this.dockTaskModel
+      .findOne({
+        itemId: dto.itemId,
+        routeId: route.id,
+        locationId: dto.locationId,
+        type: DockTaskType.EXCEPTION,
+        errorCode: MISSING_ERROR_CODE,
+        deletedAt: null,
+      })
+      .sort({ createdAt: -1, _id: -1 })
+      .lean<DockTask>();
+    if (!missing) {
+      throw new NotFoundException(
+        `Item ${dto.itemId} was not marked missing at this stop`,
+      );
+    }
+    const item = await this.itemsService.findById(dto.itemId);
+    if (item.status !== ItemStatus.EXCEPTION) {
+      throw new ConflictException(
+        `Item ${item.itemCode} is ${item.status}, not EXCEPTION; it is not missing`,
+      );
+    }
+    this.rabbit.assertConnected();
+
+    // The missing task is resolved once; a repeated request keeps the first values.
+    await this.dockTaskModel.updateOne(
+      { id: missing.id, 'metadata.foundAt': { $exists: false } },
+      {
+        $set: {
+          'metadata.foundAt': new Date(),
+          'metadata.foundBy': user.id,
+          ...(dto.note && { 'metadata.foundNote': dto.note }),
+        },
+      },
+    );
+    const pending = await this.commitAction({
+      action: DockEventType.FOUND,
+      itemId: item.id,
+      routeId: route.id,
+      locationId: dto.locationId,
+      legId:
+        missing.inboundLegId ?? missing.outboundLegId ?? missing.shipmentId,
+      taskId: missing.id,
+      arrived: missing.inboundLegId != null,
+    });
+    return {
+      completed: [await this.findTask(missing.id, [DockTaskType.EXCEPTION])],
+      pending,
+    };
+  }
+
   /** §4.5: every expected item of the legs of a store DROPOFF stop was handed over there. */
   private async confirmDelivery(
     route: Route,
@@ -441,7 +521,8 @@ export class DockTasksService {
    * What the tasks of one route at one Location say about its stops
    * (`RoutesService.applyHandled`): the items whose scan and photo are both COMPLETED
    * (not closed by "mark missing"), outbound for a PICKUP stop and inbound for a DROPOFF
-   * stop, and the items marked missing there.
+   * stop, and the items marked missing there. A missing task resolved by "found" no longer
+   * counts as missing; when the item was missing on arrival it counts as dropped off.
    */
   async stopProgress(
     routeId: string,
@@ -469,16 +550,23 @@ export class DockTasksService {
           )
           .map((task) => task.itemId),
       );
+    const missingTasks = tasks.filter(
+      (task) =>
+        task.type === DockTaskType.EXCEPTION &&
+        task.errorCode === MISSING_ERROR_CODE,
+    );
+    const resolved = (task: DockTask) => task.metadata?.foundAt != null;
     return {
       pickedUp: scanned(DockTaskType.SCAN_OUTBOUND),
-      droppedOff: scanned(DockTaskType.SCAN_INBOUND),
+      droppedOff: new Set([
+        ...scanned(DockTaskType.SCAN_INBOUND),
+        ...missingTasks
+          .filter((task) => resolved(task) && task.inboundLegId != null)
+          .map((task) => task.itemId),
+      ]),
       missing: new Set(
-        tasks
-          .filter(
-            (task) =>
-              task.type === DockTaskType.EXCEPTION &&
-              task.errorCode === MISSING_ERROR_CODE,
-          )
+        missingTasks
+          .filter((task) => !resolved(task))
           .map((task) => task.itemId),
       ),
     };
@@ -540,6 +628,8 @@ export class DockTasksService {
       routeId: task.routeId,
       locationId: task.locationId,
       shipmentId: task.shipmentId,
+      // A pair closed by "mark missing" is a different pair from a new one after "found".
+      'metadata.reason': { $ne: DockEventType.MISSING },
       deletedAt: null,
     };
     const isPhoto = task.type === DockTaskType.PHOTO;
@@ -604,7 +694,23 @@ export class DockTasksService {
   /** §5: the scan task that follows a handled action; `null` when none does. */
   private async nextTask(complete: CompleteAction): Promise<NewTask | null> {
     const { action, itemId, legId } = complete;
-    if (action === DockEventType.SCAN_INBOUND) {
+    if (action === DockEventType.FOUND && !complete.arrived) {
+      // Missing as it was about to leave: the same leg leaves again, with a new pair.
+      return {
+        type: DockTaskType.SCAN_OUTBOUND,
+        itemId,
+        shipmentId: legId,
+        routeId: complete.routeId,
+        locationId: complete.locationId,
+        inboundLegId: null,
+        outboundLegId: legId,
+      };
+    }
+    // Found as it was arriving counts as scanned in: the next leg's scan-out follows.
+    if (
+      action === DockEventType.SCAN_INBOUND ||
+      action === DockEventType.FOUND
+    ) {
       const nextLegId = await this.shipmentsService.nextLegOf(legId);
       const nextRoute =
         nextLegId &&
@@ -700,8 +806,13 @@ export class DockTasksService {
     shipmentId: string;
     type: DockTaskType;
   }): Promise<boolean> {
+    // A task closed by "mark missing" does not count: after "found" the pair is made again.
     return (
-      (await this.dockTaskModel.exists({ ...filter, deletedAt: null })) !== null
+      (await this.dockTaskModel.exists({
+        ...filter,
+        'metadata.reason': { $ne: DockEventType.MISSING },
+        deletedAt: null,
+      })) !== null
     );
   }
 

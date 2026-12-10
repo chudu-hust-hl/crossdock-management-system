@@ -30,6 +30,7 @@ import { Session } from '../auth/session';
 import { DockCamera } from './dock-camera';
 import { stopsAtDock } from './dock-row';
 import { ItemLabel, printLabels } from './dock-label';
+import { ItemLink } from '../items/item-modal';
 
 /** Who may see the cards and mark a row missing. */
 const CAN_WORK: readonly UserRole[] = ['SYS_ADMIN', 'DOCK_MANAGER', 'DOCK_OPERATOR'];
@@ -92,7 +93,7 @@ interface ShipmentCard {
 
 @Component({
   selector: 'app-dock-work',
-  imports: [RouterLink],
+  imports: [ItemLink, RouterLink],
   templateUrl: './dock-work.html',
   host: {
     class: 'soft',
@@ -152,7 +153,12 @@ export class DockWork {
         .flatMap((stop) => stop.shipmentIds),
     );
     const codeOf = new Map((loaded?.shipments ?? []).map((entry) => [entry.id, entry.code]));
-    const missing = new Set(all.filter((row) => row.type === 'EXCEPTION').map((row) => row.itemId));
+    // Missing and not found again: an EXCEPTION task without `foundAt`.
+    const missing = new Set(
+      all
+        .filter((row) => row.type === 'EXCEPTION' && !row.metadata?.foundAt)
+        .map((row) => row.itemId),
+    );
     const legOf = new Map(
       (loaded?.route.items ?? []).map((item) => [item.itemId, item.shipmentId]),
     );
@@ -177,9 +183,13 @@ export class DockWork {
     const rows: ItemRow[] = [];
     for (const base of known.values()) {
       const mine = all.filter((row) => row.itemId === base.itemId);
+      // Tasks closed by "mark missing" are over; after "found" a new pair replaces them.
+      const live = mine.filter(
+        (row) => row.type !== 'EXCEPTION' && row.metadata?.reason !== 'MISSING',
+      );
       const scan =
-        mine.find((row) => row.type === 'SCAN_INBOUND' || row.type === 'SCAN_OUTBOUND') ?? null;
-      const photo = mine.find((row) => row.type === 'PHOTO') ?? null;
+        live.find((row) => row.type === 'SCAN_INBOUND' || row.type === 'SCAN_OUTBOUND') ?? null;
+      const photo = live.find((row) => row.type === 'PHOTO') ?? null;
       const source = scan ?? mine[0] ?? null;
       const direction: ItemDirection = scan
         ? scan.type === 'SCAN_OUTBOUND'
@@ -634,6 +644,34 @@ export class DockWork {
 
   protected closeNote(): void {
     this.noteFor.set(null);
+  }
+
+  /** An operator may say that an item marked missing here is back at this dock. */
+  protected canFind(row: ItemRow): boolean {
+    return this.canScan() && row.kind === 'missing' && !this.busy();
+  }
+
+  /** The item is found again: the API makes it AT_DOCK here and creates its next tasks. */
+  protected foundItem(itemId: string): void {
+    if (this.busy()) {
+      return;
+    }
+    this.error.set(null);
+    this.busy.set(true);
+    const stopStatus = this.stopsKey();
+    this.api
+      .foundItem({ routeId: this.routeId(), locationId: this.locationId(), itemId })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.busy.set(false);
+          this.reloadAfterAction(stopStatus);
+        },
+        error: (error: unknown) => {
+          this.error.set(errorMessage(error));
+          this.busy.set(false);
+        },
+      });
   }
 
   /** The note is required. One item moves to Done as Missing. */

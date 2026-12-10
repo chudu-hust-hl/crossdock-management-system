@@ -55,10 +55,10 @@ MongoDB in this project is a standalone server. A request cannot commit the task
 
 **The request writes the tasks, then publishes once.**
 
-1. Complete the task the caller worked on (a scan task or a `PHOTO` task), or create the `COMPLETED` missing task (§4.4). Pickup and delivery (§4.1, §4.5) are not scans and write no task.
+1. Complete the task the caller worked on (a scan task or a `PHOTO` task), or create the `COMPLETED` missing task (§4.4), or resolve that missing task when the item is found again (§4.8). Pickup and delivery (§4.1, §4.5) are not scans and write no task.
 2. Decide whether the action is complete:
-   - A scan or a photo: load the other task of the pair (same `itemId`, `routeId`, and `locationId`). The action is complete when both are `COMPLETED` and neither was closed by "mark missing" (`metadata.reason` is not `MISSING`). While one of them is `PENDING` the request ends here: nothing is created and nothing is published.
-   - Missing, pickup, and delivery are complete at once.
+   - A scan or a photo: load the other task of the pair (same `itemId`, `routeId`, `locationId`, and leg `shipmentId`, ignoring tasks closed by "mark missing"). The action is complete when both are `COMPLETED` and neither was closed by "mark missing" (`metadata.reason` is not `MISSING`). While one of them is `PENDING` the request ends here: nothing is created and nothing is published.
+   - Missing, found again, pickup, and delivery are complete at once.
 3. When the action is complete, create the next pair of tasks when §5 says so, then publish one `dock.item.handled` message (§8). The message carries `action`, `taskId` (none for a pickup or a delivery), and the item, route, location, and leg ids.
 4. Return success. A scan or photo answer lists the pair it created in `pendingTasks`. The item, the route, and the shipments are updated by the consumer a moment later.
 
@@ -170,9 +170,9 @@ The operator marks one expected item missing so the rest of the route can leave.
 
 The request itself publishes one `dock.item.handled` with `action: MISSING` and the `EXCEPTION` task as `taskId`. It creates no next pair and does not check the pair: the open pair was closed with `metadata.reason: MISSING`, so a repeated scan or photo of it never commits. The consumer then sets the item to `EXCEPTION` (`currentLocationId` and `currentLegId` are left as they are, so the item stays where it was last confirmed) and recomputes **every stop of the route** without that item, because the missing item may also have been expected at a later stop (for example the `DROPOFF` stop at the next dock), which could otherwise never become `COMPLETED`. The `EXCEPTION` task is how the stop knows the item was missing here (`missingItemIds`).
 
-The item is no longer expected on this route or on any later leg. The other items continue. The leg's own status follows §6, so one missing item does not freeze the items that already left. The root becomes `EXCEPTION`.
+The item is no longer expected on this route or on any later leg, until it is found again (§4.8). The other items continue. The leg's own status follows §6, so one missing item does not freeze the items that already left. The root becomes `EXCEPTION`.
 
-A `COMPLETED` task is never edited afterwards. Marking missing creates the `EXCEPTION` row; it does not rewrite a scan that already happened.
+A `COMPLETED` task is never edited afterwards. Marking missing creates the `EXCEPTION` row; it does not rewrite a scan that already happened. The one exception is the `EXCEPTION` task itself: when the item is found again, only its `metadata` gets `foundAt`, `foundBy`, and `foundNote` (§4.8).
 
 ### 4.5 Confirm delivery at the store
 
@@ -192,7 +192,7 @@ Until the scan task of the pair is also `COMPLETED`, the item is unchanged, no n
 
 ### 4.7 What each service does with an action
 
-The request publishes `dock.item.handled` with an `action`, the `taskId` that decided it (the scan task of a pair, or the missing task; none for a pickup or a delivery), and the item, route, location, leg, and root ids. The three services read only that message and the data of their own module.
+The request publishes `dock.item.handled` with an `action`, the `taskId` that decided it (the scan task of a pair, or the missing task, also for a found item; none for a pickup or a delivery), and the item, route, location, leg, and root ids. The three services read only that message and the data of their own module.
 
 | `action` | Item `status` | Item `currentLocationId` | Item `currentLegId` |
 | --- | --- | --- | --- |
@@ -201,6 +201,7 @@ The request publishes `dock.item.handled` with an `action`, the `taskId` that de
 | `SCAN_OUTBOUND` | `IN_TRANSIT` | unchanged | the leg |
 | `MANUAL_DELIVERY` | `DELIVERED` | the task's location | removed |
 | `MISSING` | `EXCEPTION` | unchanged | unchanged |
+| `FOUND` | `AT_DOCK` | the task's location | removed |
 
 The route writes no row mark: it computes the stop from the DockTasks the consumer passes in (§6).
 
@@ -211,8 +212,47 @@ The route writes no row mark: it computes the stop from the DockTasks the consum
 | `MANUAL_PICKUP`, `SCAN_OUTBOUND` | `CREATED` or `AT_DOCK`, with `currentLocationId` equal to the task's location |
 | `SCAN_INBOUND`, `MANUAL_DELIVERY` | `IN_TRANSIT`, with `currentLegId` equal to the leg of the message |
 | `MISSING` | anything but `DELIVERED` or `EXCEPTION` |
+| `FOUND` | `EXCEPTION` |
 
 An item that does not exist is still an error and goes through the retry path (§8). A skipped item step does not stop the consumer: the route and shipment steps still run, and they only move statuses forward.
+
+### 4.8 Found again at a dock
+
+An item marked missing (§4.4) may turn up. The operator records it where it had been marked missing, so the item goes back into the flow. `SYS_ADMIN` and `DOCK_OPERATOR` may do this. The item returns to `AT_DOCK` at that dock; this is the only way out of `EXCEPTION`.
+
+`POST /dock-tasks/found` takes `{ routeId, locationId, itemId, note? }`. The request checks, in this order, and writes nothing when one fails:
+
+| Check | Answer |
+| --- | --- |
+| The route exists, and the Location is a stop of the route | `404` |
+| The Location is a `CROSS_DOCK`. An item is found again at a dock only. | `409` |
+| The item has a row on the route | `404` |
+| An `EXCEPTION` task with `errorCode: MISSING` exists for this item, route, and Location (the latest one is used) | `404` |
+| The item is `EXCEPTION` | `409` |
+
+The request writes:
+
+| Write | Value |
+| --- | --- |
+| The `EXCEPTION` task found above | `metadata.foundAt` now, `metadata.foundBy` the caller, `metadata.foundNote` the note. Only when `foundAt` is not set yet. The task stays `COMPLETED` and is not otherwise edited. |
+| Next pair (§5) | A new `SCAN_OUTBOUND` and `PHOTO` pair, as below. |
+
+The request then publishes one `dock.item.handled` with `action: FOUND`, the `EXCEPTION` task as `taskId`, and `legId` equal to the task's `inboundLegId`, else its `outboundLegId`, else its `shipmentId`. A repeated request after a `503` works: the task may already carry `foundAt` while the item is still `EXCEPTION`, and then only the publish is repeated.
+
+What the next pair is depends on where the item was lost:
+
+- **Missing on arrival** (the task has `inboundLegId`): the item is now at the dock, as after a scan-in. The next pair is the one of §5 for a scan-in: `SCAN_OUTBOUND` and `PHOTO` of the next leg, on the route of that leg, at this dock. No scan-in pair is created; there is nothing to scan in.
+- **Missing on leaving** (the task has `outboundLegId`): the item was at the dock waiting to leave. A **new** `SCAN_OUTBOUND` and `PHOTO` pair is created for the same leg, route, and Location.
+
+The pair that "mark missing" closed stays as it is (`COMPLETED`, `metadata.reason: MISSING`). It is ignored when the next pair is created and when the two tasks of a pair are looked up (§3, §5), so the new pair is not skipped and a new photo is required.
+
+The consumer then sets:
+
+| Target | Result |
+| --- | --- |
+| Item | `AT_DOCK`, `currentLocationId` this dock, `currentLegId` removed (§4.7). |
+| Stops of the route | Every stop is recomputed, as for a missing item (§4.4), now with the item expected again. The `DROPOFF` stop at this dock counts an item found after a missing on arrival as handled, since it has arrived there (§6). A stop that is already `COMPLETED` or `FAILED` does not move backwards. |
+| Legs and root | Recomputed from the items' positions (§6). The root leaves `EXCEPTION` when no other item of the booking is `EXCEPTION`. |
 
 ## 5. When the next tasks are created
 
@@ -225,13 +265,15 @@ The request that completes an action (§3) creates the next pair before it publi
 | Manual pickup or scan out of leg L, and L's destination is a store | None. The store is confirmed manually. | | | |
 | Scan in at dock D and no later leg exists | None | | | |
 | Mark missing | None | | | |
+| Found again, missing was on arrival of leg L at dock D | `SCAN_OUTBOUND` + `PHOTO`, as after a scan in of L at D | The route of the next leg | Dock D | `shipmentId` and `outboundLegId` = the next leg |
+| Found again, missing was on leaving by leg L at dock D | `SCAN_OUTBOUND` + `PHOTO`, new | The route of L | Dock D | `shipmentId` and `outboundLegId` = L |
 | Confirm delivery | None | | | |
 | Scan or photo alone, pair not complete | None | | | |
 | Assign a barcode | None. The item gains `barcode`. | | | |
 
 The next pair is chosen from the **leg's own ends**, not from the first and last stop of the route: after the scan-in of leg L, the next leg (the one that starts at this dock) and its route come from `ShipmentsService` and `RoutesService`; after a pickup or scan-out of L, the destination is L's delivery point 2. `DockTasksService` does not read their collections.
 
-A pair is inserted only if the item has no non-deleted task, in any status, with the same `type`, `routeId`, and `locationId`. A request that is repeated, and two requests that finish the two tasks of a pair at the same moment, must not create a second pair, and must not create a pair again after the first one was completed.
+A pair is inserted only if the item has no non-deleted task, in any status, with the same `type`, `routeId`, `locationId`, and leg (`shipmentId`), not counting tasks that "mark missing" closed (`metadata.reason: MISSING`). The leg is part of the key because two legs of one booking can share a route: the scan in of one leg and the scan out of the next, at the same dock, are two pairs. A request that is repeated, and two requests that finish the two tasks of a pair at the same moment, must not create a second pair, and must not create a pair again after the first one was completed.
 
 `shipmentId` on a DockTask is the leg this task is about, and that leg is one of the route's `shipmentIds`. `SCAN_INBOUND` always has `inboundLegId` set to that leg and `outboundLegId` null. `SCAN_OUTBOUND` always has `outboundLegId` set and `inboundLegId` null. A `PHOTO` task copies `shipmentId`, `inboundLegId`, and `outboundLegId` from its scan task. `EXCEPTION` copies the leg ids of the task it closed.
 
@@ -240,6 +282,8 @@ A pair is inserted only if the item has no non-deleted task, in any status, with
 Statuses are computed, never marked. Every change of a Shipment, Route or RouteStop status goes through the one status-log helper, so each change is also one entry of its `statusChangeLog`, and a retried message adds nothing.
 
 **Where an item is on its path.** A booking's path is its root `deliveryInfos` sorted by `sequence`: points 0..n. Leg i goes from point i to point i+1, and the legs chain. A pure function gives the **position** of an item: `CREATED` is 0; `IN_TRANSIT` on leg j (`Item.currentLegId` is `childrenIds[j]`) is j + 0.5; `AT_DOCK` or `DELIVERED` at path point p (`Item.currentLocationId`) is p. `EXCEPTION` items are left out everywhere. For leg i, an item has **left the origin** when its position is above i, and **reached the destination** when it is at least i + 1.
+
+**Found again.** An item found again (§4.8) is `AT_DOCK` at a dock of its path, so it has a position again and counts in every rule below, as an item that was never missing. A leg or a root that was `EXCEPTION` only because of it follows the tables again; a leg status still never goes backwards.
 
 **Leg.** The shipments consumer (`ShipmentStatusService`) sets a leg from the positions of the items. It no longer reads route stops. Statuses only move forward.
 
@@ -269,7 +313,7 @@ A booking can therefore be `EXCEPTION` while some of its items are still moving 
 
 **Stop.** `RoutesService.applyHandled(event, progress)` sets the stop of the event, that is the stop identified by the route, the location and the stop type. The consumer in `dock-tasks`, which owns DockTask, supplies `progress`: `{ handledItemIds, missingItemIds, confirmed }`.
 
-- At a dock stop, an item is **handled** when its scan task (`SCAN_OUTBOUND` at a `PICKUP` stop, `SCAN_INBOUND` at a `DROPOFF` stop) and its `PHOTO` task for this route and location are both `COMPLETED` and not closed by `MISSING`. `missingItemIds` are the items with a `COMPLETED` `EXCEPTION` task (`errorCode: MISSING`) for this route and location.
+- At a dock stop, an item is **handled** when its scan task (`SCAN_OUTBOUND` at a `PICKUP` stop, `SCAN_INBOUND` at a `DROPOFF` stop) and its `PHOTO` task for this route and location are both `COMPLETED` and not closed by `MISSING`. `missingItemIds` are the items with a `COMPLETED` `EXCEPTION` task (`errorCode: MISSING`) for this route and location, not counting a task that has `metadata.foundAt`. An item whose missing task at this location has `foundAt` and `inboundLegId` (found after it was missing on arrival, §4.8) is also handled at a `DROPOFF` stop there.
 - At a store stop there are no tasks. A `MANUAL_PICKUP` or `MANUAL_DELIVERY` means `confirmed: true`, and the stop becomes `COMPLETED`, since the confirm handles the whole stop at once.
 - At a dock stop, **expected** is every row of the stop's legs whose item is not `EXCEPTION`. The stop is **touched** when some item is handled or missing. Not touched is `PENDING`. Touched, with every expected item handled, is `COMPLETED`. Otherwise `PROCESSING`.
 - A stop never moves backwards. A `FAILED` stop is never overwritten.
@@ -298,6 +342,8 @@ One booking, two boxes, different provinces, each leg on its own route. Both box
 
 If box 2 had also been delivered, the root at the last row would be `DELIVERED`.
 
+If box 2 is found again at A' before the row "Scan out box 1 at A'" (§4.8), it becomes `AT_DOCK` at A' again, a new scan-out pair and photo pair is created for it on the leg 2 route, and the root leaves `EXCEPTION` when no other item is `EXCEPTION`.
+
 ## 8. RabbitMQ
 
 One exchange and one queue carry a dock action to the modules. Excel booking uses two more queues on the same exchange, `crossdock.booking` and `crossdock.planning`. The dock consumer does not read them ([`business-workflows.md` §4.5](./business-workflows.md#45-bulk-booking-from-excel)).
@@ -309,7 +355,7 @@ One exchange and one queue carry a dock action to the modules. Excel booking use
 | `crossdock.dlx` | direct exchange | yes | Dead-letter exchange of `crossdock.item-handled`, `crossdock.booking`, and `crossdock.planning`. |
 | `crossdock.item-handled.dlq` | queue | yes | Bound to `crossdock.dlx` with routing key `crossdock.item-handled.failed`. No consumer. A person inspects messages that failed 3 times. |
 
-`dock.item.handled` is published when an action is complete (§3): by the scan or photo request that completes the second task of a pair, by the missing request, and by the pickup and delivery requests. Nothing else is published. Message body, JSON, ids only:
+`dock.item.handled` is published when an action is complete (§3): by the scan or photo request that completes the second task of a pair, by the missing request, by the found request, and by the pickup and delivery requests. Nothing else is published. Message body, JSON, ids only:
 
 ```json
 {
@@ -326,11 +372,11 @@ One exchange and one queue carry a dock action to the modules. Excel booking use
 
 The ids above are examples of the shape only.
 
-`action` is `SCAN_INBOUND`, `SCAN_OUTBOUND`, `MANUAL_PICKUP`, `MANUAL_DELIVERY`, or `MISSING`. `taskId` is the task that decided the action: the scan task of a pair, or the `EXCEPTION` task; it is `null` for `MANUAL_PICKUP` and `MANUAL_DELIVERY`, which write no task. `legId` is the leg (child shipment) of that task. The booking is not in the message: it is `Item.shipmentId`. `eventId` is a new ULID for the log line. It is not stored in a collection. No step needs it to be idempotent.
+`action` is `SCAN_INBOUND`, `SCAN_OUTBOUND`, `MANUAL_PICKUP`, `MANUAL_DELIVERY`, `MISSING`, or `FOUND`. `taskId` is the task that decided the action: the scan task of a pair, or the `EXCEPTION` task (for `MISSING` and for `FOUND`); it is `null` for `MANUAL_PICKUP` and `MANUAL_DELIVERY`, which write no task. `legId` is the leg (child shipment) of that task. The booking is not in the message: it is `Item.shipmentId`. `eventId` is a new ULID for the log line. It is not stored in a collection. No step needs it to be idempotent.
 
 Retry and dead letter exist once, in `RabbitMqService.consume`: a failing consumer publishes the body again with the header `x-retry` increased by 1, to the same routing key. After the third failure the body goes to `crossdock.dlx` with the `failed` routing key, and the original message is acked. It is never requeued forever. A booking or planning consumer may add its own step after the last failure (§4.5 of the business workflows).
 
-**Running a message twice.** Every step sets values or moves a status forward, so a second run writes the same result. A message can run twice in three ways: a retry after a step failed, a scan or photo request that is repeated, and two requests that finish the two tasks of a pair at the same moment (each loads the pair, sees it complete, and publishes). The next pair is created only when no task with the same `itemId`, `routeId`, `locationId`, and `type` exists in any status (§5), so it is created once. The item step ignores a message whose action the item is already past (§4.7), and the route and shipment steps only move forward, so the second run is harmless.
+**Running a message twice.** Every step sets values or moves a status forward, so a second run writes the same result. A message can run twice in three ways: a retry after a step failed, a scan or photo request that is repeated, and two requests that finish the two tasks of a pair at the same moment (each loads the pair, sees it complete, and publishes). The next pair is created only when no task with the same `itemId`, `routeId`, `locationId`, leg, and `type` exists in any status, other than tasks closed by "mark missing" (§5), so it is created once. The item step ignores a message whose action the item is already past (§4.7), and the route and shipment steps only move forward, so the second run is harmless.
 
 **No replay.** A task is saved before its message is published. If the publish fails, the request answers `503` and the operator repeats it. If the process stops between the two, the operator repeats the scan or the photo; the repeat finds the pair complete and publishes. Nothing is scanned for missed work at startup.
 
@@ -342,7 +388,7 @@ The broker is part of local infrastructure: RabbitMQ on `127.0.0.1:5673`, manage
 
 - It does not scan at the store. Pickup and delivery are the two manual confirmations.
 - It does not create tasks at booking time.
-- It does not move a missed item onto another route by itself.
+- It does not move a missed item onto another route by itself, and it does not find an item again by itself: the operator records it (§4.8), at a dock only.
 - It does not change `driverName` or `vehiclePlate`. A request does not write the route; `RoutesService` writes it when the consumer runs. Assigning a barcode writes only the Item.
 - It does not stop a scan, a photo, a missing item or a confirm because a stop or a route is `FAILED`.
 - It does not accept a barcode on a booking, and it does not replace a barcode that is already set.
@@ -375,9 +421,11 @@ The backend implements this flow. Each endpoint requires a token (`401` without 
 | `POST /dock-tasks/scan` | `SYS_ADMIN`, `DOCK_OPERATOR` | JSON: `taskId`, `barcode`. No photo. | `dock.item.handled` when the `PHOTO` task of the pair is already `COMPLETED` |
 | `POST /dock-tasks/photo` | `SYS_ADMIN`, `DOCK_OPERATOR` | multipart: `taskId` (the `PHOTO` task), file `photo` | `dock.item.handled` when the scan task of the pair is already `COMPLETED` |
 | `POST /dock-tasks/missing` | `SYS_ADMIN`, `DOCK_MANAGER`, `DOCK_OPERATOR` | `{ routeId, locationId, itemId, note }` | `dock.item.handled` (`MISSING`) |
+| `POST /dock-tasks/found` | `SYS_ADMIN`, `DOCK_OPERATOR` | `{ routeId, locationId, itemId, note? }` | `dock.item.handled` (`FOUND`) |
+| `GET /dock-tasks/history?itemId=` | `SYS_ADMIN`, `DOCK_MANAGER`, `DOCK_OPERATOR` | none; returns the item, its legs, and its events (§12) | none |
 | `GET /dock-tasks?locationId=&routeId=` | `SYS_ADMIN`, `DOCK_MANAGER`, `DOCK_OPERATOR` | none; returns every task of the route at that Location, `PENDING` and `COMPLETED`, oldest first. There is no `status` parameter (`400` if sent). | none |
 
-Assign answers `200` with `{ barcode }`. Confirm, scan, photo, and missing answer `201` with `{ completedTasks, pendingTasks }`: `completedTasks` holds the tasks the call completed or created `COMPLETED`, and `pendingTasks` lists the scan and `PHOTO` tasks the call created (after a pickup, or after the call that completed the second task of a pair) and is otherwise empty. The photo answer has no `photo` field: its `PHOTO` task is in `completedTasks`. `GET /dock-tasks` returns, for each task, `task` (with `id`, `type`, and `status`), `itemCode`, `barcode`, `shipmentCode`, `description`, `itemUnit`, `weight`, and `weightUnit`. There is no `scannedAt`. The work page pairs the scan task and the `PHOTO` task of one item (§12). Task numbers come from `MetadataService.nextBusinessCode(DOCK_TASK)`.
+Assign answers `200` with `{ barcode }`. Confirm, scan, photo, missing, and found answer `201` with `{ completedTasks, pendingTasks }`: `completedTasks` holds the tasks the call completed or created `COMPLETED`, and `pendingTasks` lists the scan and `PHOTO` tasks the call created (after a pickup, or after the call that completed the second task of a pair) and is otherwise empty. The photo answer has no `photo` field: its `PHOTO` task is in `completedTasks`. `GET /dock-tasks` returns, for each task, `task` (with `id`, `type`, and `status`), `itemCode`, `barcode`, `shipmentCode`, `description`, `itemUnit`, `weight`, and `weightUnit`. There is no `scannedAt`. The work page pairs the scan task and the `PHOTO` task of one item (§12). Task numbers come from `MetadataService.nextBusinessCode(DOCK_TASK)`.
 
 **Order of the checks.** A request is validated first (`400` for the body, `404` for an unknown route, task, Location, or item, `409` for a state the action does not accept). A request that publishes checks the broker (`503`) before it writes. The barcode assign does not check the broker. A request that fails a check writes nothing.
 
@@ -388,6 +436,8 @@ Assign answers `200` with `{ barcode }`. Confirm, scan, photo, and missing answe
 - Scan: a task that is not a non-deleted `SCAN_INBOUND` or `SCAN_OUTBOUND` is `404`. A barcode that is not the barcode of the task's item is `409`, and an item with no barcode yet is `404`. A task whose item is already `EXCEPTION` is `409`. A `COMPLETED` task is not rejected: it is left as it is and the pair is checked again. The call writes no file and does not change the item.
 - Photo (§4.6): the photo is checked first (`400` when it is missing or not a JPEG or PNG, `413` above 10 MB). The call then checks the broker (`503` before any write) and the task (`404` unless it is a non-deleted `PHOTO`). For a `PENDING` task the file is written, then the task is completed; the file is removed again if the update fails. For a `COMPLETED` task no file is written and the pair is checked again.
 - Missing: `DOCK_OPERATOR` is allowed, with `SYS_ADMIN` and `DOCK_MANAGER`. The Location must be a stop of the route and the item must have a row on the route (`404`). An item that is already `EXCEPTION` or `DELIVERED` is `409`. When the item has no open task there, the leg ids follow the stop: a `DROPOFF` stop sets `inboundLegId`, a `PICKUP` stop sets `outboundLegId`.
+- Found: the checks are those of §4.8. The Location must be a `CROSS_DOCK` (`409`), the item must have a row on the route (`404`), and a missing task of the item at this Location must exist (`404`). An item that is not `EXCEPTION` is `409`. A retry after a `503` publishes again.
+- History: the item is `404` when it does not exist. The answer is described in §12.
 - Delivery answers `409` when an expected item is not `IN_TRANSIT` on its leg yet, and also when the stop has no expected item left.
 - If the publish fails after the writes, the request answers `503`. The task is saved; repeating the request publishes (§3, §8).
 
@@ -396,12 +446,12 @@ Assign answers `200` with `{ barcode }`. Confirm, scan, photo, and missing answe
 - `ItemsService.applyHandled` sets the item as in §4.7.
 - `RoutesService.applyHandled(event, progress)` sets the stop of the event and the route as in §6, from `progress` (built by the consumer from the DockTasks) and the items' `EXCEPTION` state read through `ItemsService`. It writes no row mark. The stops and the route are saved in one `route.save()`.
 - `ShipmentStatusService.apply` recomputes every leg of the route `routeId` and the roots of those legs from the items only (read through `ItemsService`), using the item path position of §6. It does not read the route's stops or rows.
-- The root follows the table in §6 with one reading of "forward": `IN_TRANSIT` and `AT_DOCK` alternate hop by hop, while `EXCEPTION` and `DELIVERED` are never left and `CREATED` is never returned to. Each change is logged by the status-log helper.
+- The root follows the table in §6 with one reading of "forward": `IN_TRANSIT` and `AT_DOCK` alternate hop by hop, while `DELIVERED` is never left, `CREATED` is never returned to, and the root leaves `EXCEPTION` only when its last `EXCEPTION` item is found again (§4.8). Each change is logged by the status-log helper.
 - A message that names an item, a leg, or a route that is not on the route fails the consumer. It goes through the retry and the dead-letter path of §8.
 
 ## 12. Dock desk
 
-A person works at one cross-dock. The route list is how they find a trip. The dock desk is where they handle the goods of that trip at their own dock. The dock list and the work page are built. The work page lists every item still to handle, barcode included, then matches a barcode and takes the photo; when both are done the item is committed. `DOCK_OPERATOR` may scan, photograph, and mark missing. This section does not add a collection.
+A person works at one cross-dock. The route list is how they find a trip. The dock desk is where they handle the goods of that trip at their own dock. The dock list and the work page are built. The work page lists every item still to handle, barcode included, then matches a barcode and takes the photo; when both are done the item is committed. `DOCK_OPERATOR` may scan, photograph, mark missing, and record a missing item as found. This section does not add a collection.
 
 **Which routes belong to a dock.** A route has stops. At location L:
 
@@ -426,7 +476,7 @@ The Locations of the page are loaded with one `find({ id: { $in } })`. The pendi
 
 **Screen.** `/docks` lists `CROSS_DOCK` locations from `GET /locations?type=CROSS_DOCK`. `/docks/:locationId` shows the inbound list (`GET /routes?stopLocationId=&stopType=DROPOFF`) and the outbound list (`GET /routes?stopLocationId=&stopType=PICKUP`). A row opens `/docks/:locationId/routes/:routeId?direction=inbound` or `outbound`; this `direction` is only a parameter of the screen's own URL, it tells the work page which stop of the route is the dock, and it is not sent to the API.
 
-The work page is where a dock handles one route. Each call carries the id of the task it works on (`taskId`), not a route and a barcode to be matched to a task. It calls `POST /dock-tasks/barcode`, `POST /dock-tasks/scan`, `POST /dock-tasks/photo`, and `POST /dock-tasks/missing`. It does not call pickup or delivery. Confirm pickup and confirm delivery stay on the route detail. Scan-in and scan-out stay on this page. The printed label is produced in the browser and is not uploaded.
+The work page is where a dock handles one route. Each call carries the id of the task it works on (`taskId`), not a route and a barcode to be matched to a task. It calls `POST /dock-tasks/barcode`, `POST /dock-tasks/scan`, `POST /dock-tasks/photo`, `POST /dock-tasks/missing`, and `POST /dock-tasks/found`. It does not call pickup or delivery. Confirm pickup and confirm delivery stay on the route detail. Scan-in and scan-out stay on this page. The printed label is produced in the browser and is not uploaded.
 
 - The heading is the route number, the direction, and the status of the stop at the dock.
 - When the logged-in user is `SYS_ADMIN`, `DOCK_MANAGER`, or `DOCK_OPERATOR`, the page loads `GET /routes/:id` and, once, `GET /dock-tasks` (all statuses together). Anyone else sees the heading and the text that they cannot work this dock. Those requests are not sent.
@@ -441,9 +491,11 @@ The work page is where a dock handles one route. Each call carries the id of the
   - The scan and photo tiles are independent: both are live at any time for a user who may scan, and either order finishes the item. The API accepts either order.
 - **Assign & scan** sends `POST /dock-tasks/barcode` with the scan task's id, shows the barcode on the row, prints the label, and then opens the scanner for that item, as **Scan in** does. From then on the first tile is **Scan in**. **Scan in / Scan out** opens the scanner for that item only and sends `{ taskId, barcode }` with the scan task's id. **Photo** opens the photo camera for that item and sends the `PHOTO` task's id. The label is unchanged: item code, a Code 128 of the barcode, the barcode text, description, unit, weight, shipment code, and route number. Nothing runs until a tile is pressed.
 - **Not arrived** items, outbound only, are rows in the same card, marked "Not arrived". Their scan and photo tiles are disabled and have no dot. Their **Missing** tile works. They still block departure (§4.3). An inbound page has none.
-- A **finished** item (both tasks `COMPLETED`) stays in its card with both tiles checked, muted text, and a "Scanned" badge. A **missing** item stays in its card as a muted row with a red "Missing" badge and no tiles. The page does not keep a separate done list.
+- A **finished** item (both tasks `COMPLETED`) stays in its card with both tiles checked, muted text, and a "Scanned" badge. A **missing** item stays in its card as a muted row with a red "Missing" badge and no tiles; when it was marked missing at this stop and the user is `SYS_ADMIN` or `DOCK_OPERATOR`, the row has a **Found** button (the item is `EXCEPTION` and has a missing task at this stop). The page does not keep a separate done list.
 - The scanner is closed until a scan starts. When it is open it is the first block under the heading, full width of the page, before the cards. The video and the photo preview use the full width (`max-width` is not 480px on this page). **Can't scan** sits on that block and replaces the video with one text field. **Done** closes the scanner. One camera runs at a time. Leaving the page stops every track.
 - **Scan in / Scan out** accepts only that row's barcode. **Bulk scan** is a bar fixed to the bottom of the page, labeled "Bulk scan in" or "Bulk scan out", shown only when some row has a `PENDING` scan task and a barcode, and the user may scan. It opens the same full-width scanner and leaves it open. Each code is matched only to such a row of this route. A match sends `POST /dock-tasks/scan` with the id of that item's scan task and checks that row's first tile. Any other code shows "Not on this route" and does not write. The same code within one second is ignored. Bulk scan does not assign a barcode and does not take a photo.
 - `201` from a scan checks the first tile and does not reload stop status on its own. `401`, `403`, `400`, `404`, `409`, and `503` leave the cards as they were and show the error on the scanner. After an error the camera stays closed until **Scan again**, except during bulk scan, where it stays open so the next item can be read.
 - **Photo** uses the same top block. There is no **Skip**. The shutter makes an `image/jpeg` blob. The preview offers **Retake** and **Save**. Save sends `POST /dock-tasks/photo` with the `PHOTO` task's id. `201` completes only that task and checks the **Photo** tile. When that finishes the item, the request has already created the next pair, and the `201` lists it in `pendingTasks`; the page also reloads `GET /dock-tasks`, so the next pair shows even if the answer is ignored. The statuses come from the consumer a moment later: the reload that follows a `201` that finishes an item, or marks missing, repeats every 500 ms, at most six times, and refreshes `GET /dock-tasks` as well as the stop status; it stops when the stop status changes. The page does not write a status itself.
 - **Missing** opens one note inside that row. One note is open at a time. Save sends `POST /dock-tasks/missing`. The note is required. `201` turns the row into a "Missing" row and reloads the same way. An item with no barcode can still be marked missing. A finished item cannot.
+- **Found** sends `POST /dock-tasks/found` with `{ routeId, locationId, itemId }` and then reloads `GET /dock-tasks` and the stop status the same way as after a missing item. The row becomes a normal row again, with the new scan and photo tiles of the next pair (§4.8). An error is shown in the page's error banner. It is not offered at a store, which has no dock desk.
+- **Item modal.** One modal (`ItemModal`, placed once in the app shell) shows the history of one item. Clicking an item code in the route detail, the booking detail, or the dock work rows opens it over the current page; there is no item URL and no page to go back from. It closes with the × button, a click outside, or Escape. Every fact is one line of text, so it fits a phone. It calls `GET /dock-tasks/history?itemId=`. The answer has `item` (code, barcode, description, unit, weight, `status`, `currentLocation`, `currentLegId`, `shipmentId`, `shipmentCode`), `legs` (the legs that carry the item, in path order, each with its code, status, route, and two ends) and `events`, oldest first. The modal shows the item, the legs with a link to each route, and the timeline of events. An event has `at`, `type`, `location`, `routeId`, `routeNumber`, `legCode`, `performedBy`, and `note`. The types are `PICKED_UP`, `SCANNED_IN`, `SCANNED_OUT`, `PHOTO`, `MISSING`, `FOUND`, and `DELIVERED`. The events are read, not stored: the `COMPLETED` DockTasks of the item (a scan, a photo that was not closed by missing, a missing task, and a `FOUND` event from `metadata.foundAt` of a resolved missing task), and, for pickup and delivery which write no task, the `completed` entry of the `statusChangeLog` of each store stop that carries one of the item's legs. The modal has no action of its own.

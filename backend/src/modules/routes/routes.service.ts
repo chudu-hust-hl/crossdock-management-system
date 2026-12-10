@@ -66,6 +66,8 @@ export type RoutedChild = Pick<
  * What the dock tasks say about the stops at one Location (docs/scanning-flows.md §4):
  * the items whose scan and photo are both done there, going out (`pickedUp`, a PICKUP
  * stop) or coming in (`droppedOff`, a DROPOFF stop), and the items marked missing there.
+ * An item found again there counts as dropped off when it was missing on arrival, and
+ * no longer as missing.
  * `ItemHandledConsumer` builds it, because the dock tasks are its module's data.
  */
 export interface StopProgress {
@@ -144,8 +146,8 @@ export class RoutesService {
   /**
    * The route half of a handled dock action (docs/scanning-flows.md §4): it recomputes
    * the stops at the event's Location and then the route status. A missing item also
-   * shrinks what every other stop of its legs expects, so that event recomputes all
-   * stops. A manual pickup or delivery completes the PICKUP or DROPOFF stop at that
+   * shrinks what every other stop of its legs expects, and a found item grows it back,
+   * so those two events recompute all stops. A manual pickup or delivery completes the PICKUP or DROPOFF stop at that
    * store at once. At a dock, a stop is `PENDING` until an item is handled there (or
    * marked missing there), `COMPLETED` when every expected item is handled,
    * `PROCESSING` in between; `progressAt` says what is handled at a Location. Statuses
@@ -183,6 +185,7 @@ export class RoutesService {
     const stops = route.stops.filter(
       (stop) =>
         event.action === DockEventType.MISSING ||
+        event.action === DockEventType.FOUND ||
         stop.locationId === event.locationId,
     );
     const progress = new Map<string, StopProgress>();

@@ -1672,3 +1672,70 @@ app-dock-work.has-bulk {
   background: var(--error);
   border-color: var(--error);
 }
+
+/* The item modal (items/item-modal): one line of text per fact, scrolls if long. */
+button.item-link {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+dialog.item-modal {
+  width: min(30rem, calc(100vw - 16px));
+  max-height: 85vh;
+  padding: 0;
+  border: var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+}
+
+dialog.item-modal::backdrop {
+  background: rgb(18 22 28 / 55%);
+}
+
+.item-modal-body {
+  position: relative;
+  padding: calc(var(--space) * 2);
+  padding-right: calc(var(--space) * 5);
+}
+
+.item-modal .line {
+  margin: 0 0 4px;
+  overflow: hidden;
+  font-size: 0.875rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.item-modal a {
+  color: var(--accent);
+}
+
+.item-modal .head {
+  font-size: 1rem;
+}
+
+.item-modal .label {
+  margin: calc(var(--space) * 1.5) 0 4px;
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+button.item-modal-close {
+  position: absolute;
+  top: var(--space);
+  right: var(--space);
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  font-size: 1.25rem;
+  line-height: 1;
+}

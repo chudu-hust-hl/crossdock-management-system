@@ -141,7 +141,11 @@ export class ShipmentStatusService {
     ) {
       target = ShipmentStatus.IN_TRANSIT;
     }
-    if (LEG_RANK[target] > LEG_RANK[leg.status]) {
+    // A leg whose items were all lost is EXCEPTION; when one is found again it is computed anew.
+    const recovered =
+      leg.status === ShipmentStatus.EXCEPTION &&
+      target !== ShipmentStatus.EXCEPTION;
+    if (recovered || LEG_RANK[target] > LEG_RANK[leg.status]) {
       setStatus(leg, target, now);
     }
 
@@ -196,17 +200,18 @@ export class ShipmentStatusService {
 
 /**
  * The root's IN_TRANSIT and AT_DOCK alternate hop by hop along the path. It never
- * returns to CREATED and never leaves EXCEPTION, DELIVERED or CANCELLED.
+ * returns to CREATED and never leaves DELIVERED or CANCELLED. It leaves EXCEPTION only
+ * when no item is lost any more (an item was found again): `computed` is EXCEPTION
+ * exactly while some item is.
  */
 function nextRootStatus(
   current: ShipmentStatus,
   computed: ShipmentStatus,
 ): ShipmentStatus {
-  const final = [
-    ShipmentStatus.EXCEPTION,
-    ShipmentStatus.DELIVERED,
-    ShipmentStatus.CANCELLED,
-  ];
+  if (current === ShipmentStatus.EXCEPTION) {
+    return computed;
+  }
+  const final = [ShipmentStatus.DELIVERED, ShipmentStatus.CANCELLED];
   if (final.includes(current) || computed === ShipmentStatus.CREATED) {
     return current;
   }

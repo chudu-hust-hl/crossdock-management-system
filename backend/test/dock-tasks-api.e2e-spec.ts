@@ -22,6 +22,7 @@ import {
   DockActionResponse,
   DockTaskRowResponse,
 } from '../src/modules/dock-tasks/dto/dock-task-response.dto';
+import { ItemHistoryResponse } from '../src/modules/dock-tasks/dto/item-history-response.dto';
 import { DockTaskType } from '../src/modules/dock-tasks/enums/dock-task-type.enum';
 import { DockTaskStatus } from '../src/modules/dock-tasks/enums/dock-task-status.enum';
 import { DockTask } from '../src/modules/dock-tasks/schemas/dock-task.schema';
@@ -742,6 +743,193 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     expect(keysQueued()).toEqual([]);
   }, 30_000);
 
+  /** The tasks of one item at one stop that are still waiting, by type. */
+  const waiting = async (itemId: string, routeId: string, locationId: string) =>
+    (
+      await dockTaskModel
+        .find({
+          itemId,
+          routeId,
+          locationId,
+          status: 'PENDING',
+          deletedAt: null,
+        })
+        .lean<DockTask[]>()
+    ).map((task) => task.type as string);
+
+  const markMissing = (
+    b: Booked,
+    routeId: string,
+    locationId: string,
+    itemId: string,
+  ) =>
+    post('/dock-tasks/missing', operatorToken, {
+      routeId,
+      locationId,
+      itemId,
+      note: 'Not on the truck',
+    }).expect(201);
+
+  const foundAgain = (routeId: string, locationId: string, itemId: string) =>
+    post('/dock-tasks/found', operatorToken, { routeId, locationId, itemId });
+
+  it('puts an item that was missing on arrival back AT_DOCK, as if scanned in, and makes the next scan-out pair', async () => {
+    const b = await book();
+    await pickedUp(b);
+    for (const box of [b.box1, b.box2]) {
+      const barcode = await labeled(box, b.pickupRoute.id, hanoiDockId);
+      await handle(box, b.pickupRoute.id, hanoiDockId, barcode);
+      await handle(box, b.trunkRoute.id, hanoiDockId, barcode);
+    }
+    // Both boxes left dock A'; box 1 is not on the truck when it is unloaded at dock B'.
+    await markMissing(b, b.trunkRoute.id, hcmcDockId, b.box1);
+    await drain();
+    const barcode2 = (await itemNow(b.box2)).barcode!;
+    await handle(b.box2, b.trunkRoute.id, hcmcDockId, barcode2);
+    expect((await itemNow(b.box1)).status).toBe('EXCEPTION');
+    expect((await shipmentNow(b.root.id)).status).toBe('EXCEPTION');
+    expect(await waiting(b.box1, b.dropoffRoute.id, hcmcDockId)).toEqual([]);
+
+    const found = (
+      await foundAgain(b.trunkRoute.id, hcmcDockId, b.box1).expect(201)
+    ).body as DockActionResponse;
+    await drain();
+
+    expect(found.completedTasks.map((task) => task.type)).toEqual([
+      'EXCEPTION',
+    ]);
+    expect(found.pendingTasks.map((task) => task.type).sort()).toEqual([
+      'PHOTO',
+      'SCAN_OUTBOUND',
+    ]);
+    const item = await itemNow(b.box1);
+    expect(item.status).toBe('AT_DOCK');
+    expect(item.currentLocationId).toBe(hcmcDockId);
+    expect(item.currentLegId).toBeUndefined();
+    expect(
+      (await waiting(b.box1, b.dropoffRoute.id, hcmcDockId)).sort(),
+    ).toEqual(['PHOTO', 'SCAN_OUTBOUND']);
+    expect((await shipmentNow(b.root.id)).status).toBe('AT_DOCK');
+    expect((await shipmentNow(b.legs.leg2)).status).toBe('AT_DOCK');
+    const missingTask = (await dockTaskModel
+      .findOne({ itemId: b.box1, type: 'EXCEPTION' })
+      .lean<DockTask>())!;
+    expect(missingTask.metadata).toMatchObject({ foundBy: expect.any(String) });
+    expect(missingTask.metadata?.foundAt).toBeDefined();
+
+    // It goes on: scan out and photo at dock B' put it on leg 3.
+    await handle(
+      b.box1,
+      b.dropoffRoute.id,
+      hcmcDockId,
+      (await itemNow(b.box1)).barcode!,
+    );
+    expect(await itemNow(b.box1)).toMatchObject({
+      status: 'IN_TRANSIT',
+      currentLegId: b.legs.leg3,
+    });
+    // Found again once more is refused: the item is not missing any more.
+    await foundAgain(b.trunkRoute.id, hcmcDockId, b.box1).expect(409);
+  }, 60_000);
+
+  it('makes a new scan-out pair, with its own photo, for an item that was missing as it was about to leave', async () => {
+    const b = await book();
+    await pickedUp(b);
+    for (const box of [b.box1, b.box2]) {
+      const barcode = await labeled(box, b.pickupRoute.id, hanoiDockId);
+      await handle(box, b.pickupRoute.id, hanoiDockId, barcode);
+    }
+    // Both boxes wait at dock A' for leg 2, and both are found missing there.
+    await markMissing(b, b.trunkRoute.id, hanoiDockId, b.box1);
+    await markMissing(b, b.trunkRoute.id, hanoiDockId, b.box2);
+    await drain();
+    expect((await shipmentNow(b.legs.leg2)).status).toBe('EXCEPTION');
+    expect(await waiting(b.box1, b.trunkRoute.id, hanoiDockId)).toEqual([]);
+
+    const found = (
+      await foundAgain(b.trunkRoute.id, hanoiDockId, b.box1).expect(201)
+    ).body as DockActionResponse;
+    await drain();
+    expect(found.pendingTasks.map((task) => task.type).sort()).toEqual([
+      'PHOTO',
+      'SCAN_OUTBOUND',
+    ]);
+    expect(await itemNow(b.box1)).toMatchObject({
+      status: 'AT_DOCK',
+      currentLocationId: hanoiDockId,
+    });
+    expect((await shipmentNow(b.legs.leg2)).status).not.toBe('EXCEPTION');
+    // Box 2 is still missing, so the booking stays EXCEPTION.
+    expect((await shipmentNow(b.root.id)).status).toBe('EXCEPTION');
+
+    // The scan alone does not load the item: the new pair needs its own photo.
+    const barcode = (await itemNow(b.box1)).barcode!;
+    const open = await dockTaskModel
+      .find({
+        itemId: b.box1,
+        routeId: b.trunkRoute.id,
+        locationId: hanoiDockId,
+        status: 'PENDING',
+      })
+      .lean<DockTask[]>();
+    const outScan = open.find(
+      (task) => task.type === DockTaskType.SCAN_OUTBOUND,
+    )!;
+    const outPhoto = open.find((task) => task.type === DockTaskType.PHOTO)!;
+    await scan(outScan.id, barcode).expect(201);
+    await drain();
+    expect((await itemNow(b.box1)).status).toBe('AT_DOCK');
+    await photo(outPhoto.id).expect(201);
+    await drain();
+    expect(await itemNow(b.box1)).toMatchObject({
+      status: 'IN_TRANSIT',
+      currentLegId: b.legs.leg2,
+    });
+  }, 60_000);
+
+  it('refuses to find an item that is not missing there, at a store, or on no route', async () => {
+    const b = await book();
+    await pickedUp(b);
+    // Not marked missing at all.
+    await foundAgain(b.pickupRoute.id, hanoiDockId, b.box1).expect(404);
+    // A store is not a dock.
+    await foundAgain(b.pickupRoute.id, b.storeAId, b.box1).expect(409);
+    // Neither the stop nor the item belongs to the route.
+    await foundAgain(b.pickupRoute.id, generateUlid(), b.box1).expect(404);
+    await foundAgain(b.pickupRoute.id, hanoiDockId, generateUlid()).expect(404);
+    await foundAgain(b.pickupRoute.id, 'x', b.box1).expect(400);
+    await http()
+      .post('/dock-tasks/found')
+      .send({
+        routeId: b.pickupRoute.id,
+        locationId: hanoiDockId,
+        itemId: b.box1,
+      })
+      .expect(401);
+    expect(await dockTaskModel.countDocuments({ type: 'EXCEPTION' })).toBe(0);
+  }, 30_000);
+
+  it('repeats only the publish of a found item after a 503', async () => {
+    const b = await book();
+    await pickedUp(b);
+    const barcode = await labeled(b.box1, b.pickupRoute.id, hanoiDockId);
+    await handle(b.box1, b.pickupRoute.id, hanoiDockId, barcode);
+    await markMissing(b, b.trunkRoute.id, hanoiDockId, b.box1);
+    await drain();
+
+    rabbit.publishEvent.mockRejectedValueOnce(new Error('no confirm'));
+    await foundAgain(b.trunkRoute.id, hanoiDockId, b.box1).expect(503);
+    const tasks = await dockTaskModel.countDocuments();
+    expect(keysQueued()).toEqual([]);
+    expect((await itemNow(b.box1)).status).toBe('EXCEPTION');
+
+    await foundAgain(b.trunkRoute.id, hanoiDockId, b.box1).expect(201);
+    expect(keysQueued()).toEqual(['dock.item.handled']);
+    expect(await dockTaskModel.countDocuments()).toBe(tasks);
+    await drain();
+    expect((await itemNow(b.box1)).status).toBe('AT_DOCK');
+  }, 30_000);
+
   it('lets only the right roles act', async () => {
     const b = await book();
     await http()
@@ -1096,6 +1284,143 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     ).toEqual(['pending', 'failed']);
     expect((await shipmentNow(b.legs.leg1)).status).toBe('AT_DOCK');
   }, 30_000);
+
+  it('returns the history of an item: pickup, scans and photos, delivery, oldest first', async () => {
+    const b = await book();
+    await pickedUp(b);
+    const barcode = new Map<string, string>();
+    for (const box of [b.box1, b.box2]) {
+      barcode.set(box, await labeled(box, b.pickupRoute.id, hanoiDockId));
+    }
+    for (const box of [b.box1, b.box2]) {
+      const code = barcode.get(box)!;
+      await handle(box, b.pickupRoute.id, hanoiDockId, code);
+      await handle(box, b.trunkRoute.id, hanoiDockId, code);
+      await handle(box, b.trunkRoute.id, hcmcDockId, code);
+      await handle(box, b.dropoffRoute.id, hcmcDockId, code);
+    }
+    await post('/dock-tasks/confirm', managerToken, deliveryBody(b)).expect(
+      201,
+    );
+    await drain();
+
+    const history = (
+      await http()
+        .get(`/dock-tasks/history?itemId=${b.box1}`)
+        .set('Authorization', bearer(operatorToken))
+        .expect(200)
+    ).body as ItemHistoryResponse;
+
+    expect(history.item).toMatchObject({
+      id: b.box1,
+      status: 'DELIVERED',
+      barcode: barcode.get(b.box1),
+      shipmentId: b.root.id,
+      shipmentCode: b.root.code,
+    });
+    expect(history.legs.map((leg) => leg.id)).toEqual([
+      b.legs.leg1,
+      b.legs.leg2,
+      b.legs.leg3,
+    ]);
+    expect(history.legs[0]).toMatchObject({
+      routeId: b.pickupRoute.id,
+      routeNumber: b.pickupRoute.routeNumber,
+    });
+    expect(history.events.map((event) => event.type)).toEqual([
+      'PICKED_UP',
+      'SCANNED_IN',
+      'PHOTO',
+      'SCANNED_OUT',
+      'PHOTO',
+      'SCANNED_IN',
+      'PHOTO',
+      'SCANNED_OUT',
+      'PHOTO',
+      'DELIVERED',
+    ]);
+    const times = history.events.map((event) => Date.parse(event.at));
+    expect(times).toEqual([...times].sort((left, right) => left - right));
+    expect(history.events[0]).toMatchObject({
+      location: { id: b.storeAId },
+      routeId: b.pickupRoute.id,
+      performedBy: null,
+    });
+    expect(history.events[1]).toMatchObject({
+      location: { id: hanoiDockId, name: 'Hanoi Cross-Dock' },
+      routeNumber: b.pickupRoute.routeNumber,
+      performedBy: { id: operatorId, name: 'Test DOCK_OPERATOR' },
+    });
+    expect(history.events[9]).toMatchObject({
+      location: { id: b.storeBId },
+      routeId: b.dropoffRoute.id,
+    });
+  }, 60_000);
+
+  it('shows MISSING with its note and FOUND once the missing task is resolved', async () => {
+    const b = await book();
+    await pickedUp(b);
+    await post('/dock-tasks/missing', managerToken, {
+      routeId: b.pickupRoute.id,
+      locationId: hanoiDockId,
+      itemId: b.box2,
+      note: 'Not in the truck',
+    }).expect(201);
+    await drain();
+    const history = async () =>
+      (
+        await http()
+          .get(`/dock-tasks/history?itemId=${b.box2}`)
+          .set('Authorization', bearer(managerToken))
+          .expect(200)
+      ).body as ItemHistoryResponse;
+
+    // The pair closed by "mark missing" was never done, so it is no event.
+    const lost = await history();
+    expect(lost.item.status).toBe('EXCEPTION');
+    expect(lost.events.map((event) => event.type)).toEqual([
+      'PICKED_UP',
+      'MISSING',
+    ]);
+    expect(lost.events[1]).toMatchObject({
+      note: 'Not in the truck',
+      location: { id: hanoiDockId },
+    });
+
+    await dockTaskModel.updateOne(
+      { itemId: b.box2, type: DockTaskType.EXCEPTION },
+      {
+        $set: {
+          'metadata.foundAt': new Date(),
+          'metadata.foundBy': operatorId,
+          'metadata.foundNote': 'Behind the pallet',
+        },
+      },
+    );
+    const found = await history();
+    expect(found.events.map((event) => event.type)).toEqual([
+      'PICKED_UP',
+      'MISSING',
+      'FOUND',
+    ]);
+    expect(found.events[2]).toMatchObject({
+      note: 'Behind the pallet',
+      performedBy: { id: operatorId, name: 'Test DOCK_OPERATOR' },
+    });
+  }, 30_000);
+
+  it('answers 404, 400, 401 and 403 for the history of an item', async () => {
+    const get = (query: string, token?: string) => {
+      const call = http().get(`/dock-tasks/history${query}`);
+      return token ? call.set('Authorization', bearer(token)) : call;
+    };
+
+    await get(`?itemId=${generateUlid()}`, operatorToken).expect(404);
+    await get('?itemId=nope', operatorToken).expect(400);
+    await get('', operatorToken).expect(400);
+    await get(`?itemId=${generateUlid()}`).expect(401);
+    await get(`?itemId=${generateUlid()}`, adminToken).expect(403);
+  });
 
   it('marks an item missing on a route that carries two legs of its booking', async () => {
     const b = await book();

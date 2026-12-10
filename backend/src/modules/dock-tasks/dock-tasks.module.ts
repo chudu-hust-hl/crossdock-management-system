@@ -10,6 +10,7 @@ import { UsersModule } from '../users/users.module';
 import { ItemHandledConsumer } from './item-handled.consumer';
 import { DockTasksController } from './dock-tasks.controller';
 import { DockTasksService } from './dock-tasks.service';
+import { ItemHistoryService } from './item-history.service';
 import { DockTask, DockTaskSchema } from './schemas/dock-task.schema';
 
 /**
@@ -32,6 +33,6 @@ import { DockTask, DockTaskSchema } from './schemas/dock-task.schema';
     UsersModule,
   ],
   controllers: [DockTasksController],
-  providers: [DockTasksService, ItemHandledConsumer],
+  providers: [DockTasksService, ItemHandledConsumer, ItemHistoryService],
 })
 export class DockTasksModule {}

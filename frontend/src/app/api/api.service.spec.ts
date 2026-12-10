@@ -99,6 +99,23 @@ describe('ApiService', () => {
     request.flush({ completedTasks: [], pendingTasks: [] });
   });
 
+  it('marks an item found again and reads its history', () => {
+    const body = { routeId: ULID, locationId: ULID, itemId: ULID };
+    api.foundItem(body).subscribe();
+    api.getItemHistory(ULID).subscribe();
+
+    const found = http.expectOne(`${environment.apiBaseUrl}/dock-tasks/found`);
+    expect(found.request.method).toBe('POST');
+    expect(found.request.body).toEqual(body);
+    found.flush({ completedTasks: [], pendingTasks: [] });
+    const history = http.expectOne(
+      (req) => req.url === `${environment.apiBaseUrl}/dock-tasks/history`,
+    );
+    expect(history.request.method).toBe('GET');
+    expect(history.request.params.get('itemId')).toBe(ULID);
+    history.flush({});
+  });
+
   it('lists a dock’s routes by their stop and its tasks', () => {
     api
       .getRoutes({ stopLocationId: ULID, stopType: 'DROPOFF', page: 1, limit: 20, status: '' })

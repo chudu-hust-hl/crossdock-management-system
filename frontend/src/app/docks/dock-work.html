@@ -128,7 +128,7 @@
           >
             <div class="dock-info">
               <div class="dock-title">
-                <strong>{{ text(item.itemCode) }}</strong>
+                <button class="key" [appItemLink]="item.itemId">{{ text(item.itemCode) }}</button>
                 @if (item.kind === 'absent') {
                   <span class="badge">Not arrived</span>
                 } @else if (item.kind === 'missing') {
@@ -211,6 +211,10 @@
                   </button>
                 </div>
               </div>
+            }
+
+            @if (item.kind === 'missing' && canFind(item)) {
+              <button type="button" (click)="foundItem(item.itemId)">Found</button>
             }
 
             @if (noteFor() === item.itemId) {

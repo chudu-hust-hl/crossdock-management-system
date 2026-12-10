@@ -22,6 +22,7 @@ import { ApiService, errorMessage } from '../api/api.service';
 import { load, LOADING } from '../api/load-state';
 import { logLines, whenLabel } from '../shared/status-log';
 import { windowLabel } from '../shared/time-window';
+import { ItemLink } from '../items/item-modal';
 
 type StoreEnd = 'pickup' | 'dropoff';
 
@@ -34,7 +35,7 @@ const LOCAL_INPUT_FORMAT = "yyyy-MM-dd'T'HH:mm";
 
 @Component({
   selector: 'app-shipment-detail',
-  imports: [RouterLink, DatePipe, DecimalPipe, NzIconDirective],
+  imports: [ItemLink, RouterLink, DatePipe, DecimalPipe, NzIconDirective],
   providers: [provideNzIconsPatch([EditOutline])],
   templateUrl: './shipment-detail.html',
   host: { class: 'soft narrow' },
