@@ -22,6 +22,11 @@ export class AuthService {
     private readonly jwtService: JwtService,
   ) {}
 
+  /** The logged-in user, read fresh from the database (roles and docks may have changed). */
+  me(id: string): Promise<User> {
+    return this.usersService.findById(id);
+  }
+
   /**
    * An unknown email, a wrong password, and a user that is not ACTIVE all fail
    * with the same `401`, so a caller cannot find out which emails exist.

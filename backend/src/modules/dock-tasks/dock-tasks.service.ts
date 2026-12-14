@@ -28,6 +28,7 @@ import { RoutesService, StopProgress } from '../routes/routes.service';
 import { Route } from '../routes/schemas/route.schema';
 import { RouteStop } from '../routes/schemas/route-stop.schema';
 import { ShipmentsService } from '../shipments/shipments.service';
+import { assertDock } from '../users/dock-scope';
 import { AuthenticatedUser } from '../users/users.service';
 import { AssignBarcodeDto } from './dto/assign-barcode.dto';
 import { ConfirmStopDto } from './dto/confirm-stop.dto';
@@ -200,8 +201,12 @@ export class DockTasksService {
    * §4.2: the first inbound assigns `B-<nnnn>-<MMYY>` once. A later call returns the
    * same code and writes nothing. Outbound and a later inbound do not assign.
    */
-  async assignBarcode(dto: AssignBarcodeDto): Promise<string> {
+  async assignBarcode(
+    dto: AssignBarcodeDto,
+    user: AuthenticatedUser,
+  ): Promise<string> {
     const task = await this.findTask(dto.taskId, [DockTaskType.SCAN_INBOUND]);
+    assertDock(user, task.locationId);
     if (task.status !== DockTaskStatus.PENDING) {
       throw new NotFoundException(`No PENDING SCAN_INBOUND task ${dto.taskId}`);
     }
@@ -218,6 +223,7 @@ export class DockTasksService {
    */
   async scan(dto: ScanDto, user: AuthenticatedUser): Promise<DockActionResult> {
     const task = await this.findTask(dto.taskId, SCAN_TYPES);
+    assertDock(user, task.locationId);
     const item = await this.itemsService.findById(task.itemId);
     if (item.status === ItemStatus.EXCEPTION) {
       throw new ConflictException(
@@ -259,6 +265,7 @@ export class DockTasksService {
   ): Promise<DockActionResult> {
     const extension = photoExtension(photo);
     const task = await this.findTask(dto.taskId, [DockTaskType.PHOTO]);
+    assertDock(user, task.locationId);
     this.rabbit.assertConnected();
 
     // Repeating the photo of a completed task stores no second file; it only checks the
@@ -292,6 +299,7 @@ export class DockTasksService {
     dto: MarkMissingDto,
     user: AuthenticatedUser,
   ): Promise<DockActionResult> {
+    assertDock(user, dto.locationId);
     const route = await this.routesService.findById(dto.routeId);
     if (!route.stops.some((stop) => stop.locationId === dto.locationId)) {
       throw new NotFoundException(
@@ -400,6 +408,7 @@ export class DockTasksService {
     dto: FoundItemDto,
     user: AuthenticatedUser,
   ): Promise<DockActionResult> {
+    assertDock(user, dto.locationId);
     const route = await this.routesService.findById(dto.routeId);
     if (!route.stops.some((stop) => stop.locationId === dto.locationId)) {
       throw new NotFoundException(
@@ -573,7 +582,11 @@ export class DockTasksService {
   }
 
   /** The non-deleted tasks of one route at one Location, every status, oldest first. */
-  async findTasks(query: ListDockTasksQueryDto): Promise<DockTaskRow[]> {
+  async findTasks(
+    query: ListDockTasksQueryDto,
+    user: AuthenticatedUser,
+  ): Promise<DockTaskRow[]> {
+    assertDock(user, query.locationId);
     const route = await this.routesService.findById(query.routeId);
     const tasks = await this.dockTaskModel
       .find({

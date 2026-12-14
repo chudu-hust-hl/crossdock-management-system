@@ -1,7 +1,7 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { provideRouter, Router } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import { environment } from '../../environments/environment';
 import {
@@ -13,6 +13,7 @@ import {
   RouteView,
 } from '../api/api.models';
 import { SESSION_STORAGE_KEY } from '../auth/session';
+import { signInAs } from '../auth/test-session';
 import { DockCamera } from './dock-camera';
 import { DOCK_ROUTES } from './docks.routes';
 
@@ -185,7 +186,14 @@ function signIn(...roles: string[]): void {
     JSON.stringify({
       accessToken: 'token',
       expiresAt: Date.now() + 60_000,
-      user: { id: 'U1', fullName: 'Ada', email: 'ada@example.com', roles, status: 'ACTIVE' },
+      user: {
+        id: 'U1',
+        fullName: 'Ada',
+        email: 'ada@example.com',
+        roles,
+        status: 'ACTIVE',
+        locationIds: [DOCK],
+      },
     }),
   );
 }
@@ -886,7 +894,7 @@ describe('DockWork', () => {
     expect(button(harness, 'Found')).toBeDefined();
   });
 
-  it('does not offer Found to a dock manager', async () => {
+  it('offers Found to a dock manager at their own dock', async () => {
     signIn('DOCK_MANAGER');
     const harness = await RouterTestingHarness.create();
     await harness.navigateByUrl(`/docks/${DOCK}/routes/${ROUTE}`);
@@ -895,7 +903,24 @@ describe('DockWork', () => {
     await settle(harness);
 
     expect(root(harness).querySelector('[data-kind="missing"]')).not.toBeNull();
-    expect(button(harness, 'Found')).toBeUndefined();
+    expect(button(harness, 'Found')).toBeDefined();
+  });
+
+  it('sends an operator of another dock to the dock list instead of the work page', async () => {
+    signInAs(['DOCK_OPERATOR'], ['01OTHERDOCK00000000000000']);
+    const harness = await RouterTestingHarness.create();
+    await harness.navigateByUrl(`/docks/${DOCK}/routes/${ROUTE}`);
+
+    http.expectNone(`${API}/routes/${ROUTE}`);
+    http.expectNone((req) => req.url === `${API}/dock-tasks`);
+    http.expectOne(`${API}/locations/01OTHERDOCK00000000000000`).flush({
+      id: '01OTHERDOCK00000000000000',
+      name: 'Other Dock',
+      type: 'CROSS_DOCK',
+      address: {},
+      status: 'ACTIVE',
+    });
+    expect(TestBed.inject(Router).url).toBe('/docks');
   });
 
   it('stops the camera when the page is left', async () => {
@@ -903,14 +928,13 @@ describe('DockWork', () => {
     camera.stop.mockClear();
 
     await harness.navigateByUrl('/docks');
-    http
-      .expectOne((req) => req.url === `${API}/locations`)
-      .flush({
-        items: [],
-        page: 1,
-        limit: 20,
-        total: 0,
-      });
+    http.expectOne(`${API}/locations/${DOCK}`).flush({
+      id: DOCK,
+      name: 'Hanoi Dock',
+      type: 'CROSS_DOCK',
+      address: {},
+      status: 'ACTIVE',
+    });
 
     expect(camera.stop).toHaveBeenCalled();
   });

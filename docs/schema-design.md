@@ -138,6 +138,7 @@ There is no `locationCode`. A location is identified by its `id`.
 | `email` | `String` | yes | | unique, trimmed, **lower-cased**, so case variants collide on the unique index |
 | `passwordHash` | `String` | no | | bcrypt hash (`bcryptjs`, cost 10) of the login password. Never plaintext, never returned. `select: false`: excluded from queries unless `.select('+passwordHash')`. |
 | `roles` | `UserRole[]` | yes | `[]` | `SYS_ADMIN`, `ADMIN`, `DOCK_MANAGER`, `DOCK_OPERATOR`. A user may hold several. The schema allows `[]`; `CreateUserDto` and `UpdateUserDto` require at least one role, without duplicates ([`domain-model.md` §4.2](./domain-model.md#42-user)). |
+| `locationIds` | `String[]` | yes | `[]` | ULIDs of the docks (`CROSS_DOCK` Locations) where the user works. Not a reference the database enforces: `UsersService` checks on create and update that each id is an existing, non-deleted `CROSS_DOCK` and that a `DOCK_MANAGER` or `DOCK_OPERATOR` who is not a `SYS_ADMIN` or `ADMIN` has at least one ([`domain-model.md` §4.2](./domain-model.md#42-user)). |
 | `status` | `UserStatus` | yes | `ACTIVE` | `ACTIVE`, `INACTIVE`, `LOCKED` |
 | `lastLoginAt` | `Date` | no | | |
 

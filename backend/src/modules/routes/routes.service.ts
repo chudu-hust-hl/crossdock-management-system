@@ -23,6 +23,8 @@ import { DockEventType } from '../messaging/dock-event-type.enum';
 import { ItemActionEvent } from '../messaging/dock-events';
 import { MetadataService } from '../metadata/metadata.service';
 import { ShipmentStatus } from '../shipments/enums/shipment-status.enum';
+import { assertAnyDock, isGlobal } from '../users/dock-scope';
+import type { AuthenticatedUser } from '../users/users.service';
 import { DeliveryInfo } from '../shipments/schemas/delivery-info.schema';
 import { Shipment } from '../shipments/schemas/shipment.schema';
 import { ListRoutesQueryDto } from './dto/list-routes-query.dto';
@@ -293,10 +295,13 @@ export class RoutesService {
    * Non-deleted routes, one page. The Locations and the pending-task counts of the page
    * are one query each. Sort is `appointment.from` ascending, then `id`.
    */
-  async findPage(query: ListRoutesQueryDto): Promise<RoutePageResponse> {
+  async findPage(
+    query: ListRoutesQueryDto,
+    user: AuthenticatedUser,
+  ): Promise<RoutePageResponse> {
     const page = await findPage(
       this.routeModel,
-      this.buildListFilter(query),
+      this.buildListFilter(query, user),
       buildSort('appointment.from', SortOrder.ASC),
       query,
     );
@@ -315,8 +320,12 @@ export class RoutesService {
   }
 
   /** One route, its stop locations, the shipments on it, and timing warnings. */
-  async findView(id: string): Promise<RouteViewResponse> {
+  async findView(
+    id: string,
+    user: AuthenticatedUser,
+  ): Promise<RouteViewResponse> {
     const route = await this.requireRoute(id);
+    this.assertCanSee(route, user);
     return this.viewOf(route.toObject());
   }
 
@@ -327,12 +336,17 @@ export class RoutesService {
    * run in a fixed order: the legs taken from other routes, this route (legs, items,
    * stops, failed stops, status), and a new route for each removed leg.
    */
-  async update(id: string, dto: UpdateRouteDto): Promise<RouteViewResponse> {
+  async update(
+    id: string,
+    dto: UpdateRouteDto,
+    user: AuthenticatedUser,
+  ): Promise<RouteViewResponse> {
     const errors = updateRouteErrors(dto);
     if (errors.length > 0) {
       throw new BadRequestException(errors);
     }
     const route = await this.requireRoute(id);
+    this.assertCanSee(route, user);
     const addCodes = dto.addShipmentCodes ?? [];
     const remove = dto.removeShipmentIds ?? [];
     const changesLegsOrStops =
@@ -682,7 +696,18 @@ export class RoutesService {
     );
   }
 
-  private buildListFilter(query: ListRoutesQueryDto): FilterQuery<Route> {
+  /** `403` unless the user is global or one of the route's stops is at one of their docks. */
+  private assertCanSee(route: Route, user: AuthenticatedUser): void {
+    assertAnyDock(
+      user,
+      route.stops.map((stop) => stop.locationId),
+    );
+  }
+
+  private buildListFilter(
+    query: ListRoutesQueryDto,
+    user: AuthenticatedUser,
+  ): FilterQuery<Route> {
     const stop = {
       ...(query.stopLocationId && { locationId: query.stopLocationId }),
       ...(query.stopType && { type: query.stopType }),
@@ -694,6 +719,8 @@ export class RoutesService {
         routeNumber: containsIgnoringCase(query.routeNumber),
       }),
       ...(Object.keys(stop).length > 0 && { stops: { $elemMatch: stop } }),
+      // Not a SYS_ADMIN or ADMIN: only routes with a stop at one of the user's docks.
+      ...(!isGlobal(user) && { 'stops.locationId': { $in: user.locationIds } }),
     };
   }
 

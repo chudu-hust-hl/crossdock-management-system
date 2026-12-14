@@ -81,7 +81,7 @@ export class DockTasksController {
   ) {}
 
   @Post('confirm')
-  @Roles(UserRole.SYS_ADMIN, UserRole.DOCK_MANAGER)
+  @Roles(UserRole.SYS_ADMIN, UserRole.ADMIN)
   @ApiOperation({
     summary: 'Confirm the pickup or the delivery at a store stop of a route',
     description:
@@ -103,7 +103,7 @@ export class DockTasksController {
   @ApiUnauthorizedResponse(UNAUTHORIZED)
   @ApiForbiddenResponse({
     type: ErrorResponseDto,
-    description: 'The caller is neither a SYS_ADMIN nor a DOCK_MANAGER.',
+    description: 'The caller is neither a SYS_ADMIN nor an ADMIN.',
   })
   @ApiNotFoundResponse({
     type: ErrorResponseDto,
@@ -138,7 +138,8 @@ export class DockTasksController {
   @ApiUnauthorizedResponse(UNAUTHORIZED)
   @ApiForbiddenResponse({
     type: ErrorResponseDto,
-    description: 'The caller is neither a SYS_ADMIN nor a DOCK_OPERATOR.',
+    description:
+      'The caller is neither a SYS_ADMIN nor a DOCK_OPERATOR, or the task is at a dock that is not one of theirs.',
   })
   @ApiNotFoundResponse({
     type: ErrorResponseDto,
@@ -150,8 +151,11 @@ export class DockTasksController {
     description:
       'The generated barcode is already registered. The item stays without one.',
   })
-  async assignBarcode(@Body() dto: AssignBarcodeDto): Promise<BarcodeResponse> {
-    return { barcode: await this.dockTasksService.assignBarcode(dto) };
+  async assignBarcode(
+    @Body() dto: AssignBarcodeDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<BarcodeResponse> {
+    return { barcode: await this.dockTasksService.assignBarcode(dto, user) };
   }
 
   @Post('scan')
@@ -174,7 +178,8 @@ export class DockTasksController {
   @ApiUnauthorizedResponse(UNAUTHORIZED)
   @ApiForbiddenResponse({
     type: ErrorResponseDto,
-    description: 'The caller is neither a SYS_ADMIN nor a DOCK_OPERATOR.',
+    description:
+      'The caller is neither a SYS_ADMIN nor a DOCK_OPERATOR, or the task is at a dock that is not one of theirs.',
   })
   @ApiNotFoundResponse({
     type: ErrorResponseDto,
@@ -219,7 +224,8 @@ export class DockTasksController {
   @ApiUnauthorizedResponse(UNAUTHORIZED)
   @ApiForbiddenResponse({
     type: ErrorResponseDto,
-    description: 'The caller is neither a SYS_ADMIN nor a DOCK_OPERATOR.',
+    description:
+      'The caller is neither a SYS_ADMIN nor a DOCK_OPERATOR, or the task is at a dock that is not one of theirs.',
   })
   @ApiNotFoundResponse({
     type: ErrorResponseDto,
@@ -241,7 +247,12 @@ export class DockTasksController {
   }
 
   @Post('missing')
-  @Roles(UserRole.SYS_ADMIN, UserRole.DOCK_MANAGER, UserRole.DOCK_OPERATOR)
+  @Roles(
+    UserRole.SYS_ADMIN,
+
+    UserRole.DOCK_MANAGER,
+    UserRole.DOCK_OPERATOR,
+  )
   @ApiOperation({
     summary: 'Mark one expected item missing at a stop of a route',
     description:
@@ -259,7 +270,7 @@ export class DockTasksController {
   @ApiForbiddenResponse({
     type: ErrorResponseDto,
     description:
-      'The caller is not a SYS_ADMIN, a DOCK_MANAGER, or a DOCK_OPERATOR.',
+      'The caller is not a SYS_ADMIN, a DOCK_MANAGER, or a DOCK_OPERATOR, or the Location is not one of their docks.',
   })
   @ApiNotFoundResponse({
     type: ErrorResponseDto,
@@ -281,7 +292,12 @@ export class DockTasksController {
   }
 
   @Post('found')
-  @Roles(UserRole.SYS_ADMIN, UserRole.DOCK_MANAGER, UserRole.DOCK_OPERATOR)
+  @Roles(
+    UserRole.SYS_ADMIN,
+
+    UserRole.DOCK_MANAGER,
+    UserRole.DOCK_OPERATOR,
+  )
   @ApiOperation({
     summary: 'An item marked missing at a dock is found again',
     description:
@@ -301,7 +317,7 @@ export class DockTasksController {
   @ApiForbiddenResponse({
     type: ErrorResponseDto,
     description:
-      'The caller is not a SYS_ADMIN, a DOCK_MANAGER, or a DOCK_OPERATOR.',
+      'The caller is not a SYS_ADMIN, a DOCK_MANAGER, or a DOCK_OPERATOR, or the Location is not one of their docks.',
   })
   @ApiNotFoundResponse({
     type: ErrorResponseDto,
@@ -321,7 +337,12 @@ export class DockTasksController {
   }
 
   @Get()
-  @Roles(UserRole.SYS_ADMIN, UserRole.DOCK_MANAGER, UserRole.DOCK_OPERATOR)
+  @Roles(
+    UserRole.SYS_ADMIN,
+    UserRole.ADMIN,
+    UserRole.DOCK_MANAGER,
+    UserRole.DOCK_OPERATOR,
+  )
   @ApiOperation({
     summary: 'List the dock tasks of one route at one Location',
     description:
@@ -339,7 +360,7 @@ export class DockTasksController {
   @ApiForbiddenResponse({
     type: ErrorResponseDto,
     description:
-      'The caller is not a SYS_ADMIN, a DOCK_MANAGER or a DOCK_OPERATOR.',
+      'The caller is not a SYS_ADMIN, an ADMIN, a DOCK_MANAGER or a DOCK_OPERATOR, or `locationId` is not one of their docks.',
   })
   @ApiNotFoundResponse({
     type: ErrorResponseDto,
@@ -347,13 +368,19 @@ export class DockTasksController {
   })
   async findTasks(
     @Query() query: ListDockTasksQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
   ): Promise<DockTaskRowResponse[]> {
-    const rows = await this.dockTasksService.findTasks(query);
+    const rows = await this.dockTasksService.findTasks(query, user);
     return rows.map((row) => toDockTaskRowResponse(row));
   }
 
   @Get('history')
-  @Roles(UserRole.SYS_ADMIN, UserRole.DOCK_MANAGER, UserRole.DOCK_OPERATOR)
+  @Roles(
+    UserRole.SYS_ADMIN,
+    UserRole.ADMIN,
+    UserRole.DOCK_MANAGER,
+    UserRole.DOCK_OPERATOR,
+  )
   @ApiOperation({
     summary: 'The history of one item',
     description:
@@ -370,7 +397,7 @@ export class DockTasksController {
   @ApiForbiddenResponse({
     type: ErrorResponseDto,
     description:
-      'The caller is not a SYS_ADMIN, a DOCK_MANAGER or a DOCK_OPERATOR.',
+      'The caller is not a SYS_ADMIN, an ADMIN, a DOCK_MANAGER or a DOCK_OPERATOR, or the item has no dock task at one of their docks.',
   })
   @ApiNotFoundResponse({
     type: ErrorResponseDto,
@@ -378,7 +405,8 @@ export class DockTasksController {
   })
   findHistory(
     @Query() query: ItemHistoryQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
   ): Promise<ItemHistoryResponse> {
-    return this.itemHistoryService.find(query);
+    return this.itemHistoryService.find(query, user);
   }
 }

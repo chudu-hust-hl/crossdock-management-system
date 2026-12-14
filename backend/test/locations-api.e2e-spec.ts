@@ -307,12 +307,20 @@ describe('Locations API (integration)', () => {
     async function list(query: string) {
       const response = await request(app.getHttpServer())
         .get(`/locations${query}`)
+        .set('Authorization', bearer(adminToken))
         .expect(200);
       return response.body as LocationPageResponse;
     }
 
     const names = (page: LocationPageResponse) =>
       page.items.map((location) => location.name);
+
+    it('needs a token, of any role', async () => {
+      await request(app.getHttpServer()).get('/locations').expect(401);
+      await request(app.getHttpServer())
+        .get('/locations/01M5HJ2FXJ9RYWMT6YT7YX9KH7')
+        .expect(401);
+    });
 
     it('returns the first page of non-deleted locations, sorted by name', async () => {
       const page = await list('');
@@ -386,6 +394,7 @@ describe('Locations API (integration)', () => {
     ])('rejects %s with 400', async (query, message) => {
       const response = await request(app.getHttpServer())
         .get(`/locations${query}`)
+        .set('Authorization', bearer(adminToken))
         .expect(400);
 
       expect((response.body as { message: string[] }).message).toContain(
@@ -401,6 +410,7 @@ describe('Locations API (integration)', () => {
 
       const response = await request(app.getHttpServer())
         .get(`/locations/${id}`)
+        .set('Authorization', bearer(adminToken))
         .expect(200);
 
       expect(response.body).toEqual(created.body);
@@ -411,15 +421,20 @@ describe('Locations API (integration)', () => {
       const { id } = created.body as LocationResponse;
       await locationModel.updateOne({ id }, { deletedAt: new Date() });
 
-      await request(app.getHttpServer()).get(`/locations/${id}`).expect(404);
+      await request(app.getHttpServer())
+        .get(`/locations/${id}`)
+        .set('Authorization', bearer(adminToken))
+        .expect(404);
       await request(app.getHttpServer())
         .get(`/locations/${generateUlid()}`)
+        .set('Authorization', bearer(adminToken))
         .expect(404);
     });
 
     it('returns 400 for an id that is not a ULID', async () => {
       const response = await request(app.getHttpServer())
         .get('/locations/507f1f77bcf86cd799439011')
+        .set('Authorization', bearer(adminToken))
         .expect(400);
 
       expect((response.body as { message: string[] }).message).toEqual([

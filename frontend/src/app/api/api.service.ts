@@ -5,6 +5,7 @@ import { environment } from '../../environments/environment';
 import {
   AssignBarcodeRequest,
   AssignBarcodeResult,
+  CreateUserRequest,
   ConfirmStopRequest,
   DockActionResult,
   MarkMissingRequest,
@@ -14,6 +15,8 @@ import {
   Location,
   LoginResponse,
   Page,
+  UpdateUserRequest,
+  User,
   PhotoRequest,
   RouteSummary,
   RouteUpdate,
@@ -36,6 +39,27 @@ export class ApiService {
 
   login(email: string, password: string): Observable<LoginResponse> {
     return this.http.post<LoginResponse>(`${this.baseUrl}/auth/login`, { email, password });
+  }
+
+  /** The logged-in user, read fresh from the database (roles and docks may have changed). */
+  getMe(): Observable<User> {
+    return this.http.get<User>(`${this.baseUrl}/auth/me`);
+  }
+
+  getUsers(query: ListQuery): Observable<Page<User>> {
+    return this.http.get<Page<User>>(`${this.baseUrl}/users`, { params: toHttpParams(query) });
+  }
+
+  getUser(id: string): Observable<User> {
+    return this.http.get<User>(`${this.baseUrl}/users/${encodeURIComponent(id)}`);
+  }
+
+  createUser(body: CreateUserRequest): Observable<User> {
+    return this.http.post<User>(`${this.baseUrl}/users`, body);
+  }
+
+  updateUser(id: string, body: UpdateUserRequest): Observable<User> {
+    return this.http.put<User>(`${this.baseUrl}/users/${encodeURIComponent(id)}`, body);
   }
 
   getLocations(query: ListQuery): Observable<Page<Location>> {
@@ -180,5 +204,8 @@ export function errorMessage(error: unknown): string {
   }
   const body = error.error as { message?: string | string[] } | null;
   const message = Array.isArray(body?.message) ? body.message.join('; ') : body?.message;
+  if (error.status === 403) {
+    return `403: ${message ?? 'You do not have permission to do this.'}`;
+  }
   return `${error.status}: ${message ?? error.statusText}`;
 }

@@ -10,6 +10,7 @@ import {
   MinLength,
   ValidateIf,
 } from 'class-validator';
+import { IsUlid } from '../../../common/decorators/is-ulid.decorator';
 import { Trim } from '../../../common/decorators/trim.decorator';
 import { UserRole } from '../enums/user-role.enum';
 import { UserStatus } from '../enums/user-status.enum';
@@ -46,6 +47,19 @@ export class UpdateUserDto {
   @ArrayUnique()
   @IsEnum(UserRole, { each: true })
   roles?: UserRole[];
+
+  @ApiPropertyOptional({
+    type: [String],
+    description:
+      'Replaces all docks: ULIDs of existing, non-deleted CROSS_DOCK Locations, no ' +
+      'duplicates. After the change a user with DOCK_MANAGER or DOCK_OPERATOR who is ' +
+      'neither SYS_ADMIN nor ADMIN needs at least one.',
+  })
+  @ValidateIf(IF_SENT)
+  @IsArray()
+  @ArrayUnique()
+  @IsUlid({ each: true })
+  locationIds?: string[];
 
   @ApiPropertyOptional({
     enum: UserStatus,

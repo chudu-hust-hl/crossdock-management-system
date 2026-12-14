@@ -45,6 +45,13 @@ export class User {
   })
   roles!: UserRole[];
 
+  /**
+   * The docks (CROSS_DOCK Locations, by ULID) where a DOCK_MANAGER or DOCK_OPERATOR
+   * works. A SYS_ADMIN or ADMIN is not limited by it; see `users/dock-scope.ts`.
+   */
+  @Prop({ type: [String], required: true, default: [] })
+  locationIds!: string[];
+
   @Prop({
     type: String,
     required: true,

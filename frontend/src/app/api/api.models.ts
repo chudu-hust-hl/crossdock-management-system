@@ -421,7 +421,11 @@ export interface BookingBatchRow {
   planError?: string;
 }
 
-export type UserRole = 'SYS_ADMIN' | 'ADMIN' | 'DOCK_MANAGER' | 'DOCK_OPERATOR';
+export const USER_ROLES = ['SYS_ADMIN', 'ADMIN', 'DOCK_MANAGER', 'DOCK_OPERATOR'] as const;
+export type UserRole = (typeof USER_ROLES)[number];
+
+export const USER_STATUSES = ['ACTIVE', 'INACTIVE', 'LOCKED'] as const;
+export type UserStatus = (typeof USER_STATUSES)[number];
 
 /** `UserResponse`; never contains the password hash. */
 export interface User {
@@ -429,10 +433,31 @@ export interface User {
   fullName: string;
   email: string;
   roles: UserRole[];
-  status: 'ACTIVE' | 'INACTIVE';
+  status: UserStatus;
+  /** The docks (CROSS_DOCK locations) a dock manager or operator works at. */
+  locationIds: string[];
   lastLoginAt?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+/** Body of `POST /users`. */
+export interface CreateUserRequest {
+  fullName: string;
+  email: string;
+  password: string;
+  roles: UserRole[];
+  locationIds: string[];
+}
+
+/** Body of `PUT /users/:id`; only the fields that are sent change. */
+export interface UpdateUserRequest {
+  fullName?: string;
+  email?: string;
+  password?: string;
+  roles?: UserRole[];
+  status?: UserStatus;
+  locationIds?: string[];
 }
 
 /** `LoginResponse`: the answer of `POST /auth/login`. */

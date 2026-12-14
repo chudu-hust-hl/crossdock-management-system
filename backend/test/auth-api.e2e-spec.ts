@@ -93,6 +93,7 @@ describe('Auth API (integration)', () => {
       'fullName',
       'id',
       'lastLoginAt',
+      'locationIds',
       'roles',
       'status',
       'updatedAt',
@@ -203,5 +204,39 @@ describe('Auth API (integration)', () => {
       .post('/auth/register')
       .send({ email: 'x@example.com', password: PASSWORD })
       .expect(404);
+  });
+
+  it('GET /auth/me returns the logged-in user as the database has it now', async () => {
+    await createUser('me@example.com', [UserRole.ADMIN]);
+    const { accessToken } = (
+      await login('me@example.com', PASSWORD).expect(200)
+    ).body as LoginResponse;
+
+    const first = await request(app.getHttpServer())
+      .get('/auth/me')
+      .set('Authorization', bearer(accessToken))
+      .expect(200);
+    expect(first.body).toMatchObject({
+      email: 'me@example.com',
+      roles: ['ADMIN'],
+      locationIds: [],
+    });
+    expect(first.body).not.toHaveProperty('passwordHash');
+
+    // A change after login shows at once, with the same token.
+    await userModel.updateOne(
+      { email: 'me@example.com' },
+      { $set: { roles: [UserRole.SYS_ADMIN, UserRole.ADMIN] } },
+    );
+    const changed = await request(app.getHttpServer())
+      .get('/auth/me')
+      .set('Authorization', bearer(accessToken))
+      .expect(200);
+    expect((changed.body as { roles: string[] }).roles).toEqual([
+      'SYS_ADMIN',
+      'ADMIN',
+    ]);
+
+    await request(app.getHttpServer()).get('/auth/me').expect(401);
   });
 });

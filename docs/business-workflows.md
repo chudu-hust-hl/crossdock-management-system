@@ -286,7 +286,7 @@ A route is the trip that moves the items of one or more child shipments through 
 
 A failure while assigning one child does not remove the children or the routes already created. No DockTask is created by booking or by route assignment. The first tasks are created when a dock action runs ([`scanning-flows.md`](./scanning-flows.md)).
 
-**Moving legs: `PUT /routes/:id`.** Legs are put onto one route afterwards, so that unrelated legs share a truck for several stops. The caller is a `SYS_ADMIN` or `DOCK_MANAGER`. The body is `UpdateRouteDto`; every field is optional, at least one is required:
+**Moving legs: `PUT /routes/:id`.** Legs are put onto one route afterwards, so that unrelated legs share a truck for several stops. The caller is a `SYS_ADMIN`, an `ADMIN` or a `DOCK_MANAGER`; a manager only on a route with a stop at one of their docks (`403` otherwise, nothing written). The body is `UpdateRouteDto`; every field is optional, at least one is required:
 
 | Field | Meaning |
 | --- | --- |
@@ -345,7 +345,7 @@ There is no sort parameter: the list is always by `name` ascending. Paging follo
 - **Response body:** `LocationResponse` (`dto/location-response.dto.ts`), with the public `id` and no `_id`, `__v`, or `deletedAt`. A list returns `LocationPageResponse`: `{ items, page, limit, total }`.
 - **Errors:** validation errors, including invalid query parameters, return `400` with Nest's standard `{ statusCode, message: string[], error }` body.
 - **For other modules:** `LocationsService.resolveCandidate(candidate)` applies the reuse rule to a `LocationCandidateDto` and returns `{ location, created }`. `LocationsModule` exports the service for the future shipment workflow. It has no HTTP endpoint of its own.
-- **Who may call it:** `POST /locations` needs a `SYS_ADMIN` token: `401` without a valid one, `403` for another role ([`domain-model.md` §4.2](./domain-model.md#42-user)). The two `GET`s are public.
+- **Who may call it:** `POST /locations` needs a `SYS_ADMIN` token: `401` without a valid one, `403` for another role ([`domain-model.md` §4.2](./domain-model.md#42-user)). The two `GET`s need a token of any role (`401` without one).
 - **Not implemented yet:** update and soft-delete.
 
 ## 7. Shipment API
@@ -383,7 +383,7 @@ There is no sort parameter and no `isRoot`, `parentId` or `locationId` filter: t
   - `409`: `PUT /shipments/:id` on a booking whose status is not `CREATED`.
   - `503`: pricing is not configured (§4.3), for booking and for a `PUT /shipments/:id` that sends `items`.
   - `500`: any other failure. A failure in steps 4 to 8 undoes the booking (§4.4). A failure while saving routed `deliveryInfos` does not.
-- **Who may call it:** `POST /shipments/book` and `PUT /shipments/:id` need a `SYS_ADMIN` or `ADMIN` token: `401` without a valid one, `403` for another role ([`domain-model.md` §4.2](./domain-model.md#42-user)). The `GET`s are public.
+- **Who may call it:** `POST /shipments/book` and `PUT /shipments/:id` need a `SYS_ADMIN` or `ADMIN` token: `401` without a valid one, `403` for another role ([`domain-model.md` §4.2](./domain-model.md#42-user)). The `GET`s need a token of any role (`401` without one).
 - **Not implemented yet:** cancelling shipments, adding or removing an Item of a booking, and changing a route's driver or vehicle. DockTasks are not created by booking. A route's `createdBy` is still the placeholder ULID, not the caller.
 
 ### 7.1 Booking view
@@ -443,16 +443,17 @@ Implemented in `backend/src/modules/auth/` (`AuthController`, `AuthService`, `Au
 | Endpoint | Behavior |
 | --- | --- |
 | `POST /auth/login` | Body: `LoginDto` `{ email, password }`. Returns `200` with `LoginResponse`: `{ accessToken, tokenType: 'Bearer', expiresIn: 28800, user }`, and sets `lastLoginAt`. Any failure is `401` "Invalid email or password." Public. |
-| `POST /users` | Body: `CreateUserDto`: `fullName`, `email`, `password` (at least 8 characters), `roles` (at least one, no duplicates). The user is `ACTIVE`. Returns `201`. |
+| `GET /auth/me` | The logged-in user as `UserResponse`, read fresh from the database, so a client sees roles and docks changed after login. Any logged-in user; `401` otherwise. |
+| `POST /users` | Body: `CreateUserDto`: `fullName`, `email`, `password` (at least 8 characters), `roles` (at least one, no duplicates), and optionally `locationIds` (existing `CROSS_DOCK` Locations, no duplicates; at least one when the user holds `DOCK_MANAGER` or `DOCK_OPERATOR` and is neither `SYS_ADMIN` nor `ADMIN`). The user is `ACTIVE`. Returns `201`. |
 | `GET /users` | One page of non-deleted users (`ListUsersQueryDto`). Filters: `email` (any part, ignoring case) and `status`. Default: `fullName` ascending, 20 per page. |
 | `GET /users/:id` | One user. `404` if unknown or soft-deleted; `400` if `id` is not a ULID. |
-| `PUT /users/:id` | Body: `UpdateUserDto`. Any of `fullName`, `email`, `roles`, `status`, `password`; only the fields sent change. `roles` replaces all roles and must not be empty. |
+| `PUT /users/:id` | Body: `UpdateUserDto`. Any of `fullName`, `email`, `roles`, `locationIds`, `status`, `password`; only the fields sent change. `roles` replaces all roles and must not be empty; `locationIds` replaces all docks. The docks are checked against the roles that remain after the update. |
 
 - **Who may call it:** the four `/users` endpoints need a `SYS_ADMIN` token: `401` without a valid one, `403` for another role. There is no registration endpoint.
-- **Response body:** `UserResponse` (`users/dto/user-response.dto.ts`): `id`, `fullName`, `email`, `roles`, `status`, `lastLoginAt`, `createdAt`, `updatedAt`. There is no `passwordHash`, `_id`, `__v` or `deletedAt`. A list returns `UserPageResponse`: `{ items, page, limit, total }`.
+- **Response body:** `UserResponse` (`users/dto/user-response.dto.ts`): `id`, `fullName`, `email`, `roles`, `locationIds`, `status`, `lastLoginAt`, `createdAt`, `updatedAt`. There is no `passwordHash`, `_id`, `__v` or `deletedAt`. A list returns `UserPageResponse`: `{ items, page, limit, total }`.
 - **Passwords** are hashed with `bcryptjs` before they are stored as `passwordHash`, on create and on a `PUT` that sends `password`.
 - **Errors:**
-  - `400`: validation messages; on your own user, a `status` of `LOCKED` or `INACTIVE` ("You cannot set your own status to …") or `roles` without `SYS_ADMIN` ("You cannot remove SYS_ADMIN from your own roles.").
+  - `400`: validation messages; a `locationIds` entry that is not an existing `CROSS_DOCK` Location, or no dock for a `DOCK_MANAGER` or `DOCK_OPERATOR` who is not a `SYS_ADMIN` or `ADMIN`; on your own user, a `status` of `LOCKED` or `INACTIVE` ("You cannot set your own status to …") or `roles` without `SYS_ADMIN` ("You cannot remove SYS_ADMIN from your own roles.").
   - `404`: an unknown or soft-deleted user.
   - `409`: the email already belongs to a user, in any case, including a soft-deleted one.
 - **First user:** with an empty database nobody can log in. On startup, `UsersService` creates the first `SYS_ADMIN` from `AUTH_SEED_EMAIL`, `AUTH_SEED_PASSWORD` and `AUTH_SEED_NAME` ([`architecture.md` §6](./architecture.md#6-configuration-and-local-infrastructure)).

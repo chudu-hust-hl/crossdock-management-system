@@ -15,9 +15,12 @@ import { isDuplicateKeyError } from '../../common/utils/mongo-error.util';
 import { buildSort, findPage, Page } from '../../common/utils/pagination.util';
 import { containsIgnoringCase } from '../../common/utils/text-filter.util';
 import { AppConfig, AUTH_SEED_VARIABLES } from '../../config/configuration';
+import { LocationType } from '../locations/enums/location-type.enum';
+import { Location } from '../locations/schemas/location.schema';
 import { CreateUserDto } from './dto/create-user.dto';
 import { ListUsersQueryDto } from './dto/list-users-query.dto';
 import { UpdateUserDto } from './dto/update-user.dto';
+import { isGlobal } from './dock-scope';
 import { UserRole } from './enums/user-role.enum';
 import { UserStatus } from './enums/user-status.enum';
 import { User } from './schemas/user.schema';
@@ -27,6 +30,8 @@ import { PASSWORD_HASH_ROUNDS } from './users.constants';
 export interface AuthenticatedUser {
   id: string;
   roles: UserRole[];
+  /** The docks of the user; see `dock-scope.ts`. */
+  locationIds: string[];
 }
 
 @Injectable()
@@ -35,6 +40,7 @@ export class UsersService implements OnApplicationBootstrap {
 
   constructor(
     @InjectModel(User.name) private readonly userModel: Model<User>,
+    @InjectModel(Location.name) private readonly locationModel: Model<Location>,
     private readonly configService: ConfigService<AppConfig, true>,
   ) {}
 
@@ -64,11 +70,14 @@ export class UsersService implements OnApplicationBootstrap {
   }
 
   async create(dto: CreateUserDto): Promise<User> {
+    const locationIds = dto.locationIds ?? [];
+    await this.assertDocks(dto.roles, locationIds);
     try {
       const user = await this.userModel.create({
         fullName: dto.fullName,
         email: normalizeEmail(dto.email),
         roles: dto.roles,
+        locationIds,
         status: UserStatus.ACTIVE,
         passwordHash: await hash(dto.password, PASSWORD_HASH_ROUNDS),
       });
@@ -134,10 +143,19 @@ export class UsersService implements OnApplicationBootstrap {
       }
     }
 
+    if (dto.roles !== undefined || dto.locationIds !== undefined) {
+      const current = await this.findById(id);
+      await this.assertDocks(
+        dto.roles ?? current.roles,
+        dto.locationIds ?? current.locationIds ?? [],
+      );
+    }
+
     const changes: Partial<User> = {};
     if (dto.fullName !== undefined) changes.fullName = dto.fullName;
     if (dto.email !== undefined) changes.email = normalizeEmail(dto.email);
     if (dto.roles !== undefined) changes.roles = dto.roles;
+    if (dto.locationIds !== undefined) changes.locationIds = dto.locationIds;
     if (dto.status !== undefined) changes.status = dto.status;
     if (dto.password !== undefined) {
       changes.passwordHash = await hash(dto.password, PASSWORD_HASH_ROUNDS);
@@ -160,6 +178,36 @@ export class UsersService implements OnApplicationBootstrap {
       throw new NotFoundException(`User ${id} not found`);
     }
     return user;
+  }
+
+  /**
+   * Every dock must be an existing, non-deleted CROSS_DOCK Location, and a user who is
+   * only a DOCK_MANAGER or DOCK_OPERATOR (not a SYS_ADMIN or ADMIN) needs at least one.
+   */
+  private async assertDocks(
+    roles: UserRole[],
+    locationIds: string[],
+  ): Promise<void> {
+    if (locationIds.length > 0) {
+      const found = await this.locationModel.countDocuments({
+        id: { $in: locationIds },
+        type: LocationType.CROSS_DOCK,
+        deletedAt: null,
+      });
+      if (found !== locationIds.length) {
+        throw new BadRequestException(
+          'Every location in locationIds must be an existing CROSS_DOCK Location.',
+        );
+      }
+    }
+    const worksAtDocks =
+      roles.includes(UserRole.DOCK_MANAGER) ||
+      roles.includes(UserRole.DOCK_OPERATOR);
+    if (worksAtDocks && !isGlobal({ roles }) && locationIds.length === 0) {
+      throw new BadRequestException(
+        'A DOCK_MANAGER or DOCK_OPERATOR needs at least one dock in locationIds.',
+      );
+    }
   }
 
   /** For login only: the non-deleted user with this email, including `passwordHash`. */
@@ -186,15 +234,18 @@ export class UsersService implements OnApplicationBootstrap {
     return user;
   }
 
-  /** The id and current roles of an ACTIVE, non-deleted user; `null` otherwise. */
+  /** The id, roles and docks of an ACTIVE, non-deleted user; `null` otherwise. */
   findActiveById(id: string): Promise<AuthenticatedUser | null> {
     return this.userModel
       .findOne(
         { id, status: UserStatus.ACTIVE, deletedAt: null },
-        { _id: 0, id: 1, roles: 1 },
+        { _id: 0, id: 1, roles: 1, locationIds: 1 },
       )
       .lean<AuthenticatedUser>()
-      .exec();
+      .exec()
+      .then((user) =>
+        user ? { ...user, locationIds: user.locationIds ?? [] } : null,
+      );
   }
 }
 

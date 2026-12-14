@@ -1,5 +1,8 @@
+import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
+import { environment } from '../environments/environment';
 import { App } from './app';
 import { SESSION_STORAGE_KEY } from './auth/session';
 
@@ -10,12 +13,18 @@ describe('App', () => {
       JSON.stringify({
         accessToken: 'token',
         expiresAt: Date.now() + 60_000,
-        user: { id: 'U1', fullName: 'Admin', email: 'admin@example.com', roles: ['ADMIN'] },
+        user: {
+          id: 'U1',
+          fullName: 'Admin',
+          email: 'admin@example.com',
+          roles: ['ADMIN'],
+          locationIds: [],
+        },
       }),
     );
     await TestBed.configureTestingModule({
       imports: [App],
-      providers: [provideRouter([])],
+      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()],
     }).compileComponents();
   });
 
@@ -24,6 +33,7 @@ describe('App', () => {
   it('shows the navigation to the four features', async () => {
     const fixture = TestBed.createComponent(App);
     await fixture.whenStable();
+    TestBed.inject(HttpTestingController).expectOne(`${environment.apiBaseUrl}/auth/me`);
     const links = [...(fixture.nativeElement as HTMLElement).querySelectorAll('nav a')].map(
       (link) => [link.textContent?.trim(), link.getAttribute('href')],
     );
@@ -34,5 +44,32 @@ describe('App', () => {
       ['Docks', '/docks'],
       ['Locations', '/locations'],
     ]);
+  });
+
+  function linksOf(roles: string[]) {
+    localStorage.setItem(
+      SESSION_STORAGE_KEY,
+      JSON.stringify({
+        accessToken: 'token',
+        expiresAt: Date.now() + 60_000,
+        user: { id: 'U1', fullName: 'X', email: 'x@example.com', roles, locationIds: [] },
+      }),
+    );
+    const fixture = TestBed.createComponent(App);
+    return fixture
+      .whenStable()
+      .then(() =>
+        [...(fixture.nativeElement as HTMLElement).querySelectorAll('nav a')].map((link) =>
+          link.textContent?.trim(),
+        ),
+      );
+  }
+
+  it('shows the Users link to a SYS_ADMIN', async () => {
+    expect(await linksOf(['SYS_ADMIN'])).toContain('Users');
+  });
+
+  it('hides the Users link from a dock manager', async () => {
+    expect(await linksOf(['DOCK_MANAGER'])).not.toContain('Users');
   });
 });

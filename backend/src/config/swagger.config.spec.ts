@@ -63,6 +63,7 @@ describe('Swagger document', () => {
   it('documents every endpoint', () => {
     expect(Object.keys(document.paths).sort()).toEqual([
       '/auth/login',
+      '/auth/me',
       '/dock-tasks',
       '/dock-tasks/barcode',
       '/dock-tasks/confirm',
@@ -99,7 +100,12 @@ describe('Swagger document', () => {
     const responses = (path: string, method: 'get' | 'post' | 'put') =>
       Object.keys(document.paths[path][method]!.responses).sort();
 
-    expect(responses('/shipments/{id}', 'get')).toEqual(['200', '400', '404']);
+    expect(responses('/shipments/{id}', 'get')).toEqual([
+      '200',
+      '400',
+      '401',
+      '404',
+    ]);
     const viewOk = document.paths['/shipments/{id}'].get!.responses['200'] as {
       content: Record<string, { schema: unknown }>;
     };
@@ -207,10 +213,17 @@ describe('Swagger document', () => {
       .map(({ route }) => route)
       .sort();
     expect(secured).toEqual([
+      'GET /auth/me',
       'GET /dock-tasks',
       'GET /dock-tasks/history',
+      'GET /locations',
+      'GET /locations/{id}',
+      'GET /routes',
+      'GET /routes/{id}',
+      'GET /shipments',
       'GET /shipments/book/imports/{id}',
       'GET /shipments/book/template',
+      'GET /shipments/{id}',
       'GET /users',
       'GET /users/{id}',
       'POST /dock-tasks/barcode',
@@ -227,10 +240,26 @@ describe('Swagger document', () => {
       'PUT /shipments/{id}',
       'PUT /users/{id}',
     ]);
-    // POST /auth/login also answers 401 (wrong credentials), but never 403.
+    // POST /auth/login also answers 401 (wrong credentials), but never 403. These reads
+    // need only a token (any role), so they answer 401 and never 403.
+    const anyLoggedInUser = [
+      'GET /auth/me',
+      'GET /locations',
+      'GET /locations/{id}',
+      'GET /routes',
+      'GET /shipments',
+      'GET /shipments/{id}',
+    ];
     for (const { route, operation } of operations()) {
       const statuses = Object.keys(operation.responses);
-      if (secured.includes(route)) {
+      if (anyLoggedInUser.includes(route)) {
+        expect([route, operation.security]).toEqual([route, [{ bearer: [] }]]);
+        expect([route, statuses]).toEqual([
+          route,
+          expect.arrayContaining(['401']),
+        ]);
+        expect([route, statuses.includes('403')]).toEqual([route, false]);
+      } else if (secured.includes(route)) {
         expect([route, operation.security]).toEqual([route, [{ bearer: [] }]]);
         expect([route, statuses]).toEqual([
           route,
@@ -293,6 +322,7 @@ describe('Swagger document', () => {
       'fullName',
       'email',
       'roles',
+      'locationIds',
       'status',
       'lastLoginAt',
       'createdAt',
@@ -527,7 +557,7 @@ describe('Swagger document', () => {
     ]);
     expect(
       Object.keys(document.paths['/locations/{id}'].get!.responses).sort(),
-    ).toEqual(['200', '400', '404']);
+    ).toEqual(['200', '400', '401', '404']);
     expect(
       Object.keys(document.paths['/shipments/book'].post!.responses).sort(),
     ).toEqual(['201', '400', '401', '403', '409', '503']);
@@ -575,11 +605,12 @@ describe('Swagger document', () => {
       expect(Object.keys(document.paths[path].get!.responses).sort()).toEqual([
         '200',
         '400',
+        '401',
       ]);
     }
     expect(
       Object.keys(document.paths['/shipments/{id}'].get!.responses).sort(),
-    ).toEqual(['200', '400', '404']);
+    ).toEqual(['200', '400', '401', '404']);
     for (const name of ['LocationPageResponse', 'ShipmentPageResponse']) {
       expect(schema(name).required).toEqual([
         'page',
@@ -645,8 +676,14 @@ describe('Swagger document', () => {
     const responses = (path: string, method: 'get' | 'post' | 'put') =>
       Object.keys(document.paths[path][method]!.responses).sort();
 
-    expect(responses('/routes', 'get')).toEqual(['200', '400']);
-    expect(responses('/routes/{id}', 'get')).toEqual(['200', '400', '404']);
+    expect(responses('/routes', 'get')).toEqual(['200', '400', '401']);
+    expect(responses('/routes/{id}', 'get')).toEqual([
+      '200',
+      '400',
+      '401',
+      '403',
+      '404',
+    ]);
     expect(responses('/routes/{id}', 'put')).toEqual([
       '200',
       '400',

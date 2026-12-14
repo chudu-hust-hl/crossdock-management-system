@@ -8,7 +8,7 @@
 } @else {
   @let view = current.data;
   @let shipment = view.shipment;
-  @let editable = shipment.status === 'CREATED';
+  @let editable = shipment.status === 'CREATED' && mayEdit();
   <h1>
     {{ shipment.code }}
     <span class="status" [attr.data-status]="shipment.status">{{ shipment.status }}</span>
@@ -17,7 +17,7 @@
     }
   </h1>
 
-  @if (!editable) {
+  @if (!editable && mayEdit()) {
     <p class="sub">{{ lockedTitle }}</p>
   }
 

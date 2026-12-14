@@ -21,12 +21,14 @@ import {
 import { ErrorResponseDto } from '../../common/dto/error-response.dto';
 import { UlidParamDto } from '../../common/dto/ulid-param.dto';
 import { AuthGuard } from '../auth/auth.guard';
+import { CurrentUser } from '../auth/current-user.decorator';
 import { Roles } from '../auth/roles.decorator';
 import { UserRole } from '../users/enums/user-role.enum';
 import { ListRoutesQueryDto } from './dto/list-routes-query.dto';
 import { RoutePageResponse } from './dto/route-summary-response.dto';
 import { RouteViewResponse } from './dto/route-view-response.dto';
 import { UpdateRouteDto } from './dto/update-route.dto';
+import type { AuthenticatedUser } from '../users/users.service';
 import { RoutesService } from './routes.service';
 
 @ApiTags('routes')
@@ -35,6 +37,8 @@ export class RoutesController {
   constructor(private readonly routesService: RoutesService) {}
 
   @Get()
+  @UseGuards(AuthGuard)
+  @ApiBearerAuth()
   @ApiOperation({
     summary: 'List routes',
     description:
@@ -44,15 +48,22 @@ export class RoutesController {
       'of that stop (`DROPOFF`: the routes that arrive at a dock, inbound; `PICKUP`: the ' +
       'routes that leave it, outbound). Each row lists its `stops` in order, with the ' +
       'status of the stop and the number of PENDING dock tasks of the route at its ' +
-      'Location.',
+      'Location. A user who is not a SYS_ADMIN or ADMIN sees only the routes with a stop at ' +
+      'one of their docks.',
   })
   @ApiOkResponse({ type: RoutePageResponse })
+  @ApiUnauthorizedResponse({ type: ErrorResponseDto })
   @ApiBadRequestResponse({ type: ErrorResponseDto })
-  findPage(@Query() query: ListRoutesQueryDto): Promise<RoutePageResponse> {
-    return this.routesService.findPage(query);
+  findPage(
+    @Query() query: ListRoutesQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<RoutePageResponse> {
+    return this.routesService.findPage(query, user);
   }
 
   @Get(':id')
+  @UseGuards(AuthGuard)
+  @ApiBearerAuth()
   @ApiOperation({
     summary: 'Get one route with its stop locations and shipments',
     description:
@@ -61,14 +72,23 @@ export class RoutesController {
   })
   @ApiOkResponse({ type: RouteViewResponse })
   @ApiBadRequestResponse({ type: ErrorResponseDto })
+  @ApiUnauthorizedResponse({ type: ErrorResponseDto })
+  @ApiForbiddenResponse({
+    type: ErrorResponseDto,
+    description:
+      'The caller is not a SYS_ADMIN or ADMIN and the route has no stop at one of their docks.',
+  })
   @ApiNotFoundResponse({ type: ErrorResponseDto })
-  findOne(@Param() { id }: UlidParamDto): Promise<RouteViewResponse> {
-    return this.routesService.findView(id);
+  findOne(
+    @Param() { id }: UlidParamDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<RouteViewResponse> {
+    return this.routesService.findView(id, user);
   }
 
   @Put(':id')
   @UseGuards(AuthGuard)
-  @Roles(UserRole.SYS_ADMIN, UserRole.DOCK_MANAGER)
+  @Roles(UserRole.SYS_ADMIN, UserRole.ADMIN, UserRole.DOCK_MANAGER)
   @ApiBearerAuth()
   @ApiOperation({
     summary: 'Change a route: its legs, the order of its stops, failed stops',
@@ -91,7 +111,11 @@ export class RoutesController {
       'Invalid `id` or body: nothing to change, a shipment both added and removed, a repeated stop, `stopOrder` that is not exactly the final stops, or an order that drops a leg before it is picked up.',
   })
   @ApiUnauthorizedResponse({ type: ErrorResponseDto })
-  @ApiForbiddenResponse({ type: ErrorResponseDto })
+  @ApiForbiddenResponse({
+    type: ErrorResponseDto,
+    description:
+      'The caller is neither a SYS_ADMIN, an ADMIN nor a DOCK_MANAGER, or a DOCK_MANAGER whose docks are not a stop of the route.',
+  })
   @ApiNotFoundResponse({
     type: ErrorResponseDto,
     description: 'No such route, shipment code, or stop to fail.',
@@ -104,7 +128,8 @@ export class RoutesController {
   update(
     @Param() { id }: UlidParamDto,
     @Body() body: UpdateRouteDto,
+    @CurrentUser() user: AuthenticatedUser,
   ): Promise<RouteViewResponse> {
-    return this.routesService.update(id, body);
+    return this.routesService.update(id, body, user);
   }
 }

@@ -82,6 +82,9 @@ export class LocationsController {
   }
 
   @Get()
+  @UseGuards(AuthGuard)
+  @ApiBearerAuth()
+  @ApiUnauthorizedResponse({ type: ErrorResponseDto })
   @ApiOperation({
     summary: 'List non-deleted Locations: filtered and paginated',
     description:
@@ -103,6 +106,9 @@ export class LocationsController {
   }
 
   @Get(':id')
+  @UseGuards(AuthGuard)
+  @ApiBearerAuth()
+  @ApiUnauthorizedResponse({ type: ErrorResponseDto })
   @ApiOperation({ summary: 'Get one Location by its ULID' })
   @ApiOkResponse({ type: LocationResponse })
   @ApiBadRequestResponse({

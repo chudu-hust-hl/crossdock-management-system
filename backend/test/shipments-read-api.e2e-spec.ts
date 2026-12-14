@@ -147,7 +147,9 @@ describe('Shipments read API (integration)', () => {
   });
 
   function get(path: string) {
-    return request(app.getHttpServer()).get(path);
+    return request(app.getHttpServer())
+      .get(path)
+      .set('Authorization', bearer(adminToken));
   }
 
   async function list(query: string) {
@@ -157,6 +159,12 @@ describe('Shipments read API (integration)', () => {
 
   const codes = (page: ShipmentPageResponse) =>
     page.items.map((shipment) => shipment.code);
+
+  it('needs a token to read shipments', async () => {
+    const request_ = request(app.getHttpServer());
+    await request_.get('/shipments').expect(401);
+    await request_.get('/shipments/01M5HJ2FXJ9RYWMT6YT7YX9KH7').expect(401);
+  });
 
   describe('GET /shipments', () => {
     it('lists the bookings only, newest first, without legs or deleted ones', async () => {

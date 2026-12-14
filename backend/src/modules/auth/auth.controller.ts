@@ -1,12 +1,25 @@
-import { Body, Controller, HttpCode, HttpStatus, Post } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Post,
+  UseGuards,
+} from '@nestjs/common';
 import {
   ApiBadRequestResponse,
+  ApiBearerAuth,
   ApiOkResponse,
   ApiOperation,
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import { ErrorResponseDto } from '../../common/dto/error-response.dto';
+import { toUserResponse, UserResponse } from '../users/dto/user-response.dto';
+import type { AuthenticatedUser } from '../users/users.service';
+import { AuthGuard } from './auth.guard';
+import { CurrentUser } from './current-user.decorator';
 import { AuthService } from './auth.service';
 import { LoginDto } from './dto/login.dto';
 import { LoginResponse, toLoginResponse } from './dto/login-response.dto';
@@ -38,5 +51,23 @@ export class AuthController {
   async login(@Body() dto: LoginDto): Promise<LoginResponse> {
     const { accessToken, user } = await this.authService.login(dto);
     return toLoginResponse(accessToken, user);
+  }
+
+  @Get('me')
+  @UseGuards(AuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'The logged-in user, read fresh from the database',
+    description:
+      'Any logged-in user. The roles and docks may have changed since login, so a ' +
+      'client calls this when it starts.',
+  })
+  @ApiOkResponse({ type: UserResponse })
+  @ApiUnauthorizedResponse({
+    type: ErrorResponseDto,
+    description: 'Missing or invalid token, or the user is no longer ACTIVE.',
+  })
+  async me(@CurrentUser() user: AuthenticatedUser): Promise<UserResponse> {
+    return toUserResponse(await this.authService.me(user.id));
   }
 }

@@ -162,9 +162,10 @@ Guidelines:
 
 ### Protected endpoints
 
-- `AuthGuard` (`modules/auth/auth.guard.ts`) reads `Authorization: Bearer`, verifies the token, and loads the user. It answers `401` unless the user is `ACTIVE` and not deleted. It then sets the request user to `{ id, roles }` with the roles from the database.
+- `AuthGuard` (`modules/auth/auth.guard.ts`) reads `Authorization: Bearer`, verifies the token, and loads the user. It answers `401` unless the user is `ACTIVE` and not deleted. It then sets the request user to `{ id, roles, locationIds }` from the database.
 - `@Roles(...)` lists the roles that may call a handler; any one of the caller's roles is enough, otherwise `403`.
-- Both are applied per handler with `@UseGuards(AuthGuard)` (or on the whole `UsersController` and `DockTasksController`). Only the endpoints in [`domain-model.md` §4.2](./domain-model.md#42-user) have them; everything else is public.
+- Both are applied per handler with `@UseGuards(AuthGuard)` (or on the whole `UsersController` and `DockTasksController`). Every endpoint except login, `GET /health` and Swagger needs a token; the roles per endpoint are in [`domain-model.md` §4.2](./domain-model.md#42-user). A read that lists no `@Roles` accepts any logged-in user.
+- **Docks.** `@Roles` says *what* a user may do; `modules/users/dock-scope.ts` says *where*. `isGlobal(user)` is true for a `SYS_ADMIN` or `ADMIN`. `assertDock(user, locationId)` and `assertAnyDock(user, locationIds)` answer `403` "You are not assigned to this dock." for any other user whose `locationIds` do not hold the dock. Services call them with the `AuthenticatedUser` the controller passes on: `DockTasksService` for the task's or the request's `locationId`, `ItemHistoryService` for the docks the item has been at, `RoutesService` for the stops of the route. `GET /routes` adds `stops.locationId ∈ locationIds` to its query for a dock-scoped user, so the total and the paging stay right.
 - A module whose controller uses the guard imports `UsersModule`, because the guard needs `UsersService`. `JwtService` comes from the global `JwtModule` that `AuthModule` registers.
 - `@CurrentUser()` gives a handler the caller, e.g. to stop a `SYS_ADMIN` from locking themselves.
 

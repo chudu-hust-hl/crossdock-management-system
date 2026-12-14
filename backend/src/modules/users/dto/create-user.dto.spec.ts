@@ -66,4 +66,19 @@ describe('CreateUserDto', () => {
       'property passwordHash should not exist',
     ]);
   });
+
+  it('accepts ULIDs as locationIds and rejects duplicates and other values', async () => {
+    const dock = '01M5HJ2FXJ9RYWMT6YT7YX9KH7';
+    expect(
+      (await validateBody(CreateUserDto, body({ locationIds: [dock] }))).errors,
+    ).toEqual([]);
+    expect(
+      (await validateBody(CreateUserDto, body({ locationIds: [dock, dock] })))
+        .errors,
+    ).toEqual(["All locationIds's elements must be unique"]);
+    expect(
+      (await validateBody(CreateUserDto, body({ locationIds: ['not-a-ulid'] })))
+        .errors,
+    ).toEqual(['each value in locationIds must be a ULID']);
+  });
 });
