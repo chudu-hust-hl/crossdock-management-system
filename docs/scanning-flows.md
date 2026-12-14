@@ -218,7 +218,7 @@ An item that does not exist is still an error and goes through the retry path (�
 
 ### 4.8 Found again at a dock
 
-An item marked missing (§4.4) may turn up. The operator records it where it had been marked missing, so the item goes back into the flow. `SYS_ADMIN` and `DOCK_OPERATOR` may do this. The item returns to `AT_DOCK` at that dock; this is the only way out of `EXCEPTION`.
+An item marked missing (§4.4) may turn up. The operator records it where it had been marked missing, so the item goes back into the flow. `SYS_ADMIN`, `DOCK_MANAGER`, and `DOCK_OPERATOR` may do this, a manager or operator at their own docks only. The item returns to `AT_DOCK` at that dock; this is the only way out of `EXCEPTION`.
 
 `POST /dock-tasks/found` takes `{ routeId, locationId, itemId, note? }`. The request checks, in this order, and writes nothing when one fails:
 
@@ -412,18 +412,18 @@ The broker is part of local infrastructure: RabbitMQ on `127.0.0.1:5673`, manage
 
 ## 11. Implementation
 
-The backend implements this flow. Each endpoint requires a token (`401` without a valid one) and one of the roles below (`403` otherwise).
+The backend implements this flow. Each endpoint requires a token (`401` without a valid one) and one of the roles below (`403` otherwise). Beyond the role, a user who is not a `SYS_ADMIN` or `ADMIN` acts only at the docks in their `locationIds` ([`domain-model.md` §4.2](./domain-model.md#42-user)). The check uses the task's `locationId` (barcode, scan, photo), the body's `locationId` (missing, found), or the query's `locationId` (list). Another dock is `403` "You are not assigned to this dock.", answered before anything is written or published. History is `403` for an item that has no task at, and no route stop at, one of the user's docks.
 
 | Endpoint | Roles | Body | Published |
 | --- | --- | --- | --- |
-| `POST /dock-tasks/confirm` | `SYS_ADMIN`, `DOCK_MANAGER` | `{ routeId, locationId, type }`, `type` is `PICKUP` or `DROPOFF` | `dock.item.handled` per item. A `PICKUP` stop at a store is picked up (`MANUAL_PICKUP`, §4.1): no task is written and the scan-in and photo pair is created. A `DROPOFF` stop at a store is delivered (`MANUAL_DELIVERY`, §4.5): no task is written. |
+| `POST /dock-tasks/confirm` | `SYS_ADMIN` or `ADMIN` (a store is not a dock) | `{ routeId, locationId, type }`, `type` is `PICKUP` or `DROPOFF` | `dock.item.handled` per item. A `PICKUP` stop at a store is picked up (`MANUAL_PICKUP`, §4.1): no task is written and the scan-in and photo pair is created. A `DROPOFF` stop at a store is delivered (`MANUAL_DELIVERY`, §4.5): no task is written. |
 | `POST /dock-tasks/barcode` | `SYS_ADMIN`, `DOCK_OPERATOR` | `{ taskId }`, the `PENDING` `SCAN_INBOUND` task | none. Sets `barcode` when the item has none. Returns the existing value otherwise. |
 | `POST /dock-tasks/scan` | `SYS_ADMIN`, `DOCK_OPERATOR` | JSON: `taskId`, `barcode`. No photo. | `dock.item.handled` when the `PHOTO` task of the pair is already `COMPLETED` |
 | `POST /dock-tasks/photo` | `SYS_ADMIN`, `DOCK_OPERATOR` | multipart: `taskId` (the `PHOTO` task), file `photo` | `dock.item.handled` when the scan task of the pair is already `COMPLETED` |
 | `POST /dock-tasks/missing` | `SYS_ADMIN`, `DOCK_MANAGER`, `DOCK_OPERATOR` | `{ routeId, locationId, itemId, note }` | `dock.item.handled` (`MISSING`) |
-| `POST /dock-tasks/found` | `SYS_ADMIN`, `DOCK_OPERATOR` | `{ routeId, locationId, itemId, note? }` | `dock.item.handled` (`FOUND`) |
-| `GET /dock-tasks/history?itemId=` | `SYS_ADMIN`, `DOCK_MANAGER`, `DOCK_OPERATOR` | none; returns the item, its legs, and its events (§12) | none |
-| `GET /dock-tasks?locationId=&routeId=` | `SYS_ADMIN`, `DOCK_MANAGER`, `DOCK_OPERATOR` | none; returns every task of the route at that Location, `PENDING` and `COMPLETED`, oldest first. There is no `status` parameter (`400` if sent). | none |
+| `POST /dock-tasks/found` | `SYS_ADMIN`, `DOCK_MANAGER`, `DOCK_OPERATOR` | `{ routeId, locationId, itemId, note? }` | `dock.item.handled` (`FOUND`) |
+| `GET /dock-tasks/history?itemId=` | `SYS_ADMIN`, `ADMIN`, `DOCK_MANAGER`, `DOCK_OPERATOR` | none; returns the item, its legs, and its events (§12) | none |
+| `GET /dock-tasks?locationId=&routeId=` | `SYS_ADMIN`, `ADMIN`, `DOCK_MANAGER`, `DOCK_OPERATOR` | none; returns every task of the route at that Location, `PENDING` and `COMPLETED`, oldest first. There is no `status` parameter (`400` if sent). | none |
 
 Assign answers `200` with `{ barcode }`. Confirm, scan, photo, missing, and found answer `201` with `{ completedTasks, pendingTasks }`: `completedTasks` holds the tasks the call completed or created `COMPLETED`, and `pendingTasks` lists the scan and `PHOTO` tasks the call created (after a pickup, or after the call that completed the second task of a pair) and is otherwise empty. The photo answer has no `photo` field: its `PHOTO` task is in `completedTasks`. `GET /dock-tasks` returns, for each task, `task` (with `id`, `type`, and `status`), `itemCode`, `barcode`, `shipmentCode`, `description`, `itemUnit`, `weight`, and `weightUnit`. There is no `scannedAt`. The work page pairs the scan task and the `PHOTO` task of one item (§12). Task numbers come from `MetadataService.nextBusinessCode(DOCK_TASK)`.
 
@@ -435,7 +435,7 @@ Assign answers `200` with `{ barcode }`. Confirm, scan, photo, missing, and foun
 - Assign: the task must be a non-deleted `PENDING` `SCAN_INBOUND` (`404` otherwise). An item that already has `barcode` is returned as it is. An empty one receives `B-<nnnn>-<MMYY>`, which `ItemsService` stores on the Item. The routes read it from there. A duplicate barcode is `409` and the item stays empty. The call publishes nothing.
 - Scan: a task that is not a non-deleted `SCAN_INBOUND` or `SCAN_OUTBOUND` is `404`. A barcode that is not the barcode of the task's item is `409`, and an item with no barcode yet is `404`. A task whose item is already `EXCEPTION` is `409`. A `COMPLETED` task is not rejected: it is left as it is and the pair is checked again. The call writes no file and does not change the item.
 - Photo (§4.6): the photo is checked first (`400` when it is missing or not a JPEG or PNG, `413` above 10 MB). The call then checks the broker (`503` before any write) and the task (`404` unless it is a non-deleted `PHOTO`). For a `PENDING` task the file is written, then the task is completed; the file is removed again if the update fails. For a `COMPLETED` task no file is written and the pair is checked again.
-- Missing: `DOCK_OPERATOR` is allowed, with `SYS_ADMIN` and `DOCK_MANAGER`. The Location must be a stop of the route and the item must have a row on the route (`404`). An item that is already `EXCEPTION` or `DELIVERED` is `409`. When the item has no open task there, the leg ids follow the stop: a `DROPOFF` stop sets `inboundLegId`, a `PICKUP` stop sets `outboundLegId`.
+- Missing: `DOCK_OPERATOR` is allowed, with `SYS_ADMIN` and `DOCK_MANAGER`; a manager or operator only at their own docks. The Location must be a stop of the route and the item must have a row on the route (`404`). An item that is already `EXCEPTION` or `DELIVERED` is `409`. When the item has no open task there, the leg ids follow the stop: a `DROPOFF` stop sets `inboundLegId`, a `PICKUP` stop sets `outboundLegId`.
 - Found: the checks are those of §4.8. The Location must be a `CROSS_DOCK` (`409`), the item must have a row on the route (`404`), and a missing task of the item at this Location must exist (`404`). An item that is not `EXCEPTION` is `409`. A retry after a `503` publishes again.
 - History: the item is `404` when it does not exist. The answer is described in §12.
 - Delivery answers `409` when an expected item is not `IN_TRANSIT` on its leg yet, and also when the stop has no expected item left.

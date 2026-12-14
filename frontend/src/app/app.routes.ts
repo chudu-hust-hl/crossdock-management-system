@@ -1,5 +1,6 @@
 import { Routes } from '@angular/router';
 import { loggedInGuard } from './auth/logged-in.guard';
+import { roleGuard } from './auth/role.guard';
 
 /** One lazy route per feature. Each feature defines its own list and detail routes. */
 export const routes: Routes = [
@@ -28,6 +29,11 @@ export const routes: Routes = [
     path: 'locations',
     canActivate: [loggedInGuard],
     loadChildren: () => import('./locations/locations.routes').then((m) => m.LOCATION_ROUTES),
+  },
+  {
+    path: 'users',
+    canActivate: [loggedInGuard, roleGuard('SYS_ADMIN')],
+    loadChildren: () => import('./users/users.routes').then((m) => m.USER_ROUTES),
   },
   { path: '**', redirectTo: 'shipments' },
 ];

@@ -1,4 +1,4 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   ArrayNotEmpty,
   ArrayUnique,
@@ -6,9 +6,11 @@ import {
   IsEmail,
   IsEnum,
   IsNotEmpty,
+  IsOptional,
   IsString,
   MinLength,
 } from 'class-validator';
+import { IsUlid } from '../../../common/decorators/is-ulid.decorator';
 import { Trim } from '../../../common/decorators/trim.decorator';
 import { UserRole } from '../enums/user-role.enum';
 import { MIN_PASSWORD_LENGTH } from '../users.constants';
@@ -49,4 +51,17 @@ export class CreateUserDto {
   @ArrayUnique()
   @IsEnum(UserRole, { each: true })
   roles!: UserRole[];
+
+  @ApiPropertyOptional({
+    type: [String],
+    description:
+      'ULIDs of existing, non-deleted CROSS_DOCK Locations, no duplicates. Required ' +
+      '(at least one) for a user with DOCK_MANAGER or DOCK_OPERATOR who is neither ' +
+      'SYS_ADMIN nor ADMIN. Default: none.',
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayUnique()
+  @IsUlid({ each: true })
+  locationIds?: string[];
 }

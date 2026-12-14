@@ -31,6 +31,34 @@ export async function tokenFor(
   return moduleRef.get(JwtService).signAsync({ sub: user.id, roles });
 }
 
+/**
+ * Sets the docks of the user a token was made for, replacing the ones it had. A
+ * DOCK_MANAGER or DOCK_OPERATOR acts only at its docks.
+ */
+export async function assignDocks(
+  moduleRef: TestingModule,
+  token: string,
+  ...locationIds: string[]
+): Promise<void> {
+  const { sub } = moduleRef.get(JwtService).decode<{ sub: string }>(token);
+  const userModel = moduleRef.get<Model<User>>(getModelToken(User.name));
+  await userModel.updateOne({ id: sub }, { $set: { locationIds } });
+}
+
+/** Adds one dock to the docks of the user a token was made for. */
+export async function addDock(
+  moduleRef: TestingModule,
+  token: string,
+  locationId: string,
+): Promise<void> {
+  const { sub } = moduleRef.get(JwtService).decode<{ sub: string }>(token);
+  const userModel = moduleRef.get<Model<User>>(getModelToken(User.name));
+  await userModel.updateOne(
+    { id: sub },
+    { $addToSet: { locationIds: locationId } },
+  );
+}
+
 /** `Authorization` header value for a token. */
 export function bearer(token: string): string {
   return `Bearer ${token}`;

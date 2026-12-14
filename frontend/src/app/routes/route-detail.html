@@ -136,7 +136,7 @@
             }
           </ul>
         }
-        @if (canEdit(view) || canConfirm(view, stop) || canFail(stop)) {
+        @if (canEdit(view) || canConfirm(view, stop) || canFail(view, stop)) {
           <div class="stop-tools">
             @if (canEdit(view)) {
               <button
@@ -166,7 +166,7 @@
                 {{ stop.type === 'PICKUP' ? 'Confirm pickup' : 'Confirm delivery' }}
               </button>
             }
-            @if (canFail(stop)) {
+            @if (canFail(view, stop)) {
               @if (isFailing(stop)) {
                 <button
                   type="button"

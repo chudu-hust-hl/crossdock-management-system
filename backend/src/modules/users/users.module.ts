@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
+import { Location, LocationSchema } from '../locations/schemas/location.schema';
 import { User, UserSchema } from './schemas/user.schema';
 import { UsersController } from './users.controller';
 import { UsersService } from './users.service';
@@ -10,7 +11,11 @@ import { UsersService } from './users.service';
  */
 @Module({
   imports: [
-    MongooseModule.forFeature([{ name: User.name, schema: UserSchema }]),
+    MongooseModule.forFeature([
+      { name: User.name, schema: UserSchema },
+      // Read only, to check that the docks of a user exist.
+      { name: Location.name, schema: LocationSchema },
+    ]),
   ],
   controllers: [UsersController],
   providers: [UsersService],

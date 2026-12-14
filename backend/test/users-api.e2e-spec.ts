@@ -13,6 +13,8 @@ import {
   UserResponse,
 } from '../src/modules/users/dto/user-response.dto';
 import { UserRole } from '../src/modules/users/enums/user-role.enum';
+import { LocationType } from '../src/modules/locations/enums/location-type.enum';
+import { Location } from '../src/modules/locations/schemas/location.schema';
 import { User } from '../src/modules/users/schemas/user.schema';
 import { UsersService } from '../src/modules/users/users.service';
 import { bearer, tokenFor } from './utils/test-auth';
@@ -212,7 +214,7 @@ describe('Users API (integration)', () => {
 
       const response = await updateUser(created.id, {
         email: 'New.Email@Example.com',
-        roles: [UserRole.DOCK_MANAGER, UserRole.DOCK_OPERATOR],
+        roles: [UserRole.ADMIN, UserRole.DOCK_MANAGER],
         password: 'another password',
       }).expect(200);
 
@@ -220,7 +222,7 @@ describe('Users API (integration)', () => {
         id: created.id,
         fullName: 'Tran Thi B',
         email: 'new.email@example.com',
-        roles: ['DOCK_MANAGER', 'DOCK_OPERATOR'],
+        roles: ['ADMIN', 'DOCK_MANAGER'],
         status: 'ACTIVE',
       });
       expect(response.body).not.toHaveProperty('passwordHash');
@@ -298,5 +300,125 @@ describe('Users API (integration)', () => {
       await createUser(newUser(), token).expect(403);
       await updateUser(me.id, { fullName: 'X' }, token).expect(403);
     }
+  });
+
+  describe('docks of a user (locationIds)', () => {
+    let dockId: string;
+    let otherDockId: string;
+    let storeId: string;
+
+    beforeEach(async () => {
+      const locationModel = moduleRef.get<Model<Location>>(
+        getModelToken(Location.name),
+      );
+      await locationModel.deleteMany({});
+      const make = (name: string, type: LocationType) =>
+        locationModel.create({
+          name,
+          type,
+          address: {
+            addressLine1: '1 Dock Road',
+            province: 'Hanoi',
+            postalCode: '10000',
+          },
+        });
+      dockId = (await make('Dock A', LocationType.CROSS_DOCK)).id;
+      otherDockId = (await make('Dock B', LocationType.CROSS_DOCK)).id;
+      storeId = (await make('Store A', LocationType.STORE)).id;
+    });
+
+    it('creates a dock operator with docks, returns them, and defaults to none', async () => {
+      const operator = (
+        await createUser(
+          newUser({
+            email: 'op@example.com',
+            roles: [UserRole.DOCK_OPERATOR],
+            locationIds: [dockId, otherDockId],
+          }),
+        ).expect(201)
+      ).body as UserResponse;
+      expect(operator.locationIds).toEqual([dockId, otherDockId]);
+
+      const admin = (await createUser(newUser()).expect(201))
+        .body as UserResponse;
+      expect(admin.locationIds).toEqual([]);
+    });
+
+    it('needs at least one dock for a manager or operator who is not an admin', async () => {
+      for (const roles of [
+        [UserRole.DOCK_OPERATOR],
+        [UserRole.DOCK_MANAGER, UserRole.DOCK_OPERATOR],
+      ]) {
+        await createUser(newUser({ roles })).expect(400);
+        await createUser(newUser({ roles, locationIds: [] })).expect(400);
+      }
+      // A SYS_ADMIN or ADMIN needs none, even with a dock role.
+      await createUser(
+        newUser({ roles: [UserRole.ADMIN, UserRole.DOCK_MANAGER] }),
+      ).expect(201);
+      expect(await userModel.countDocuments()).toBe(2);
+    });
+
+    it('rejects a location that is a store, unknown, soft-deleted, or a duplicate', async () => {
+      const locationModel = moduleRef.get<Model<Location>>(
+        getModelToken(Location.name),
+      );
+      await locationModel.updateOne(
+        { id: otherDockId },
+        { $set: { deletedAt: new Date() } },
+      );
+      for (const locationIds of [
+        [storeId],
+        [generateUlid()],
+        [otherDockId],
+        [dockId, dockId],
+        ['not-a-ulid'],
+      ]) {
+        await createUser(
+          newUser({ roles: [UserRole.DOCK_OPERATOR], locationIds }),
+        ).expect(400);
+      }
+      expect(await userModel.countDocuments()).toBe(1);
+    });
+
+    it('changes the docks, and checks them against the roles that remain', async () => {
+      const operator = (
+        await createUser(
+          newUser({
+            email: 'op@example.com',
+            roles: [UserRole.DOCK_OPERATOR],
+            locationIds: [dockId],
+          }),
+        ).expect(201)
+      ).body as UserResponse;
+
+      const moved = (
+        await updateUser(operator.id, { locationIds: [otherDockId] }).expect(
+          200,
+        )
+      ).body as UserResponse;
+      expect(moved.locationIds).toEqual([otherDockId]);
+      // Not sending locationIds leaves them alone.
+      expect(
+        (
+          (await updateUser(operator.id, { fullName: 'New Name' }).expect(200))
+            .body as UserResponse
+        ).locationIds,
+      ).toEqual([otherDockId]);
+
+      // The last dock of an operator cannot be taken away; a store is not a dock.
+      await updateUser(operator.id, { locationIds: [] }).expect(400);
+      await updateUser(operator.id, { locationIds: [storeId] }).expect(400);
+      // An ADMIN with no dock cannot just become a DOCK_MANAGER, but may with a dock.
+      const admin = (await createUser(newUser()).expect(201))
+        .body as UserResponse;
+      await updateUser(admin.id, { roles: [UserRole.DOCK_MANAGER] }).expect(
+        400,
+      );
+      await updateUser(admin.id, {
+        roles: [UserRole.DOCK_MANAGER],
+        locationIds: [dockId],
+      }).expect(200);
+    });
   });
 });

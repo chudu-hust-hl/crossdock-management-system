@@ -12,7 +12,8 @@ import { MISSING_ERROR_CODE } from '../messaging/messaging.constants';
 import { RoutesService } from '../routes/routes.service';
 import { Route } from '../routes/schemas/route.schema';
 import { ShipmentsService } from '../shipments/shipments.service';
-import { UsersService } from '../users/users.service';
+import { assertAnyDock } from '../users/dock-scope';
+import { type AuthenticatedUser, UsersService } from '../users/users.service';
 import { ItemHistoryQueryDto } from './dto/item-history-query.dto';
 import {
   ItemHistoryEventType,
@@ -202,7 +203,10 @@ export class ItemHistoryService {
     private readonly usersService: UsersService,
   ) {}
 
-  async find(query: ItemHistoryQueryDto): Promise<ItemHistoryResponse> {
+  async find(
+    query: ItemHistoryQueryDto,
+    user: AuthenticatedUser,
+  ): Promise<ItemHistoryResponse> {
     const item = await this.itemsService.findById(query.itemId);
     const root = await this.shipmentsService.findById(item.shipmentId);
     const legs = (await this.shipmentsService.findChildren(root)).filter(
@@ -214,6 +218,13 @@ export class ItemHistoryService {
         .find({ itemId: item.id, deletedAt: null })
         .lean<DockTask[]>()
         .exec(),
+    ]);
+
+    // A user who is not a SYS_ADMIN or ADMIN sees the history of an item that has a dock
+    // task at one of their docks, or is on a route with a stop there.
+    assertAnyDock(user, [
+      ...tasks.map((task) => task.locationId),
+      ...routes.flatMap((route) => route.stops.map((s) => s.locationId)),
     ]);
 
     const locationIds = new Set<string>([

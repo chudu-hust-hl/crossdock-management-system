@@ -242,6 +242,9 @@ export class ShipmentsController {
   }
 
   @Get()
+  @UseGuards(AuthGuard)
+  @ApiBearerAuth()
+  @ApiUnauthorizedResponse({ type: ErrorResponseDto })
   @ApiOperation({
     summary: 'List the bookings: filtered and paginated',
     description:
@@ -266,6 +269,9 @@ export class ShipmentsController {
   }
 
   @Get(':id')
+  @UseGuards(AuthGuard)
+  @ApiBearerAuth()
+  @ApiUnauthorizedResponse({ type: ErrorResponseDto })
   @ApiOperation({
     summary: 'Get one booking with its Locations, Items, legs and routes',
     description:

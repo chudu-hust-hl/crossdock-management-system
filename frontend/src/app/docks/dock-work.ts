@@ -351,12 +351,13 @@ export class DockWork {
     });
   }
 
+  /** The user has a dock role and, unless an admin, is assigned to this dock. */
   protected canWork(): boolean {
-    return this.hasRole(CAN_WORK);
+    return this.hasRole(CAN_WORK) && this.session.canAccessDock(this.locationId());
   }
 
   protected canScan(): boolean {
-    return this.hasRole(CAN_SCAN);
+    return this.hasRole(CAN_SCAN) && this.session.canAccessDock(this.locationId());
   }
 
   /** The bottom bar: some row is ready to scan, and this user may scan. */
@@ -648,7 +649,7 @@ export class DockWork {
 
   /** An operator may say that an item marked missing here is back at this dock. */
   protected canFind(row: ItemRow): boolean {
-    return this.canScan() && row.kind === 'missing' && !this.busy();
+    return this.canWork() && row.kind === 'missing' && !this.busy();
   }
 
   /** The item is found again: the API makes it AT_DOCK here and creates its next tasks. */
@@ -845,8 +846,7 @@ export class DockWork {
   }
 
   private hasRole(allowed: readonly UserRole[]): boolean {
-    const roles = this.session.user()?.roles ?? [];
-    return roles.some((role) => allowed.includes(role));
+    return this.session.hasRole(...allowed);
   }
 }
 

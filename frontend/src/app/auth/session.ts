@@ -1,6 +1,6 @@
 import { computed, inject, Injectable, signal } from '@angular/core';
 import { Router } from '@angular/router';
-import { LoginResponse, User } from '../api/api.models';
+import { LoginResponse, User, UserRole } from '../api/api.models';
 
 /** The `localStorage` key of the session, so a reload or a new tab stays logged in. */
 export const SESSION_STORAGE_KEY = 'cross-dock.session';
@@ -21,6 +21,25 @@ export class Session {
   /** The user shown in the header; `null` when nobody is logged in. */
   readonly user = computed(() => this.stored()?.user ?? null);
 
+  /** The user's roles; empty when nobody is logged in. */
+  readonly roles = computed<UserRole[]>(() => this.user()?.roles ?? []);
+
+  /** The docks the user is assigned to. */
+  readonly locationIds = computed<string[]>(() => this.user()?.locationIds ?? []);
+
+  /** A global user (`SYS_ADMIN` or `ADMIN`) is not limited to assigned docks. */
+  readonly isGlobal = computed(() => this.hasRole('SYS_ADMIN', 'ADMIN'));
+
+  /** True when the user holds at least one of these roles. */
+  hasRole(...allowed: UserRole[]): boolean {
+    return this.roles().some((role) => allowed.includes(role));
+  }
+
+  /** A global user may work at every dock; any other user only at the assigned docks. */
+  canAccessDock(locationId: string): boolean {
+    return this.isGlobal() || this.locationIds().includes(locationId);
+  }
+
   start(response: LoginResponse): void {
     this.save({
       accessToken: response.accessToken,
@@ -37,6 +56,14 @@ export class Session {
       return null;
     }
     return session?.accessToken ?? null;
+  }
+
+  /** Replaces the stored user, e.g. with the fresh one of `GET /auth/me`; the token stays. */
+  setUser(user: User): void {
+    const session = this.stored();
+    if (session) {
+      this.save({ ...session, user });
+    }
   }
 
   isLoggedIn(): boolean {

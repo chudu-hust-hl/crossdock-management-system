@@ -1,7 +1,8 @@
-import { NotFoundException } from '@nestjs/common';
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { DeliveryPointStatus } from '../../common/enums/delivery-point-status.enum';
 import { DeliveryPointType } from '../../common/enums/delivery-point-type.enum';
 import { generateUlid } from '../../common/utils/ulid.util';
+import { UserRole } from '../users/enums/user-role.enum';
 import { ItemStatus } from '../items/enums/item-status.enum';
 import { LocationType } from '../locations/enums/location-type.enum';
 import { DockEventType } from '../messaging/dock-event-type.enum';
@@ -242,6 +243,12 @@ describe('item history', () => {
       ],
     });
     const anotherDock = generateUlid();
+    const admin = { id: user, roles: [UserRole.SYS_ADMIN], locationIds: [] };
+    const operatorAt = (...locationIds: string[]) => ({
+      id: user,
+      roles: [UserRole.DOCK_OPERATOR],
+      locationIds,
+    });
 
     function service(findItem = () => Promise.resolve(item)) {
       const dockTaskModel = {
@@ -286,7 +293,7 @@ describe('item history', () => {
     }
 
     it('returns the item, its legs in path order, and the named events', async () => {
-      const history = await service().find({ itemId });
+      const history = await service().find({ itemId }, admin);
 
       expect(history.item).toMatchObject({
         id: itemId,
@@ -324,10 +331,21 @@ describe('item history', () => {
 
     it('passes on a 404 for an unknown item', async () => {
       await expect(
-        service(() => Promise.reject(new NotFoundException('nope'))).find({
-          itemId,
-        }),
+        service(() => Promise.reject(new NotFoundException('nope'))).find(
+          { itemId },
+          admin,
+        ),
       ).rejects.toThrow(NotFoundException);
+    });
+
+    it('shows a user the item of their dock and refuses the item of another dock', async () => {
+      // The item has a scan task at `dock`, and its route has a stop at `store` and `dock`.
+      await expect(
+        service().find({ itemId }, operatorAt(dock)),
+      ).resolves.toBeDefined();
+      await expect(
+        service().find({ itemId }, operatorAt(anotherDock)),
+      ).rejects.toThrow(ForbiddenException);
     });
   });
 });

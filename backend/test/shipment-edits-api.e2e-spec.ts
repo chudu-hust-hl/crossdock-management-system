@@ -195,8 +195,12 @@ describe('Shipment summary, view and update API (integration)', () => {
     const routes = await routeModel.find().lean<Route[]>();
     const rows: Array<Record<string, unknown>> = [];
     for (const route of routes) {
-      const body = (await http().get(`/routes/${route.id}`).expect(200))
-        .body as {
+      const body = (
+        await http()
+          .get(`/routes/${route.id}`)
+          .set('Authorization', bearer(adminToken))
+          .expect(200)
+      ).body as {
         route: { items: Array<Record<string, unknown>> };
       };
       rows.push(...body.route.items.filter((row) => row.itemId === itemId));
@@ -205,8 +209,12 @@ describe('Shipment summary, view and update API (integration)', () => {
   }
 
   async function view(id: string): Promise<ShipmentViewResponse> {
-    return (await http().get(`/shipments/${id}`).expect(200))
-      .body as ShipmentViewResponse;
+    return (
+      await http()
+        .get(`/shipments/${id}`)
+        .set('Authorization', bearer(adminToken))
+        .expect(200)
+    ).body as ShipmentViewResponse;
   }
 
   async function routesOf(viewBody: ShipmentViewResponse) {
@@ -228,8 +236,12 @@ describe('Shipment summary, view and update API (integration)', () => {
     it('describes each booking by its stores, appointments and items', async () => {
       const routed = await book('R');
       const itemIds = await itemIdsOf(routed.id);
-      const page = (await http().get('/shipments').expect(200))
-        .body as ShipmentPageResponse;
+      const page = (
+        await http()
+          .get('/shipments')
+          .set('Authorization', bearer(adminToken))
+          .expect(200)
+      ).body as ShipmentPageResponse;
 
       expect(page.total).toBe(1);
       expect(page.items[0]).toEqual({
@@ -276,8 +288,12 @@ describe('Shipment summary, view and update API (integration)', () => {
       const locationFind = jest.spyOn(locationModel, 'find');
       const itemFind = jest.spyOn(itemModel, 'find');
 
-      const page = (await http().get('/shipments').expect(200))
-        .body as ShipmentPageResponse;
+      const page = (
+        await http()
+          .get('/shipments')
+          .set('Authorization', bearer(adminToken))
+          .expect(200)
+      ).body as ShipmentPageResponse;
 
       expect(page.items.map((row) => row.routed)).toEqual([false, true]);
       expect(page.items.every((row) => row.items.length === 2)).toBe(true);
@@ -292,8 +308,12 @@ describe('Shipment summary, view and update API (integration)', () => {
         { $set: { deletedAt: new Date() } },
       );
 
-      const page = (await http().get('/shipments').expect(200))
-        .body as ShipmentPageResponse;
+      const page = (
+        await http()
+          .get('/shipments')
+          .set('Authorization', bearer(adminToken))
+          .expect(200)
+      ).body as ShipmentPageResponse;
 
       expect(page.items[0].origin).toEqual({
         id: routed.deliveryInfos[0].locationId,
@@ -399,10 +419,17 @@ describe('Shipment summary, view and update API (integration)', () => {
     it('answers a child id or an unknown id with 404, and a non-ULID with 400', async () => {
       const routed = await book('R');
 
-      await http().get(`/shipments/${routed.childrenIds[0]}`).expect(404);
-      await http().get(`/shipments/${generateUlid()}`).expect(404);
+      await http()
+        .get(`/shipments/${routed.childrenIds[0]}`)
+        .set('Authorization', bearer(adminToken))
+        .expect(404);
+      await http()
+        .get(`/shipments/${generateUlid()}`)
+        .set('Authorization', bearer(adminToken))
+        .expect(404);
       const invalid = await http()
         .get(`/shipments/${new Types.ObjectId().toString()}`)
+        .set('Authorization', bearer(adminToken))
         .expect(400);
       expect((invalid.body as { message: string[] }).message).toEqual([
         'id must be a ULID',

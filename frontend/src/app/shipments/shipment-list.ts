@@ -30,10 +30,7 @@ export class ShipmentList {
   private readonly session = inject(Session);
 
   /** The same two roles the import endpoints accept. */
-  protected readonly canImport = computed(() => {
-    const roles = this.session.user()?.roles ?? [];
-    return roles.includes('ADMIN') || roles.includes('SYS_ADMIN');
-  });
+  protected readonly canImport = computed(() => this.session.hasRole('ADMIN', 'SYS_ADMIN'));
   protected readonly importError = signal<string | null>(null);
 
   protected readonly statuses = SHIPMENT_STATUSES;

@@ -1,6 +1,6 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { getModelToken } from '@nestjs/mongoose';
-import { Test } from '@nestjs/testing';
+import { Test, TestingModule } from '@nestjs/testing';
 import { Model } from 'mongoose';
 import request from 'supertest';
 import { App } from 'supertest/types';
@@ -31,7 +31,7 @@ import { ShipmentStatus } from '../src/modules/shipments/enums/shipment-status.e
 import { Shipment } from '../src/modules/shipments/schemas/shipment.schema';
 import { UserRole } from '../src/modules/users/enums/user-role.enum';
 import { User } from '../src/modules/users/schemas/user.schema';
-import { bearer, tokenFor } from './utils/test-auth';
+import { addDock, assignDocks, bearer, tokenFor } from './utils/test-auth';
 import { testDatabaseImports } from './utils/test-database';
 
 // Integration test: requires MongoDB at MONGODB_URI. Uses its own database,
@@ -51,6 +51,7 @@ type StopInput = {
 
 describe('Routes API (integration)', () => {
   let app: INestApplication<App>;
+  let moduleRef: TestingModule;
   let routeModel: Model<Route>;
   let shipmentModel: Model<Shipment>;
   let locationModel: Model<Location>;
@@ -65,7 +66,7 @@ describe('Routes API (integration)', () => {
   const http = () => request(app.getHttpServer());
 
   beforeAll(async () => {
-    const moduleRef = await Test.createTestingModule({
+    moduleRef = await Test.createTestingModule({
       imports: [...testDatabaseImports(TEST_DB_NAME), AuthModule, RoutesModule],
     }).compile();
 
@@ -92,6 +93,8 @@ describe('Routes API (integration)', () => {
   });
 
   beforeEach(async () => {
+    // The manager works at every Location a test creates; see `makeLocation`.
+    await assignDocks(moduleRef, managerToken);
     routeCounter = 0;
     legCounter = 0;
     await Promise.all(
@@ -114,11 +117,13 @@ describe('Routes API (integration)', () => {
     type: LocationType,
     province: string,
   ): Promise<Location> {
-    return locationModel.create({
+    const location = await locationModel.create({
       name,
       type,
       address: { addressLine1: '1 Dai Co Viet', province, postalCode: '10000' },
     });
+    await addDock(moduleRef, managerToken, location.toObject().id);
+    return location;
   }
 
   async function makeItem(
@@ -289,7 +294,12 @@ describe('Routes API (integration)', () => {
     http().put(`/routes/${id}`).set('Authorization', bearer(token)).send(body);
 
   const view = async (id: string) =>
-    (await http().get(`/routes/${id}`).expect(200)).body as RouteViewResponse;
+    (
+      await http()
+        .get(`/routes/${id}`)
+        .set('Authorization', bearer(adminToken))
+        .expect(200)
+    ).body as RouteViewResponse;
 
   const stored = (id: string) => routeModel.findOne({ id }).lean<Route>();
 
@@ -335,7 +345,10 @@ describe('Routes API (integration)', () => {
         routeModel.updateOne({ id: route.id }, { deletedAt: new Date() }),
       );
 
-      const listed = await http().get('/routes').expect(200);
+      const listed = await http()
+        .get('/routes')
+        .set('Authorization', bearer(adminToken))
+        .expect(200);
       const page = listed.body as RoutePageResponse;
       expect(page).toMatchObject({ page: 1, limit: 20, total: 4 });
       expect(page.items.map((row) => row.routeNumber)).toEqual([
@@ -377,17 +390,24 @@ describe('Routes API (integration)', () => {
         province: null,
       });
 
-      const planned = await http().get('/routes?status=PLANNED').expect(200);
+      const planned = await http()
+        .get('/routes?status=PLANNED')
+        .set('Authorization', bearer(adminToken))
+        .expect(200);
       expect((planned.body as RoutePageResponse).total).toBe(3);
 
       const byNumber = await http()
         .get('/routes?routeNumber=r-0001')
+        .set('Authorization', bearer(adminToken))
         .expect(200);
       expect(
         (byNumber.body as RoutePageResponse).items.map((r) => r.routeNumber),
       ).toEqual(['R-0001-1126']);
 
-      const paged = await http().get('/routes?limit=2&page=2').expect(200);
+      const paged = await http()
+        .get('/routes?limit=2&page=2')
+        .set('Authorization', bearer(adminToken))
+        .expect(200);
       expect(
         (paged.body as RoutePageResponse).items.map((r) => r.routeNumber),
       ).toEqual(['R-0003-1126', 'R-0004-1126']);
@@ -406,8 +426,12 @@ describe('Routes API (integration)', () => {
 
       const at = async (query: string) =>
         (
-          (await http().get(`/routes?${query}`).expect(200))
-            .body as RoutePageResponse
+          (
+            await http()
+              .get(`/routes?${query}`)
+              .set('Authorization', bearer(adminToken))
+              .expect(200)
+          ).body as RoutePageResponse
         ).items.map((row) => row.id);
 
       expect(await at(`stopLocationId=${hn.id}`)).toEqual([toHn.id, fromHn.id]);
@@ -436,7 +460,10 @@ describe('Routes API (integration)', () => {
         'serviceDate=2026-11-18',
         'nope=1',
       ]) {
-        await http().get(`/routes?${query}`).expect(400);
+        await http()
+          .get(`/routes?${query}`)
+          .set('Authorization', bearer(adminToken))
+          .expect(400);
       }
     });
 
@@ -470,8 +497,12 @@ describe('Routes API (integration)', () => {
         locationId: hp.id,
       });
 
-      const page = (await http().get('/routes').expect(200))
-        .body as RoutePageResponse;
+      const page = (
+        await http()
+          .get('/routes')
+          .set('Authorization', bearer(adminToken))
+          .expect(200)
+      ).body as RoutePageResponse;
       const row = (id: string) => page.items.find((item) => item.id === id)!;
 
       expect(row(r1.id).stops.map((stop) => stop.pendingTaskCount)).toEqual([
@@ -554,8 +585,14 @@ describe('Routes API (integration)', () => {
       ]);
       expect(body.warnings).toEqual([]);
 
-      await http().get('/routes/not-a-ulid').expect(400);
-      await http().get(`/routes/${generateUlid()}`).expect(404);
+      await http()
+        .get('/routes/not-a-ulid')
+        .set('Authorization', bearer(adminToken))
+        .expect(400);
+      await http()
+        .get(`/routes/${generateUlid()}`)
+        .set('Authorization', bearer(adminToken))
+        .expect(404);
     });
 
     it('lists a Location once when it is both a PICKUP and a DROPOFF stop', async () => {
@@ -1224,7 +1261,7 @@ describe('Routes API (integration)', () => {
       });
     });
 
-    it('needs a token of a SYS_ADMIN or a DOCK_MANAGER', async () => {
+    it('needs a token of a SYS_ADMIN, an ADMIN or a DOCK_MANAGER', async () => {
       const { l2, r1 } = await world();
       const before = await snapshot();
 
@@ -1232,7 +1269,10 @@ describe('Routes API (integration)', () => {
         .put(`/routes/${r1.id}`)
         .send({ addShipmentCodes: [l2.code] })
         .expect(401);
-      await put(r1.id, { addShipmentCodes: [l2.code] }, adminToken).expect(403);
+      const operatorToken = await tokenFor(moduleRef, UserRole.DOCK_OPERATOR);
+      await put(r1.id, { addShipmentCodes: [l2.code] }, operatorToken).expect(
+        403,
+      );
       expect(await snapshot()).toBe(before);
     });
 
@@ -1244,6 +1284,112 @@ describe('Routes API (integration)', () => {
         .set('Authorization', bearer(managerToken))
         .send({ shipmentIds: [l2.id] })
         .expect(404);
+    });
+  });
+
+  // ---------- docks of a user ----------
+
+  describe('docks of a user', () => {
+    /** A user with this role who works at these docks only. */
+    async function userAt(role: UserRole, ...locationIds: string[]) {
+      const token = await tokenFor(moduleRef, role);
+      await assignDocks(moduleRef, token, ...locationIds);
+      return token;
+    }
+    const list = (token?: string) => {
+      const call = http().get('/routes');
+      return token ? call.set('Authorization', bearer(token)) : call;
+    };
+
+    it('needs a token to read routes', async () => {
+      const { r1 } = await world();
+
+      await list().expect(401);
+      await http().get(`/routes/${r1.id}`).expect(401);
+    });
+
+    it('lists only the routes with a stop at one of the docks of the user', async () => {
+      const { hp, hy, nb, r1, r2 } = await world();
+
+      for (const role of [UserRole.DOCK_MANAGER, UserRole.DOCK_OPERATOR]) {
+        const atHp = (await list(await userAt(role, hp.id)).expect(200))
+          .body as RoutePageResponse;
+        expect(atHp.items.map((route) => route.id)).toEqual([r1.id]);
+        expect(atHp.total).toBe(1);
+
+        // Two docks, two routes; a dock without a route, none.
+        const both = (await list(await userAt(role, hp.id, nb.id)).expect(200))
+          .body as RoutePageResponse;
+        expect(both.items.map((route) => route.id).sort()).toEqual(
+          [r1.id, r2.id].sort(),
+        );
+        const hyOnly = (await list(await userAt(role, hy.id)).expect(200))
+          .body as RoutePageResponse;
+        expect(hyOnly.items.map((route) => route.id)).toEqual([r2.id]);
+        const none = (await list(await userAt(role)).expect(200))
+          .body as RoutePageResponse;
+        expect(none).toMatchObject({ items: [], total: 0 });
+      }
+      // A filter cannot reach past the docks of the user.
+      const filtered = (
+        await http()
+          .get(`/routes?stopLocationId=${nb.id}`)
+          .set(
+            'Authorization',
+            bearer(await userAt(UserRole.DOCK_MANAGER, hp.id)),
+          )
+          .expect(200)
+      ).body as RoutePageResponse;
+      expect(filtered.items).toEqual([]);
+
+      // An ADMIN and a SYS_ADMIN see every route.
+      for (const role of [UserRole.ADMIN, UserRole.SYS_ADMIN]) {
+        const all = (await list(await userAt(role)).expect(200))
+          .body as RoutePageResponse;
+        expect(all.total).toBe(2);
+      }
+    });
+
+    it('shows the detail of a route only to a user of one of its docks', async () => {
+      const { hp, hn, r1, r2 } = await world();
+      const get = (id: string, token: string) =>
+        http().get(`/routes/${id}`).set('Authorization', bearer(token));
+
+      for (const dock of [hp, hn]) {
+        await get(r1.id, await userAt(UserRole.DOCK_OPERATOR, dock.id)).expect(
+          200,
+        );
+      }
+      const refused = await get(
+        r2.id,
+        await userAt(UserRole.DOCK_OPERATOR, hp.id),
+      ).expect(403);
+      expect((refused.body as { message: string }).message).toBe(
+        'You are not assigned to this dock.',
+      );
+      await get(r2.id, await userAt(UserRole.ADMIN)).expect(200);
+    });
+
+    it('lets a DOCK_MANAGER change only a route that stops at one of their docks', async () => {
+      const { hp, hy, l2, r1, r2 } = await world();
+      const manager = await userAt(UserRole.DOCK_MANAGER, hp.id);
+      const before = await snapshot();
+
+      await put(
+        r2.id,
+        { failStops: [{ type: 'PICKUP', locationId: hy.id }] },
+        manager,
+      ).expect(403);
+      expect(await snapshot()).toBe(before);
+
+      await put(r1.id, { addShipmentCodes: [l2.code] }, manager).expect(200);
+      expect((await stored(r1.id))!.shipmentIds).toContain(l2.id);
+      // A SYS_ADMIN changes any route.
+      await put(
+        r1.id,
+        { removeShipmentIds: [l2.id] },
+        await userAt(UserRole.SYS_ADMIN),
+      ).expect(200);
     });
   });
 });

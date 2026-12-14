@@ -129,6 +129,7 @@ Content (implemented):
 - `email` (unique, stored lower-cased)
 - `passwordHash`, the hash of the password used to log in. Never a plaintext password, and never returned by the API.
 - `roles` — one or more of the roles below. A user may hold several. An action is allowed when any of the user's roles allows it.
+- `locationIds` — the docks (`CROSS_DOCK` Locations, by ULID) where the user works. Default `[]`. See "Docks of a user" below.
 - `status`: `ACTIVE`, `INACTIVE`, `LOCKED`
 - `lastLoginAt`
 - `createdAt`, `updatedAt`
@@ -137,12 +138,14 @@ Roles (implemented as `UserRole`). The earlier values `OPERATIONS_MANAGER` and `
 
 | Role | May do |
 | --- | --- |
-| `SYS_ADMIN` | Everything in this table, including creating and editing users and creating Locations. |
-| `ADMIN` | Book a shipment and correct a `CREATED` booking (customer name, the two commercial appointments, and the commercial fields of an existing item). |
-| `DOCK_MANAGER` | Confirm pickup, confirm delivery, and mark an item missing ([`scanning-flows.md`](./scanning-flows.md)). List the dock tasks of a route at a Location. |
-| `DOCK_OPERATOR` | Match a barcode (completes the scan task), take the photo (completes the photo task), and mark an item missing. List the dock tasks of a route at a Location. |
+| `SYS_ADMIN` | Everything in this table, including the dock desk (scan, photo, missing, found), creating and editing users, and creating Locations. |
+| `ADMIN` | Operates the business side at every dock: book a shipment and correct a `CREATED` booking, change routes, confirm a store pickup or delivery, list the dock tasks, and read item history. Does not work the dock desk (no scanning, no photos, no marking an item missing or found), and cannot manage users or create Locations. |
+| `DOCK_MANAGER` | At their own docks: change the routes that stop there (add or remove legs, reorder stops, mark stops `FAILED`), mark an item missing or found again, list the dock tasks, and read the history of an item ([`scanning-flows.md`](./scanning-flows.md)). A manager sees the routes of all their docks together, which is what makes the role different from an operator. A manager does not scan or photograph, and does not confirm a store pickup or delivery. |
+| `DOCK_OPERATOR` | At their own docks: match a barcode (completes the scan task), take the photo (completes the photo task), mark an item missing or found again, list the dock tasks, and read the history of an item. |
 
-There is no public registration. A `SYS_ADMIN` creates a user and can later change `fullName`, `email`, `roles`, `status`, and the password. `roles` must contain at least one role. A `SYS_ADMIN` cannot lock their own user or remove `SYS_ADMIN` from their own `roles`. `INACTIVE` and `LOCKED` users do not log in. Soft-deleted users do not log in.
+**Docks of a user.** A `DOCK_MANAGER` or `DOCK_OPERATOR` works only at the docks in their `locationIds`, never at every dock. `SYS_ADMIN` and `ADMIN` are *global*: no dock limit applies to them. Every other user is *dock-scoped*. Each id must be an existing, non-deleted `CROSS_DOCK` Location, without duplicates. A user who holds `DOCK_MANAGER` or `DOCK_OPERATOR` and is neither `SYS_ADMIN` nor `ADMIN` must have at least one dock (`400` otherwise, on create and on update, checked against the roles and docks that remain after the update). The roles still decide *what* a user may do; the docks decide *where*. A dock-scoped user who acts at a dock that is not theirs gets `403` "You are not assigned to this dock." and nothing is written. The docks are read from the database on every request, like the roles, so a change takes effect at once. Confirming a pickup or a delivery at a store is for a `SYS_ADMIN` or `ADMIN` only, because a store is not a dock.
+
+There is no public registration. A `SYS_ADMIN` creates a user and can later change `fullName`, `email`, `roles`, `locationIds`, `status`, and the password. More than one `SYS_ADMIN` may exist. `roles` must contain at least one role. A `SYS_ADMIN` cannot lock their own user or remove `SYS_ADMIN` from their own `roles`. `INACTIVE` and `LOCKED` users do not log in. Soft-deleted users do not log in.
 
 Login (`POST /auth/login`, implemented) checks the email, ignoring case, and the password against its bcrypt hash, and returns a signed JWT. The token carries the user's ULID `id` (`sub`) and their `roles`. It expires 8 hours after it is issued. The client sends it as `Authorization: Bearer`. A wrong email, a wrong password, and an `INACTIVE`, `LOCKED` or soft-deleted user all get the same `401` "Invalid email or password." On a protected endpoint, a missing or invalid token is `401`, and so is a token whose user was locked or deleted after login. A valid token without an allowed role is `403`. The check uses the user's current roles from the database.
 
@@ -151,21 +154,22 @@ Who may call an endpoint:
 | Endpoint | Who |
 | --- | --- |
 | `POST /auth/login`, `GET /health`, Swagger `/docs` and `/docs-json` | Anyone, no token |
-| `GET /locations`, `GET /locations/:id`, `GET /shipments`, `GET /shipments/:id` | Anyone, no token, until the frontend has a login screen |
+| `GET /auth/me` | Any logged-in user. The user as the database has it now (roles and docks may have changed since login), so a client calls it when it starts. |
+| `GET /locations`, `GET /locations/:id`, `GET /shipments`, `GET /shipments/:id` | Any logged-in user, of any role; `401` without a valid token. No dock limit. |
 | `POST /locations` | `SYS_ADMIN` |
 | `POST /shipments/book` and `PUT /shipments/:id` | `SYS_ADMIN` or `ADMIN` |
 | `GET /shipments/book/template`, `POST /shipments/book/import`, `GET /shipments/book/imports/:id` | `SYS_ADMIN` or `ADMIN`. One Excel file books many one-item shipments for the customer named in that file. The file has no barcode. Each booked row is planned on `shipment.booked` ([`business-workflows.md` §4.5](./business-workflows.md#45-bulk-booking-from-excel)). |
 | `POST /users`, `GET /users`, `GET /users/:id`, `PUT /users/:id` | `SYS_ADMIN` |
-| `POST /dock-tasks/confirm` | `SYS_ADMIN` or `DOCK_MANAGER`. JSON `{ routeId, locationId, type }`: manual pickup at a `PICKUP` stop that is a store, or manual delivery at a `DROPOFF` stop that is a store. |
-| `POST /dock-tasks/missing` | `SYS_ADMIN`, `DOCK_MANAGER`, or `DOCK_OPERATOR` |
-| `POST /dock-tasks/found` | `SYS_ADMIN` or `DOCK_OPERATOR`. JSON `{ routeId, locationId, itemId, note? }`. An item marked missing at a dock is found again: it becomes `AT_DOCK` there and its next scan pair is created ([`scanning-flows.md` §4.8](./scanning-flows.md#48-found-again-at-a-dock)). |
-| `POST /dock-tasks/barcode` | `SYS_ADMIN` or `DOCK_OPERATOR`. Assigns `barcode` once, on a pending scan-in whose item has none. A second call returns the existing value and writes nothing ([`scanning-flows.md` §4.2](./scanning-flows.md#42-scan-in-at-a-dock)). |
-| `POST /dock-tasks/scan` | `SYS_ADMIN` or `DOCK_OPERATOR`. JSON `{ taskId, barcode }`. Completes the scan task; the item does not change until its photo task is also completed ([`scanning-flows.md` §4.2](./scanning-flows.md#42-scan-in-at-a-dock)). |
-| `POST /dock-tasks/photo` | `SYS_ADMIN` or `DOCK_OPERATOR`. Multipart `{ taskId, photo }` with the id of the `PHOTO` task. Completes that task. When both tasks of the pair are completed, the same request creates the next pair and publishes one message; one consumer then lets the items, routes, and shipments services update their status ([`scanning-flows.md` §4.6](./scanning-flows.md#46-photograph-an-item)). |
-| `GET /dock-tasks` | `SYS_ADMIN`, `DOCK_MANAGER`, or `DOCK_OPERATOR` |
-| `GET /dock-tasks/history?itemId=` | `SYS_ADMIN`, `DOCK_MANAGER`, or `DOCK_OPERATOR`. The item, its legs, and its events read from its DockTasks and its store stops ([`scanning-flows.md` §12](./scanning-flows.md#12-dock-desk)). |
-| `GET /routes`, `GET /routes/:id` | Anyone, no token. `GET /routes` lists routes; `stopLocationId` with an optional `stopType` gives the routes that have a stop at one Location (of that type), with the status and the pending task count of each stop ([`scanning-flows.md` §12](./scanning-flows.md#12-dock-desk)). |
-| `PUT /routes/:id` | `SYS_ADMIN` or `DOCK_MANAGER`. Moves legs onto or off the route, reorders its stops, or marks stops `FAILED` ([`business-workflows.md` §5](./business-workflows.md#5-routing)). |
+| `POST /dock-tasks/confirm` | `SYS_ADMIN` or `ADMIN`. JSON `{ routeId, locationId, type }`: manual pickup at a `PICKUP` stop that is a store, or manual delivery at a `DROPOFF` stop that is a store. |
+| `POST /dock-tasks/missing` | `SYS_ADMIN`, `DOCK_MANAGER`, or `DOCK_OPERATOR`. The `locationId` must be one of the user's docks. |
+| `POST /dock-tasks/found` | `SYS_ADMIN`, `DOCK_MANAGER`, or `DOCK_OPERATOR`; the `locationId` must be one of the user's docks. JSON `{ routeId, locationId, itemId, note? }`. An item marked missing at a dock is found again: it becomes `AT_DOCK` there and its next scan pair is created ([`scanning-flows.md` §4.8](./scanning-flows.md#48-found-again-at-a-dock)). |
+| `POST /dock-tasks/barcode` | `SYS_ADMIN` or `DOCK_OPERATOR`; the task must be at one of the user's docks. Assigns `barcode` once, on a pending scan-in whose item has none. A second call returns the existing value and writes nothing ([`scanning-flows.md` §4.2](./scanning-flows.md#42-scan-in-at-a-dock)). |
+| `POST /dock-tasks/scan` | `SYS_ADMIN` or `DOCK_OPERATOR`; the task must be at one of the user's docks. JSON `{ taskId, barcode }`. Completes the scan task; the item does not change until its photo task is also completed ([`scanning-flows.md` §4.2](./scanning-flows.md#42-scan-in-at-a-dock)). |
+| `POST /dock-tasks/photo` | `SYS_ADMIN` or `DOCK_OPERATOR`; the task must be at one of the user's docks. Multipart `{ taskId, photo }` with the id of the `PHOTO` task. Completes that task. When both tasks of the pair are completed, the same request creates the next pair and publishes one message; one consumer then lets the items, routes, and shipments services update their status ([`scanning-flows.md` §4.6](./scanning-flows.md#46-photograph-an-item)). |
+| `GET /dock-tasks` | `SYS_ADMIN`, `ADMIN`, `DOCK_MANAGER`, or `DOCK_OPERATOR`. The `locationId` must be one of the user's docks. |
+| `GET /dock-tasks/history?itemId=` | `SYS_ADMIN`, `ADMIN`, `DOCK_MANAGER`, or `DOCK_OPERATOR`. A dock-scoped user sees only an item that has a dock task at one of their docks or is on a route with a stop there (`403` otherwise). The item, its legs, and its events read from its DockTasks and its store stops ([`scanning-flows.md` §12](./scanning-flows.md#12-dock-desk)). |
+| `GET /routes`, `GET /routes/:id` | Any logged-in user. A dock-scoped user sees only the routes that have a stop at one of their docks: the list leaves the others out (the total follows), and the detail of another route is `403`. `GET /routes` lists routes; `stopLocationId` with an optional `stopType` gives the routes that have a stop at one Location (of that type), with the status and the pending task count of each stop ([`scanning-flows.md` §12](./scanning-flows.md#12-dock-desk)). |
+| `PUT /routes/:id` | `SYS_ADMIN`, `ADMIN`, or `DOCK_MANAGER`; a `DOCK_MANAGER` only on a route with a stop at one of their docks (`403` otherwise). Moves legs onto or off the route, reorders its stops, or marks stops `FAILED` ([`business-workflows.md` §5](./business-workflows.md#5-routing)). |
 
 The dock actions are implemented ([`scanning-flows.md` §11](./scanning-flows.md#11-implementation)). `performedBy` on every task they complete is the id from the token. Booking still writes the placeholder ULID on a route's `createdBy`.
 

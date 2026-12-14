@@ -5,6 +5,7 @@ import { provideRouter } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import { environment } from '../../environments/environment';
 import { RouteStop, ShipmentView } from '../api/api.models';
+import { signInAs, signOut } from '../auth/test-session';
 import {
   fromLocalInput,
   itemUpdateFromForm,
@@ -167,6 +168,7 @@ describe('ShipmentDetail', () => {
   let http: HttpTestingController;
 
   beforeEach(() => {
+    signInAs(['ADMIN']);
     TestBed.configureTestingModule({
       providers: [
         provideRouter([{ path: 'shipments/:id', component: ShipmentDetail }]),
@@ -177,7 +179,10 @@ describe('ShipmentDetail', () => {
     http = TestBed.inject(HttpTestingController);
   });
 
-  afterEach(() => http.verify());
+  afterEach(() => {
+    signOut();
+    http.verify();
+  });
 
   async function open(status: 'CREATED' | 'IN_TRANSIT' = 'CREATED') {
     const harness = await RouterTestingHarness.create();
@@ -271,6 +276,13 @@ describe('ShipmentDetail', () => {
   it('shows the edit buttons while the booking is CREATED', async () => {
     const { root } = await open('CREATED');
     expect(root.querySelectorAll('button.icon').length).toBeGreaterThan(0);
+    expect(root.textContent).not.toContain('can no longer be edited');
+  });
+
+  it('shows no edit button to a dock manager, even while the booking is CREATED', async () => {
+    signInAs(['DOCK_MANAGER'], ['D1']);
+    const { root } = await open('CREATED');
+    expect(root.querySelectorAll('button.icon').length).toBe(0);
     expect(root.textContent).not.toContain('can no longer be edited');
   });
 

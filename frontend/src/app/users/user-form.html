@@ -1,0 +1,74 @@
+<p><a routerLink="/users">← Users</a></p>
+
+@let current = state();
+@if (current.status === 'loading') {
+  <p class="muted">Loading…</p>
+} @else if (current.status === 'error') {
+  <p class="error">{{ current.message }}</p>
+} @else {
+  @let user = current.data.user;
+  <h1>{{ user ? user.fullName : 'New user' }}</h1>
+
+  @if (saveError(); as message) {
+    <p class="error">{{ message }}</p>
+  }
+  @if (saved()) {
+    <p class="muted">Saved.</p>
+  }
+
+  <form class="user-form" (submit)="submit($event, user)">
+    <label>
+      Full name
+      <input name="fullName" required [value]="user?.fullName ?? ''" />
+    </label>
+    <label>
+      Email
+      <input name="email" type="email" required [value]="user?.email ?? ''" />
+    </label>
+    <label>
+      {{ user ? 'New password (leave empty to keep)' : 'Password' }}
+      <input
+        name="password"
+        type="password"
+        minlength="8"
+        [required]="!user"
+        autocomplete="new-password"
+      />
+    </label>
+    <div class="field">
+      Roles
+      <app-multi-select
+        [options]="roleOptions"
+        [selected]="pickedRoles(user)"
+        placeholder="Choose roles"
+        (selectedChange)="setRoles($event)"
+      />
+    </div>
+    @if (needsDocks(user)) {
+      <div class="field">
+        Docks
+        <app-multi-select
+          [options]="dockOptions(current.data.docks)"
+          [selected]="pickedDocks(user)"
+          placeholder="Choose docks"
+          [searchable]="true"
+          (selectedChange)="docks.set($event)"
+        />
+      </div>
+    }
+    @if (user) {
+      <label>
+        Status
+        <select name="status" [disabled]="isSelf(user)">
+          @for (status of statuses; track status) {
+            <option [value]="status" [selected]="user.status === status">{{ status }}</option>
+          }
+        </select>
+      </label>
+    }
+    <div class="form-actions">
+      <button type="submit" class="primary" [disabled]="saving()">Save</button>
+      <a routerLink="/users">Cancel</a>
+    </div>
+  </form>
+}

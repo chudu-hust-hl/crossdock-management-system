@@ -6,6 +6,7 @@ import { RouterTestingHarness } from '@angular/router/testing';
 import { environment } from '../../environments/environment';
 import { LocationType, PointStatus, RouteView } from '../api/api.models';
 import { SESSION_STORAGE_KEY } from '../auth/session';
+import { signInAs } from '../auth/test-session';
 import { RouteDetail } from './route-detail';
 import { RouteList } from './route-list';
 
@@ -102,7 +103,14 @@ function signIn(...roles: string[]): void {
     JSON.stringify({
       accessToken: 'token',
       expiresAt: Date.now() + 60_000,
-      user: { id: 'U1', fullName: 'Ada', email: 'ada@example.com', roles, status: 'ACTIVE' },
+      user: {
+        id: 'U1',
+        fullName: 'Ada',
+        email: 'ada@example.com',
+        roles,
+        status: 'ACTIVE',
+        locationIds: [FROM, TO],
+      },
     }),
   );
 }
@@ -206,8 +214,16 @@ describe('RouteDetail', () => {
       expect(namedButton(element, 'Mark failed')).toBeTruthy();
     });
 
-    it('offers nothing to an ADMIN', async () => {
+    it('offers the route tools to an ADMIN', async () => {
       signIn('ADMIN');
+      const harness = await open();
+      const element = root(harness);
+      expect(namedButton(element, 'Add shipments')).toBeTruthy();
+      expect(namedButton(element, 'Mark failed')).toBeTruthy();
+    });
+
+    it('offers nothing to a DOCK_OPERATOR', async () => {
+      signIn('DOCK_OPERATOR');
       const harness = await open();
       const element = root(harness);
       expect(namedButton(element, 'Add shipments')).toBeUndefined();
@@ -389,6 +405,20 @@ describe('RouteDetail', () => {
       expect(namedButton(root(harness), 'Confirm delivery')).toBeUndefined();
     });
 
+    it('does not offer it to a dock manager whose docks are not on the route', async () => {
+      signInAs(['DOCK_MANAGER'], ['01OTHERDOCK00000000000000']);
+      const harness = await open();
+      expect(namedButton(root(harness), 'Add shipments')).toBeUndefined();
+      expect(namedButton(root(harness), 'Mark failed')).toBeUndefined();
+    });
+
+    it('does not let a dock manager confirm a store stop, only a SYS_ADMIN', async () => {
+      signIn('DOCK_MANAGER');
+      const harness = await open({ ends: { from: 'STORE' } });
+      expect(namedButton(root(harness), 'Confirm pickup')).toBeUndefined();
+      expect(namedButton(root(harness), 'Mark failed')).toBeTruthy();
+    });
+
     it('does not offer it to a dock operator', async () => {
       signIn('DOCK_OPERATOR');
       const harness = await open({ ends: { from: 'STORE' } });
@@ -427,7 +457,7 @@ describe('RouteDetail', () => {
     });
 
     it('leaves the heading status and shows the message when the confirm is rejected', async () => {
-      signIn('DOCK_MANAGER');
+      signIn('SYS_ADMIN');
       const harness = await open({ ends: { from: 'STORE' } });
       namedButton(root(harness), 'Confirm pickup')?.click();
       http

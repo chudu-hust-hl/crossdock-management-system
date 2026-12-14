@@ -6,9 +6,10 @@
 } @else if (current.status === 'error') {
   <p class="error">{{ current.message }}</p>
 } @else {
-  @let page = current.data;
+  @let data = current.data;
+  @let page = data.docks;
   @if (page.items.length === 0) {
-    <p class="muted">No docks found.</p>
+    <p class="muted">No docks found. Ask a system administrator to assign you to a dock.</p>
   } @else {
     <table>
       <thead>
@@ -16,6 +17,11 @@
           <th>Name</th>
           <th>Province</th>
           <th>Status</th>
+          @if (data.summaries) {
+            <th>Inbound routes</th>
+            <th>Outbound routes</th>
+            <th>Pending tasks</th>
+          }
         </tr>
       </thead>
       <tbody>
@@ -28,6 +34,11 @@
             <td data-label="Status">
               <span class="status" [attr.data-status]="dock.status">{{ dock.status }}</span>
             </td>
+            @if (data.summaries?.[dock.id]; as summary) {
+              <td data-label="Inbound routes">{{ summary.inbound }}</td>
+              <td data-label="Outbound routes">{{ summary.outbound }}</td>
+              <td data-label="Pending tasks">{{ summary.pendingTasks }}</td>
+            }
           </tr>
         }
       </tbody>

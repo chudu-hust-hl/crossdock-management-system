@@ -37,7 +37,7 @@ import { ShipmentResponse } from '../src/modules/shipments/dto/shipment-response
 import { Shipment } from '../src/modules/shipments/schemas/shipment.schema';
 import { ShipmentsModule } from '../src/modules/shipments/shipments.module';
 import { UserRole } from '../src/modules/users/enums/user-role.enum';
-import { bearer, tokenFor } from './utils/test-auth';
+import { assignDocks, bearer, tokenFor } from './utils/test-auth';
 import { testDatabaseImports } from './utils/test-database';
 
 // Integration test: requires MongoDB at MONGODB_URI, but no RabbitMQ. `RabbitMqService`
@@ -133,6 +133,7 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
   let hanoiDockId: string;
   let hcmcDockId: string;
   let adminToken: string;
+  let sysAdminToken: string;
   let managerToken: string;
   let operatorToken: string;
   let operatorId: string;
@@ -178,6 +179,7 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     ].map((model) => moduleRef.get<Model<unknown>>(getModelToken(model.name)));
     await Promise.all(models.map((model) => model.init()));
     adminToken = await tokenFor(moduleRef, UserRole.ADMIN);
+    sysAdminToken = await tokenFor(moduleRef, UserRole.SYS_ADMIN);
     managerToken = await tokenFor(moduleRef, UserRole.DOCK_MANAGER);
     operatorToken = await tokenFor(moduleRef, UserRole.DOCK_OPERATOR);
     operatorId = moduleRef
@@ -215,6 +217,9 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
       })),
     );
     [hanoiDockId, hcmcDockId] = docks.map((dock) => dock.toObject().id);
+    // The manager and the operator of these tests work at both docks.
+    await assignDocks(moduleRef, managerToken, hanoiDockId, hcmcDockId);
+    await assignDocks(moduleRef, operatorToken, hanoiDockId, hcmcDockId);
   });
 
   afterEach(() => {
@@ -337,7 +342,7 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
 
   /** Picks up route 1 and runs the chain: the scan-in pairs now wait at dock A'. */
   async function pickedUp(b: Booked) {
-    await post('/dock-tasks/confirm', managerToken, pickupBody(b)).expect(201);
+    await post('/dock-tasks/confirm', adminToken, pickupBody(b)).expect(201);
     await drain();
   }
 
@@ -388,7 +393,9 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     // Confirm pickup at store A: leaving the store writes no task for the pickup itself.
     // The request creates the scan and photo pair of each item at dock A'.
     const pickup = (
-      await post('/dock-tasks/confirm', managerToken, pickupBody(b)).expect(201)
+      await post('/dock-tasks/confirm', sysAdminToken, pickupBody(b)).expect(
+        201,
+      )
     ).body as DockActionResponse;
     expect(pickup.completedTasks).toEqual([]);
     expect(pickup.pendingTasks.map((task) => task.type).sort()).toEqual([
@@ -627,7 +634,7 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     expect((await shipmentNow(b.legs.leg3)).status).toBe('IN_TRANSIT');
 
     // Confirm delivery at store B.
-    await post('/dock-tasks/confirm', managerToken, deliveryBody(b)).expect(
+    await post('/dock-tasks/confirm', sysAdminToken, deliveryBody(b)).expect(
       201,
     );
     await drain();
@@ -641,7 +648,7 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     expect((await shipmentNow(b.root.id)).status).toBe('EXCEPTION');
 
     // Delivering again is refused: nothing is left to deliver.
-    await post('/dock-tasks/confirm', managerToken, deliveryBody(b)).expect(
+    await post('/dock-tasks/confirm', sysAdminToken, deliveryBody(b)).expect(
       409,
     );
 
@@ -770,8 +777,12 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
       note: 'Not on the truck',
     }).expect(201);
 
-  const foundAgain = (routeId: string, locationId: string, itemId: string) =>
-    post('/dock-tasks/found', operatorToken, { routeId, locationId, itemId });
+  const foundAgain = (
+    routeId: string,
+    locationId: string,
+    itemId: string,
+    token = operatorToken,
+  ) => post('/dock-tasks/found', token, { routeId, locationId, itemId });
 
   it('puts an item that was missing on arrival back AT_DOCK, as if scanned in, and makes the next scan-out pair', async () => {
     const b = await book();
@@ -892,10 +903,22 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     await pickedUp(b);
     // Not marked missing at all.
     await foundAgain(b.pickupRoute.id, hanoiDockId, b.box1).expect(404);
-    // A store is not a dock.
-    await foundAgain(b.pickupRoute.id, b.storeAId, b.box1).expect(409);
+    // A store is not a dock (an operator is not assigned to it either: 403).
+    await foundAgain(b.pickupRoute.id, b.storeAId, b.box1).expect(403);
+    await foundAgain(
+      b.pickupRoute.id,
+      b.storeAId,
+      b.box1,
+      sysAdminToken,
+    ).expect(409);
     // Neither the stop nor the item belongs to the route.
-    await foundAgain(b.pickupRoute.id, generateUlid(), b.box1).expect(404);
+    await foundAgain(b.pickupRoute.id, generateUlid(), b.box1).expect(403);
+    await foundAgain(
+      b.pickupRoute.id,
+      generateUlid(),
+      b.box1,
+      sysAdminToken,
+    ).expect(404);
     await foundAgain(b.pickupRoute.id, hanoiDockId, generateUlid()).expect(404);
     await foundAgain(b.pickupRoute.id, 'x', b.box1).expect(400);
     await http()
@@ -941,6 +964,8 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
       'Requires one of the roles: SYS_ADMIN, DOCK_OPERATOR',
     );
     await post('/dock-tasks/confirm', operatorToken, pickupBody(b)).expect(403);
+    // An ADMIN does not work at the dock desk.
+    await scan(generateUlid(), 'X', adminToken).expect(403);
     await assign(generateUlid(), managerToken).expect(403);
     expect(rabbit.publishEvent).not.toHaveBeenCalled();
     expect(await dockTaskModel.countDocuments()).toBe(0);
@@ -1021,8 +1046,12 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
       for (const row of stored) {
         expect(row).not.toHaveProperty('barcode');
       }
-      const shown = (await http().get(`/routes/${route.id}`).expect(200))
-        .body as {
+      const shown = (
+        await http()
+          .get(`/routes/${route.id}`)
+          .set('Authorization', bearer(adminToken))
+          .expect(200)
+      ).body as {
         route: { items: { itemId: string; barcode: string | null }[] };
       };
       for (const row of shown.route.items.filter(
@@ -1099,7 +1128,9 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     expect((await itemNow(b.box1)).status).toBe('IN_TRANSIT');
 
     const b2 = await book();
-    await post('/dock-tasks/confirm', managerToken, pickupBody(b2)).expect(503);
+    await post('/dock-tasks/confirm', sysAdminToken, pickupBody(b2)).expect(
+      503,
+    );
     expect(
       await dockTaskModel.countDocuments({ routeId: b2.pickupRoute.id }),
     ).toBe(0);
@@ -1112,17 +1143,17 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     rabbit.publishEvent.mockRejectedValueOnce(new Error('no confirm'));
     const failed = await post(
       '/dock-tasks/confirm',
-      managerToken,
+      sysAdminToken,
       pickupBody(b),
     ).expect(503);
     expect((failed.body as { message: string }).message).toContain(
       'was not published',
     );
     expect(await dockTaskModel.countDocuments()).toBe(2);
-    await post('/dock-tasks/confirm', managerToken, pickupBody(b)).expect(201);
+    await post('/dock-tasks/confirm', sysAdminToken, pickupBody(b)).expect(201);
     expect(await dockTaskModel.countDocuments()).toBe(4);
     rabbit.queue = [];
-    await post('/dock-tasks/confirm', managerToken, pickupBody(b)).expect(201);
+    await post('/dock-tasks/confirm', sysAdminToken, pickupBody(b)).expect(201);
     await drain();
     expect((await itemNow(b.box1)).status).toBe('IN_TRANSIT');
     expect(await dockTaskModel.countDocuments()).toBe(4);
@@ -1151,10 +1182,11 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     const b = await book();
     await http().post('/dock-tasks/confirm').send(pickupBody(b)).expect(401);
     await post('/dock-tasks/confirm', operatorToken, pickupBody(b)).expect(403);
-    await post('/dock-tasks/confirm', adminToken, pickupBody(b)).expect(403);
+    // Only a SYS_ADMIN or an ADMIN confirms at a store; a DOCK_MANAGER does not.
+    await post('/dock-tasks/confirm', managerToken, pickupBody(b)).expect(403);
 
     // The dock–dock route has a cross-dock at both stops: there is nothing to confirm.
-    const none = await post('/dock-tasks/confirm', managerToken, {
+    const none = await post('/dock-tasks/confirm', sysAdminToken, {
       routeId: b.trunkRoute.id,
       locationId: hanoiDockId,
       type: 'PICKUP',
@@ -1163,26 +1195,25 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
       'is not a store',
     );
     // A stop the route does not have, an unknown route, and a bad body.
-    await post('/dock-tasks/confirm', managerToken, {
+    await post('/dock-tasks/confirm', sysAdminToken, {
       ...pickupBody(b),
       type: 'DROPOFF',
     }).expect(404);
-    await post('/dock-tasks/confirm', managerToken, {
+    await post('/dock-tasks/confirm', sysAdminToken, {
       ...pickupBody(b),
       routeId: generateUlid(),
     }).expect(404);
-    await post('/dock-tasks/confirm', managerToken, {
+    await post('/dock-tasks/confirm', sysAdminToken, {
       routeId: b.pickupRoute.id,
     }).expect(400);
-    await post('/dock-tasks/confirm', managerToken, {
+    await post('/dock-tasks/confirm', sysAdminToken, {
       ...pickupBody(b),
       type: 'TRANSIT',
     }).expect(400);
     expect(await dockTaskModel.countDocuments()).toBe(0);
     expect(rabbit.publishEvent).not.toHaveBeenCalled();
 
-    // A PICKUP stop at a store is a pickup (SYS_ADMIN may confirm too).
-    const sysAdminToken = await tokenFor(moduleRef, UserRole.SYS_ADMIN);
+    // A PICKUP stop at a store is a pickup.
     const pickup = (
       await post('/dock-tasks/confirm', sysAdminToken, pickupBody(b)).expect(
         201,
@@ -1230,7 +1261,7 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
 
     const response = await post(
       '/dock-tasks/confirm',
-      managerToken,
+      sysAdminToken,
       deliveryBody(b),
     ).expect(409);
     expect((response.body as { message: string }).message).toContain(
@@ -1244,15 +1275,15 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
 
   it('does not duplicate anything when a pickup is repeated, and refuses it once handled', async () => {
     const b = await book();
-    await post('/dock-tasks/confirm', managerToken, pickupBody(b)).expect(201);
+    await post('/dock-tasks/confirm', sysAdminToken, pickupBody(b)).expect(201);
     // Before the consumer ran, the items are still CREATED: the repeat publishes again
     // but creates no second pair.
-    await post('/dock-tasks/confirm', managerToken, pickupBody(b)).expect(201);
+    await post('/dock-tasks/confirm', sysAdminToken, pickupBody(b)).expect(201);
     expect(await dockTaskModel.countDocuments()).toBe(4);
     await drain();
     expect((await itemNow(b.box1)).status).toBe('IN_TRANSIT');
     expect(await dockTaskModel.countDocuments()).toBe(4);
-    await post('/dock-tasks/confirm', managerToken, pickupBody(b)).expect(409);
+    await post('/dock-tasks/confirm', sysAdminToken, pickupBody(b)).expect(409);
   });
 
   it('does not block scans at a stop the operator marked FAILED', async () => {
@@ -1299,7 +1330,7 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
       await handle(box, b.trunkRoute.id, hcmcDockId, code);
       await handle(box, b.dropoffRoute.id, hcmcDockId, code);
     }
-    await post('/dock-tasks/confirm', managerToken, deliveryBody(b)).expect(
+    await post('/dock-tasks/confirm', sysAdminToken, deliveryBody(b)).expect(
       201,
     );
     await drain();
@@ -1419,7 +1450,8 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     await get('?itemId=nope', operatorToken).expect(400);
     await get('', operatorToken).expect(400);
     await get(`?itemId=${generateUlid()}`).expect(401);
-    await get(`?itemId=${generateUlid()}`, adminToken).expect(403);
+    // An ADMIN reads history like a SYS_ADMIN: an unknown item is 404.
+    await get(`?itemId=${generateUlid()}`, adminToken).expect(404);
   });
 
   it('marks an item missing on a route that carries two legs of its booking', async () => {
@@ -1572,4 +1604,119 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
       expect((await shipmentNow(b.root.id)).status).toBe('AT_DOCK');
     }
   }, 120_000);
+
+  describe('docks of a user', () => {
+    /** An operator and a manager who work at one dock only. */
+    async function staffAt(...locationIds: string[]) {
+      const operator = await tokenFor(moduleRef, UserRole.DOCK_OPERATOR);
+      const manager = await tokenFor(moduleRef, UserRole.DOCK_MANAGER);
+      await assignDocks(moduleRef, operator, ...locationIds);
+      await assignDocks(moduleRef, manager, ...locationIds);
+      return { operator, manager };
+    }
+
+    it('lets a user act only at their own docks, and writes nothing when refused', async () => {
+      const b = await book();
+      await pickedUp(b);
+      const hanoi = await staffAt(hanoiDockId);
+      const hcmc = await staffAt(hcmcDockId);
+      const inbound = await pair(b.box1, b.pickupRoute.id, hanoiDockId);
+      const tasksBefore = await dockTaskModel.countDocuments();
+      rabbit.publishEvent.mockClear();
+
+      // The operator of the other dock may not label, scan or photograph here.
+      await assign(inbound.scan.id, hcmc.operator).expect(403);
+      await scan(inbound.scan.id, 'X', hcmc.operator).expect(403);
+      await http()
+        .post('/dock-tasks/photo')
+        .set('Authorization', bearer(hcmc.operator))
+        .field('taskId', inbound.photo.id)
+        .attach('photo', PHOTO, {
+          filename: 'item.jpg',
+          contentType: 'image/jpeg',
+        })
+        .expect(403);
+      // Nor may either of them mark an item missing or found there.
+      for (const token of [hcmc.operator, hcmc.manager]) {
+        const body = {
+          routeId: b.pickupRoute.id,
+          locationId: hanoiDockId,
+          itemId: b.box1,
+          note: 'Not here',
+        };
+        const refused = await post('/dock-tasks/missing', token, body).expect(
+          403,
+        );
+        expect((refused.body as { message: string }).message).toBe(
+          'You are not assigned to this dock.',
+        );
+        await post('/dock-tasks/found', token, body).expect(403);
+      }
+      expect(await dockTaskModel.countDocuments()).toBe(tasksBefore);
+      expect(rabbit.publishEvent).not.toHaveBeenCalled();
+
+      // The operator of this dock may.
+      await assign(inbound.scan.id, hanoi.operator).expect(200);
+    }, 30_000);
+
+    it('lists the tasks of a dock only for a user of that dock', async () => {
+      const b = await book();
+      await pickedUp(b);
+      const hanoi = await staffAt(hanoiDockId);
+      const url = (dockId: string) =>
+        `/dock-tasks?locationId=${dockId}&routeId=${b.pickupRoute.id}`;
+      const list = (dockId: string, token: string) =>
+        http().get(url(dockId)).set('Authorization', bearer(token));
+
+      for (const token of [hanoi.operator, hanoi.manager, sysAdminToken]) {
+        await list(hanoiDockId, token).expect(200);
+      }
+      await list(hcmcDockId, hanoi.operator).expect(403);
+      await list(hcmcDockId, hanoi.manager).expect(403);
+      // A SYS_ADMIN is not limited to docks.
+      await list(hcmcDockId, sysAdminToken).expect(200);
+    });
+
+    it('shows the history of an item only to a user of a dock it has been to', async () => {
+      const b = await book();
+      await pickedUp(b);
+      const history = (token: string) =>
+        http()
+          .get(`/dock-tasks/history?itemId=${b.box1}`)
+          .set('Authorization', bearer(token));
+      const elsewhere = await locationModel.create({
+        name: 'Da Nang Cross-Dock',
+        type: LocationType.CROSS_DOCK,
+        address: {
+          addressLine1: '1 Dock Road',
+          postalCode: '000000',
+          province: 'Hanoi',
+        },
+      });
+      const hanoi = await staffAt(hanoiDockId);
+      const away = await staffAt(elsewhere.toObject().id);
+
+      await history(hanoi.operator).expect(200);
+      await history(hanoi.manager).expect(200);
+      await history(away.operator).expect(403);
+      await history(away.manager).expect(403);
+      await history(sysAdminToken).expect(200);
+    });
+
+    it('lets a user with no dock do nothing, but a SYS_ADMIN everything', async () => {
+      const b = await book();
+      await pickedUp(b);
+      const none = await staffAt();
+      const inbound = await pair(b.box1, b.pickupRoute.id, hanoiDockId);
+
+      await assign(inbound.scan.id, none.operator).expect(403);
+      await http()
+        .get(
+          `/dock-tasks?locationId=${hanoiDockId}&routeId=${b.pickupRoute.id}`,
+        )
+        .set('Authorization', bearer(none.manager))
+        .expect(403);
+      await assign(inbound.scan.id, sysAdminToken).expect(200);
+    });
+  });
 });

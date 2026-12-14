@@ -19,6 +19,7 @@ import {
   WeightUnit,
 } from '../api/api.models';
 import { ApiService, errorMessage } from '../api/api.service';
+import { Session } from '../auth/session';
 import { load, LOADING } from '../api/load-state';
 import { logLines, whenLabel } from '../shared/status-log';
 import { windowLabel } from '../shared/time-window';
@@ -42,6 +43,9 @@ const LOCAL_INPUT_FORMAT = "yyyy-MM-dd'T'HH:mm";
 })
 export class ShipmentDetail {
   private readonly api = inject(ApiService);
+  private readonly session = inject(Session);
+  /** Editing a booking is for `SYS_ADMIN` and `ADMIN`, like `PUT /shipments/:id`. */
+  protected readonly mayEdit = computed(() => this.session.hasRole('SYS_ADMIN', 'ADMIN'));
   private readonly route = inject(ActivatedRoute);
   private readonly destroyRef = inject(DestroyRef);
   private readonly reloads = new BehaviorSubject<void>(undefined);

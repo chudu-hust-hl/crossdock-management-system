@@ -22,6 +22,14 @@ export class UserResponse {
   @ApiProperty({ enum: UserRole, enumName: 'UserRole', isArray: true })
   roles!: UserRole[];
 
+  @ApiProperty({
+    type: [String],
+    description:
+      'ULIDs of the docks (CROSS_DOCK Locations) this user works at. A DOCK_MANAGER or ' +
+      'DOCK_OPERATOR acts only there; a SYS_ADMIN or ADMIN is not limited by it.',
+  })
+  locationIds!: string[];
+
   @ApiProperty({ enum: UserStatus, enumName: 'UserStatus' })
   status!: UserStatus;
 
@@ -55,6 +63,7 @@ export function toUserResponse(user: User): UserResponse {
     fullName: user.fullName,
     email: user.email,
     roles: user.roles,
+    locationIds: user.locationIds ?? [],
     status: user.status,
     lastLoginAt: user.lastLoginAt,
     createdAt: user.createdAt,

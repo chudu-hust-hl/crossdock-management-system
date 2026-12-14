@@ -28,8 +28,8 @@ import { logLines, whenLabel } from '../shared/status-log';
 import { windowLabel } from '../shared/time-window';
 import { ItemLink } from '../items/item-modal';
 
-/** Who may change a route and confirm a store stop; the same roles the API accepts. */
-const CAN_MANAGE: readonly UserRole[] = ['SYS_ADMIN', 'DOCK_MANAGER'];
+/** Who may change a route; the same roles the API accepts. A manager only at their own docks. */
+const CAN_MANAGE: readonly UserRole[] = ['SYS_ADMIN', 'ADMIN', 'DOCK_MANAGER'];
 /** After a store action the detail is reloaded this often, at most `RELOAD_TIMES` more times. */
 const RELOAD_MS = 500;
 const RELOAD_TIMES = 6;
@@ -81,18 +81,19 @@ export class RouteDetail {
   protected readonly failing = signal<StopRef | null>(null);
   /** Adding, removing and reordering are for a PLANNED route and a dock manager or admin. */
   protected canEdit(view: RouteView): boolean {
-    return view.route.status === 'PLANNED' && this.mayManage();
+    return view.route.status === 'PLANNED' && this.mayManage(view);
   }
 
   /** A stop that has not finished can be marked failed by a dock manager or admin. */
-  protected canFail(stop: RouteStop): boolean {
-    return this.mayManage() && stop.status !== 'COMPLETED' && stop.status !== 'FAILED';
+  protected canFail(view: RouteView, stop: RouteStop): boolean {
+    return this.mayManage(view) && stop.status !== 'COMPLETED' && stop.status !== 'FAILED';
   }
 
-  /** Pickup or delivery is confirmed at a store stop that has not finished. */
+  /** Pickup or delivery is confirmed at a store stop that has not finished; only a SYS_ADMIN or ADMIN may. */
   protected canConfirm(view: RouteView, stop: RouteStop): boolean {
     return (
-      this.canFail(stop) &&
+      this.session.hasRole('SYS_ADMIN', 'ADMIN') &&
+      this.canFail(view, stop) &&
       view.route.status !== 'COMPLETED' &&
       this.locationOf(view, stop.locationId)?.type === 'STORE'
     );
@@ -252,9 +253,15 @@ export class RouteDetail {
       });
   }
 
-  private mayManage(): boolean {
-    const roles = this.session.user()?.roles ?? [];
-    return roles.some((role) => CAN_MANAGE.includes(role));
+  /** A manager changes only a route with a stop at one of their docks; a SYS_ADMIN or ADMIN any route. */
+  private mayManage(view: RouteView): boolean {
+    if (!this.session.hasRole(...CAN_MANAGE)) {
+      return false;
+    }
+    return (
+      this.session.isGlobal() ||
+      view.route.stops.some((stop) => this.session.canAccessDock(stop.locationId))
+    );
   }
 
   /**

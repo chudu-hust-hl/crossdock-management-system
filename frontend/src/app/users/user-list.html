@@ -1,0 +1,65 @@
+<h1>Users</h1>
+
+<p><a class="key" routerLink="new">New user</a></p>
+
+<form class="filters" (submit)="search($event)">
+  <label>
+    Email
+    <input name="email" [value]="params().get('email') ?? ''" />
+  </label>
+  <label>
+    Status
+    <select name="status">
+      <option value="">All</option>
+      @for (status of statuses; track status) {
+        <option [value]="status" [selected]="params().get('status') === status">
+          {{ status }}
+        </option>
+      }
+    </select>
+  </label>
+  <div class="filter-actions">
+    <button type="submit" class="primary">Search</button>
+    <button type="button" (click)="clear()">Clear</button>
+  </div>
+</form>
+
+@let current = state();
+@if (current.status === 'loading') {
+  <p class="muted">Loading…</p>
+} @else if (current.status === 'error') {
+  <p class="error">{{ current.message }}</p>
+} @else {
+  @let page = current.data;
+  @if (page.items.length === 0) {
+    <p class="muted">No users found.</p>
+  } @else {
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Email</th>
+          <th>Roles</th>
+          <th>Docks</th>
+          <th>Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        @for (user of page.items; track user.id) {
+          <tr>
+            <td data-label="Name">
+              <a class="key" [routerLink]="user.id">{{ user.fullName }}</a>
+            </td>
+            <td data-label="Email">{{ user.email }}</td>
+            <td data-label="Roles">{{ user.roles.join(', ') }}</td>
+            <td data-label="Docks">{{ user.locationIds.length }}</td>
+            <td data-label="Status">
+              <span class="status" [attr.data-status]="user.status">{{ user.status }}</span>
+            </td>
+          </tr>
+        }
+      </tbody>
+    </table>
+  }
+  <app-pager [page]="page.page" [limit]="page.limit" [total]="page.total" />
+}
