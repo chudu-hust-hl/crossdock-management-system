@@ -64,7 +64,14 @@ describe('DockTaskSchema', () => {
           },
         ]),
       );
-      expect(indexes).toHaveLength(6);
+      // The partial index of the tasks that still have to be published.
+      const unpublished = DockTaskSchema.indexes().find(
+        ([fields]) => 'publishedAt' in fields,
+      );
+      expect(unpublished?.[1].partialFilterExpression).toEqual({
+        publishedAt: { $type: 'null' },
+      });
+      expect(indexes).toHaveLength(7);
     });
 
     it('generates id with the shared ULID utility', () => {
@@ -129,6 +136,7 @@ describe('DockTaskSchema', () => {
       expect(task.outboundLegId).toBeNull();
       expect(task.performedBy).toBeNull();
       expect(task.completedAt).toBeNull();
+      expect(task.publishedAt).toBeNull();
       expect(task.deletedAt).toBeNull();
     });
 

@@ -7,7 +7,13 @@ import { DockEventType } from './dock-event-type.enum';
  */
 export interface ItemActionEvent {
   eventId: string;
+  /** When the message was published (a republished event gets a later time). */
   occurredAt: string;
+  /**
+   * When the action was completed: the time every status change it causes is logged with.
+   * `parseItemAction` fills it from `occurredAt` for a message queued before this field existed.
+   */
+  completedAt: string;
   action: DockEventType;
   /** The deciding task; `null` for a pickup or a delivery, which write no task. */
   taskId: string | null;
@@ -29,6 +35,13 @@ export function parseItemAction(content: Buffer): ItemActionEvent {
     body.action === DockEventType.MANUAL_DELIVERY;
   if (manual && body.taskId != null) {
     throw new Error(`Not an item action event: ${content.toString('utf8')}`);
+  }
+  // A message queued before `completedAt` existed has none: its publish time stands in.
+  body.completedAt ??= body.occurredAt;
+  for (const key of ['occurredAt', 'completedAt']) {
+    if (typeof body[key] !== 'string' || Number.isNaN(Date.parse(body[key]))) {
+      throw new Error(`Not a dock event: ${content.toString('utf8')}`);
+    }
   }
   for (const key of [
     ...(manual ? [] : ['taskId']),

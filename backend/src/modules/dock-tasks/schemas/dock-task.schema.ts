@@ -77,6 +77,16 @@ export class DockTask {
   @Prop({ type: Date, default: null })
   completedAt!: Date | null;
 
+  /**
+   * When the broker confirmed the `dock.item.handled` message that this task decided
+   * (a scan and its photo, or an EXCEPTION task). `null` while it is not published yet: a
+   * COMPLETED task with `null` is an action that still has to be published, which
+   * `DockTasksService.republishUnpublished()` does after a crash. Tasks written before this
+   * field existed have no value and are never republished.
+   */
+  @Prop({ type: Date, default: null })
+  publishedAt!: Date | null;
+
   @Prop({ type: MongooseSchema.Types.Mixed })
   metadata?: Record<string, unknown>;
 
@@ -100,3 +110,8 @@ DockTaskSchema.index({ itemId: 1, createdAt: -1 });
 DockTaskSchema.index({ routeId: 1, locationId: 1, status: 1 });
 DockTaskSchema.index({ shipmentId: 1, type: 1, status: 1 });
 DockTaskSchema.index({ itemId: 1, routeId: 1, locationId: 1, type: 1 });
+// The tasks that still have to be published (an explicit `null`, not a missing field).
+DockTaskSchema.index(
+  { publishedAt: 1 },
+  { partialFilterExpression: { publishedAt: { $type: 'null' } } },
+);

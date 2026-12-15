@@ -84,7 +84,8 @@ export class ShipmentStatusService {
     const hasException = items.some(
       (item) => item.status === ItemStatus.EXCEPTION,
     );
-    const now = new Date();
+    // The time the action was completed, not the time this message is processed.
+    const at = new Date(event.completedAt);
 
     for (const leg of legs) {
       // The leg's own Items (`Shipment.itemIds`), not every Item of the booking.
@@ -94,11 +95,11 @@ export class ShipmentStatusService {
         path,
         active.filter(({ item }) => legItemIds.has(item.id)),
         legItemIds.size > 0,
-        now,
+        at,
       );
       await leg.save();
     }
-    this.rollUpRoot(root, legs, path, active, hasException, now);
+    this.rollUpRoot(root, legs, path, active, hasException, at);
     await root.save();
   }
 
@@ -112,7 +113,7 @@ export class ShipmentStatusService {
     path: BookingPath,
     active: ActiveItem[],
     hasItems: boolean,
-    now: Date,
+    at: Date,
   ): void {
     // Mongoose types a hydrated document's `id` as `any`; the schema's is a string.
     const legId = (leg as Shipment).id;
@@ -146,11 +147,11 @@ export class ShipmentStatusService {
       leg.status === ShipmentStatus.EXCEPTION &&
       target !== ShipmentStatus.EXCEPTION;
     if (recovered || LEG_RANK[target] > LEG_RANK[leg.status]) {
-      setStatus(leg, target, now);
+      setStatus(leg, target, at);
     }
 
-    raisePoint(origin, pointStatusFor(left, active.length), now);
-    raisePoint(destination, pointStatusFor(arrived, active.length), now);
+    raisePoint(origin, pointStatusFor(left, active.length), at);
+    raisePoint(destination, pointStatusFor(arrived, active.length), at);
   }
 
   /**
@@ -163,7 +164,7 @@ export class ShipmentStatusService {
     path: BookingPath,
     active: ActiveItem[],
     hasException: boolean,
-    now: Date,
+    at: Date,
   ): void {
     const legStatus = new Map(
       legs.map((leg) => [(leg as Shipment).id, leg.status]),
@@ -182,7 +183,7 @@ export class ShipmentStatusService {
       target = ShipmentStatus.AT_DOCK;
     }
     const next = nextRootStatus(root.status, target);
-    setStatus(root, next, now);
+    setStatus(root, next, at);
 
     const points = [...root.deliveryInfos].sort(
       (left, right) => left.sequence - right.sequence,
@@ -193,7 +194,7 @@ export class ShipmentStatusService {
           ? hasLeftLeg(position, 0)
           : hasReachedLegEnd(position, index - 1),
       ).length;
-      raisePoint(point, pointStatusFor(passed, active.length), now);
+      raisePoint(point, pointStatusFor(passed, active.length), at);
     });
   }
 }

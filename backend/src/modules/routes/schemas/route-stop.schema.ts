@@ -62,6 +62,14 @@ export class RouteStop {
   })
   status!: DeliveryPointStatus;
 
+  /**
+   * Store stops only: set when a pickup or delivery is confirmed, cleared once its events
+   * are published. A date that stays means the API stopped in between; after a crash
+   * `DockTasksService.republishUnpublished()` publishes the events again and clears it.
+   */
+  @Prop({ type: Date, default: null })
+  confirmPendingAt!: Date | null;
+
   /** One entry per status the stop reached, oldest first (`status-log.util.ts`). */
   @Prop(STATUS_CHANGE_LOG_PROP)
   statusChangeLog!: StatusChangeEntry[];

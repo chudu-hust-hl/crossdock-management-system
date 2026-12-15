@@ -44,6 +44,27 @@ describe('status log', () => {
     ).toEqual(['inTransit', 'atDock', 'inTransit']);
   });
 
+  it('keeps the log in time order when a late event arrives', () => {
+    const target = doc();
+    setStatus(target, 'IN_TRANSIT', new Date('2026-12-09T08:10:00.000Z'));
+    setStatus(target, 'AT_DOCK', new Date('2026-12-09T08:30:00.000Z'));
+    // An event that was queued a long time: it happened between the two entries.
+    setStatus(target, 'DELIVERED', new Date('2026-12-09T08:20:00.000Z'));
+    expect(
+      target.statusChangeLog.map((entry) => Object.keys(entry)[0]),
+    ).toEqual(['inTransit', 'delivered', 'atDock']);
+  });
+
+  it('keeps entries with the same time in the order they were added', () => {
+    const target = doc();
+    setStatus(target, 'IN_TRANSIT', when);
+    setStatus(target, 'AT_DOCK', when);
+    setStatus(target, 'DELIVERED', when);
+    expect(
+      target.statusChangeLog.map((entry) => Object.keys(entry)[0]),
+    ).toEqual(['inTransit', 'atDock', 'delivered']);
+  });
+
   it('logs the starting status once', () => {
     const target = doc('PLANNED');
     logInitialStatus(target, when);
