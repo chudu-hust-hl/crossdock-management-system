@@ -2,7 +2,9 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
+  OnApplicationBootstrap,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -95,7 +97,17 @@ interface CompleteAction {
   taskId: string | null;
   /** FOUND only: the item was missing on arrival, so it counts as scanned in there. */
   arrived?: boolean;
+  /**
+   * When the action was completed: every status change it causes is logged with this time,
+   * however late the message is processed.
+   */
+  completedAt: Date;
+  /** The tasks to stamp `publishedAt` on once the broker has confirmed the message. */
+  publishedTaskIds: string[];
 }
+
+/** A task completed this long ago and still unpublished is not a request in progress. */
+const REPUBLISH_AFTER_MS = 30_000;
 
 /** Accepted photo types: the file extension and the first bytes of such a file. */
 const PHOTO_TYPES: Record<string, { extension: string; signature: number[] }> =
@@ -114,7 +126,8 @@ const SCAN_TYPES = [DockTaskType.SCAN_INBOUND, DockTaskType.SCAN_OUTBOUND];
  * routes, and shipments services each write their own collection.
  */
 @Injectable()
-export class DockTasksService {
+export class DockTasksService implements OnApplicationBootstrap {
+  private readonly logger = new Logger(DockTasksService.name);
   private readonly podDir: string;
 
   constructor(
@@ -180,7 +193,15 @@ export class DockTasksService {
     this.rabbit.assertConnected();
 
     // Leaving the store is not a scan: no task is written for it. The action is complete
-    // at once, so the next pair (scan-in and photo at the dock) is created here.
+    // at once, so the next pair (scan-in and photo at the dock) is created here. The stop
+    // is noted first and cleared after the last publish, so a crash in between is recovered.
+    const confirmedAt = stop.confirmPendingAt ?? new Date();
+    await this.routesService.markConfirming(
+      route.id,
+      stop.locationId,
+      stop.type,
+      confirmedAt,
+    );
     const result: DockActionResult = { completed: [], pending: [] };
     for (const row of rows) {
       result.pending.push(
@@ -191,9 +212,16 @@ export class DockTasksService {
           locationId: stop.locationId,
           legId: row.shipmentId,
           taskId: null,
+          completedAt: confirmedAt,
+          publishedTaskIds: [],
         })),
       );
     }
+    await this.routesService.clearConfirming(
+      route.id,
+      stop.locationId,
+      stop.type,
+    );
     return result;
   }
 
@@ -395,6 +423,8 @@ export class DockTasksService {
       locationId: dto.locationId,
       legId: legIds.inboundLegId ?? legIds.outboundLegId ?? row.shipmentId,
       taskId: missing.id,
+      completedAt: now,
+      publishedTaskIds: [missing.id],
     });
     return result;
   }
@@ -450,12 +480,17 @@ export class DockTasksService {
     }
     this.rabbit.assertConnected();
 
-    // The missing task is resolved once; a repeated request keeps the first values.
+    // The missing task is resolved once; a repeated request keeps the first values. The
+    // same write makes it unpublished again: its FOUND event is still to be published,
+    // which is what `republishUnpublished()` looks for after a crash.
+    const foundAt =
+      (missing.metadata?.foundAt as Date | undefined) ?? new Date();
     await this.dockTaskModel.updateOne(
       { id: missing.id, 'metadata.foundAt': { $exists: false } },
       {
         $set: {
-          'metadata.foundAt': new Date(),
+          publishedAt: null,
+          'metadata.foundAt': foundAt,
           'metadata.foundBy': user.id,
           ...(dto.note && { 'metadata.foundNote': dto.note }),
         },
@@ -470,6 +505,8 @@ export class DockTasksService {
         missing.inboundLegId ?? missing.outboundLegId ?? missing.shipmentId,
       taskId: missing.id,
       arrived: missing.inboundLegId != null,
+      completedAt: foundAt,
+      publishedTaskIds: [missing.id],
     });
     return {
       completed: [await this.findTask(missing.id, [DockTaskType.EXCEPTION])],
@@ -512,7 +549,15 @@ export class DockTasksService {
     }
     this.rabbit.assertConnected();
 
-    // Handing over at the store is not a scan: no task is written for it.
+    // Handing over at the store is not a scan: no task is written for it. Like a pickup,
+    // the stop is noted first and cleared after the last publish.
+    const confirmedAt = stop.confirmPendingAt ?? new Date();
+    await this.routesService.markConfirming(
+      route.id,
+      stop.locationId,
+      stop.type,
+      confirmedAt,
+    );
     for (const row of rows) {
       await this.commitAction({
         action: DockEventType.MANUAL_DELIVERY,
@@ -521,8 +566,15 @@ export class DockTasksService {
         locationId: stop.locationId,
         legId: row.shipmentId,
         taskId: null,
+        completedAt: confirmedAt,
+        publishedTaskIds: [],
       });
     }
+    await this.routesService.clearConfirming(
+      route.id,
+      stop.locationId,
+      stop.type,
+    );
     return { completed: [], pending: [] };
   }
 
@@ -634,6 +686,17 @@ export class DockTasksService {
   }
 
   private async commitIfPairComplete(task: DockTask): Promise<DockTask[]> {
+    const complete = await this.completeActionOfPair(task);
+    return complete ? this.commitAction(complete) : [];
+  }
+
+  /**
+   * The action that a scan task and its photo task complete together, with its completion
+   * time (the later of the two); `null` while one of them is not COMPLETED.
+   */
+  private async completeActionOfPair(
+    task: DockTask,
+  ): Promise<CompleteAction | null> {
     // A scan task and its photo task: same item, route, Location and leg. The leg tells
     // the scan-in of one leg from the scan-out of the next when both are on one route.
     const key = {
@@ -663,10 +726,16 @@ export class DockTasksService {
         entry.metadata?.reason !== DockEventType.MISSING,
     );
     if (!scan || !photo || !complete) {
-      return [];
+      return null;
     }
     const inbound = scan.type === DockTaskType.SCAN_INBOUND;
-    return this.commitAction({
+    const completedAt = new Date(
+      Math.max(
+        (scan.completedAt ?? new Date()).getTime(),
+        (photo.completedAt ?? new Date()).getTime(),
+      ),
+    );
+    return {
       action: inbound
         ? DockEventType.SCAN_INBOUND
         : DockEventType.SCAN_OUTBOUND,
@@ -676,13 +745,17 @@ export class DockTasksService {
       legId:
         (inbound ? scan.inboundLegId : scan.outboundLegId) ?? scan.shipmentId,
       taskId: scan.id,
-    });
+      completedAt,
+      publishedTaskIds: [scan.id, photo.id],
+    };
   }
 
   /**
    * What every complete action goes through, pickup and delivery included: create the next
    * pair of tasks (§5) and publish `dock.item.handled`. Returns the tasks it created. A
    * failed publish is a `503` the caller sees; repeating the request publishes again.
+   * After the broker confirmed the message the deciding tasks get `publishedAt`; without
+   * it, `republishUnpublished()` runs this again after a crash (it is safe to repeat).
    */
   private async commitAction(complete: CompleteAction): Promise<DockTask[]> {
     const next = await this.nextTask(complete);
@@ -695,13 +768,137 @@ export class DockTasksService {
         routeId: complete.routeId,
         locationId: complete.locationId,
         legId: complete.legId,
+        completedAt: complete.completedAt.toISOString(),
       });
     } catch (error) {
       throw new ServiceUnavailableException(
         `The ${complete.action} of item ${complete.itemId} was not published (${(error as Error).message}); try again`,
       );
     }
+    if (complete.publishedTaskIds.length > 0) {
+      await this.dockTaskModel.updateMany(
+        { id: { $in: complete.publishedTaskIds } },
+        { $set: { publishedAt: new Date() } },
+      );
+    }
     return created;
+  }
+
+  /** After the broker is connected at startup, publish what a crash left unpublished. */
+  async onApplicationBootstrap(): Promise<void> {
+    if (this.rabbit.isConnected()) {
+      await this.republishUnpublished();
+    }
+  }
+
+  /**
+   * Publishes again every action that was completed but never published, e.g. because the
+   * API stopped between writing the task and publishing. The tasks themselves say what is
+   * owed: a COMPLETED scan with its photo, or an EXCEPTION task, whose `publishedAt` is
+   * `null`, completed more than `REPUBLISH_AFTER_MS` ago (a request still running is left
+   * alone). A pickup or delivery at a store has no task; its stop is noted instead
+   * (`confirmPendingAt`). Everything here is safe to repeat: `commitAction` creates the
+   * next tasks only when they are missing, and the consumer ignores a repeated action.
+   * It runs at startup. A failure is logged and left for the next start; nothing is thrown.
+   * Returns how many actions were published.
+   */
+  async republishUnpublished(): Promise<number> {
+    const before = new Date(Date.now() - REPUBLISH_AFTER_MS);
+    let published = 0;
+    try {
+      const unpublished = {
+        publishedAt: { $type: 'null' },
+        status: DockTaskStatus.COMPLETED,
+        deletedAt: null,
+      };
+      // A scan closed by "mark missing" is not an action of its own: its EXCEPTION task is.
+      const scans = await this.dockTaskModel
+        .find({
+          ...unpublished,
+          type: { $in: SCAN_TYPES },
+          'metadata.reason': { $ne: DockEventType.MISSING },
+        })
+        .sort({ completedAt: 1, _id: 1 })
+        .lean<DockTask[]>();
+      const exceptions = await this.dockTaskModel
+        .find({ ...unpublished, type: DockTaskType.EXCEPTION })
+        .sort({ completedAt: 1, _id: 1 })
+        .lean<DockTask[]>();
+      const owed = [...scans, ...exceptions];
+      for (const task of owed) {
+        const complete =
+          task.type === DockTaskType.EXCEPTION
+            ? this.completeActionOfException(task)
+            : await this.completeActionOfPair(task);
+        if (!complete || complete.completedAt >= before) {
+          continue;
+        }
+        await this.commitAction(complete);
+        published += 1;
+      }
+      published += await this.republishConfirmations(before);
+    } catch (error) {
+      this.logger.warn(
+        `Republishing stopped after ${published} action(s): ${(error as Error).message}`,
+      );
+    }
+    if (published > 0) {
+      this.logger.log(
+        `Republished ${published} dock action(s) left unpublished.`,
+      );
+    }
+    return published;
+  }
+
+  /** The MISSING or FOUND action that an EXCEPTION task decided. */
+  private completeActionOfException(task: DockTask): CompleteAction {
+    const foundAt = task.metadata?.foundAt as Date | undefined;
+    return {
+      action: foundAt ? DockEventType.FOUND : DockEventType.MISSING,
+      itemId: task.itemId,
+      routeId: task.routeId,
+      locationId: task.locationId,
+      legId: task.inboundLegId ?? task.outboundLegId ?? task.shipmentId,
+      taskId: task.id,
+      ...(foundAt && { arrived: task.inboundLegId != null }),
+      completedAt: foundAt ?? task.completedAt ?? task.createdAt,
+      publishedTaskIds: [task.id],
+    };
+  }
+
+  /**
+   * Confirms the store stops whose pickup or delivery was noted but never finished, the same
+   * way the request does. An item that is past the action is left out by that check; a stop
+   * with nothing left to publish has its note cleared.
+   */
+  private async republishConfirmations(before: Date): Promise<number> {
+    let published = 0;
+    for (const route of await this.routesService.findPendingConfirmations(
+      before,
+    )) {
+      for (const stop of route.stops) {
+        if (!stop.confirmPendingAt || stop.confirmPendingAt >= before) {
+          continue;
+        }
+        try {
+          await (stop.type === DeliveryPointType.PICKUP
+            ? this.confirmPickup(route, stop)
+            : this.confirmDelivery(route, stop));
+          published += 1;
+        } catch (error) {
+          if (!(error instanceof ConflictException)) {
+            throw error;
+          }
+          // Nothing is left to confirm at this stop: the events were handled.
+          await this.routesService.clearConfirming(
+            route.id,
+            stop.locationId,
+            stop.type,
+          );
+        }
+      }
+    }
+    return published;
   }
 
   /** §5: the scan task that follows a handled action; `null` when none does. */

@@ -192,6 +192,8 @@ describe('Domain schemas (integration)', () => {
           key: { itemId: 1, routeId: 1, locationId: 1, type: 1 },
           unique: false,
         },
+        // Only the tasks that still have to be published are in this index.
+        { key: { publishedAt: 1 }, unique: false },
       ],
     ],
   ])(

@@ -24,8 +24,27 @@ export function statusEntry(status: string, when: Date): StatusChangeEntry {
   return { [statusLogKey(status)]: { when } };
 }
 
+function whenOf(entry: StatusChangeEntry): number {
+  return Object.values(entry)[0].when.getTime();
+}
+
+/** Puts an entry in its place by time: a late event may carry a time before the last entry. */
+function insertByTime(
+  log: StatusChangeEntry[],
+  entry: StatusChangeEntry,
+): void {
+  const late = log.length > 0 && whenOf(entry) < whenOf(log[log.length - 1]);
+  log.push(entry);
+  if (late) {
+    // The sort is stable, so entries with the same time keep the order they were added in.
+    log.sort((left, right) => whenOf(left) - whenOf(right));
+  }
+}
+
 /**
- * Moves the document to `next` and logs it. Nothing happens when the document already
+ * Moves the document to `next` and logs it. `when` is the time the change happened
+ * (the completion time of the dock action), not the time it is processed; the log stays
+ * in time order even when a late event arrives. Nothing happens when the document already
  * has that status, so a retried message never adds the same entry twice. Returns
  * whether the status changed.
  */
@@ -38,14 +57,14 @@ export function setStatus<S extends string>(
     return false;
   }
   target.status = next;
-  target.statusChangeLog.push(statusEntry(next, when));
+  insertByTime(target.statusChangeLog, statusEntry(next, when));
   return true;
 }
 
 /** Logs the status a new document starts with, once. */
 export function logInitialStatus(target: StatusLogged, when: Date): void {
   if (target.statusChangeLog.length === 0) {
-    target.statusChangeLog.push(statusEntry(target.status, when));
+    insertByTime(target.statusChangeLog, statusEntry(target.status, when));
   }
 }
 

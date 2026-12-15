@@ -13,10 +13,13 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import request from 'supertest';
 import { App } from 'supertest/types';
+import { setStatus } from '../src/common/utils/status-log.util';
+import { DeliveryPointStatus } from '../src/common/enums/delivery-point-status.enum';
 import { generateUlid } from '../src/common/utils/ulid.util';
 import { validationPipeOptions } from '../src/config/validation.config';
 import { AuthModule } from '../src/modules/auth/auth.module';
 import { DockTasksModule } from '../src/modules/dock-tasks/dock-tasks.module';
+import { DockTasksService } from '../src/modules/dock-tasks/dock-tasks.service';
 import { ItemHandledConsumer } from '../src/modules/dock-tasks/item-handled.consumer';
 import {
   DockActionResponse,
@@ -100,6 +103,7 @@ interface RecordedEvent {
 class FakeRabbit {
   down = false;
   queue: RecordedEvent[] = [];
+  isConnected = jest.fn(() => !this.down);
   assertConnected = jest.fn(() => {
     if (this.down) {
       throw new ServiceUnavailableException('RabbitMQ is not reachable');
@@ -1604,6 +1608,306 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
       expect((await shipmentNow(b.root.id)).status).toBe('AT_DOCK');
     }
   }, 120_000);
+
+  // ---------- event time, and recovery after a crash ----------
+
+  describe('event time and recovery', () => {
+    const longAgo = () => new Date(Date.now() - 120_000);
+    const iso = (date: Date) => date.toISOString();
+    const whenOf = (entry: Record<string, unknown>) =>
+      (Object.values(entry)[0] as { when: Date }).when;
+    const recent = (task: DockTask) => task.completedAt!;
+    const tasksService = () =>
+      moduleRef.get(DockTasksService, { strict: false });
+    /** The last event the fake broker recorded. */
+    const lastEvent = () => rabbit.queue[rabbit.queue.length - 1].fields;
+    const taskNow = async (id: string) =>
+      (await dockTaskModel.findOne({ id }).lean<DockTask>())!;
+
+    /**
+     * The booking was made long ago: its starting log entries (created, planned, pending)
+     * move back, so that an action completed "two minutes ago" is after them, as it would be.
+     */
+    async function bookedLongAgo(): Promise<Booked> {
+      const b = await book();
+      const earlier = (log: Record<string, { when: Date }>[]) =>
+        log.map((entry) => {
+          const [key, value] = Object.entries(entry)[0];
+          return {
+            [key]: { when: new Date(value.when.getTime() - 3_600_000) },
+          };
+        });
+      for (const route of await routeModel.collection.find().toArray()) {
+        await routeModel.collection.updateOne(
+          { _id: route._id },
+          {
+            $set: {
+              statusChangeLog: earlier(route.statusChangeLog),
+              stops: route.stops.map((stop: { statusChangeLog: never[] }) => ({
+                ...stop,
+                statusChangeLog: earlier(stop.statusChangeLog),
+              })),
+            },
+          },
+        );
+      }
+      for (const shipment of await shipmentModel.collection.find().toArray()) {
+        await shipmentModel.collection.updateOne(
+          { _id: shipment._id },
+          { $set: { statusChangeLog: earlier(shipment.statusChangeLog) } },
+        );
+      }
+      return b;
+    }
+
+    /** A scan-in of box 1 at dock A' whose scan is done; the photo is still to do. */
+    async function scannedIn() {
+      const b = await book();
+      await pickedUp(b);
+      const barcode = await labeled(b.box1, b.pickupRoute.id, hanoiDockId);
+      const inbound = await pair(b.box1, b.pickupRoute.id, hanoiDockId);
+      await scan(inbound.scan.id, barcode).expect(201);
+      return { b, barcode, inbound };
+    }
+
+    it('logs the time the action was completed, not the time it was processed', async () => {
+      const b = await bookedLongAgo();
+      const hourAgo = new Date(Date.now() - 1_800_000);
+      await post('/dock-tasks/confirm', adminToken, pickupBody(b)).expect(201);
+      // The queue was blocked for an hour: the events reach the consumer late.
+      for (const event of rabbit.queue) {
+        event.fields.completedAt = iso(hourAgo);
+      }
+      await drain();
+
+      const route = await routeNow(b.pickupRoute.id);
+      const storeStop = route.stops.find(
+        (stop) => stop.locationId === b.storeAId,
+      )!;
+      expect(logKeys(storeStop)).toEqual(['pending', 'completed']);
+      expect(whenOf(storeStop.statusChangeLog[1])).toEqual(hourAgo);
+      const leg = await shipmentNow(b.legs.leg1);
+      expect(logKeys(leg)).toEqual(['created', 'inTransit']);
+      expect(whenOf(leg.statusChangeLog[1])).toEqual(hourAgo);
+      expect(storeStop.actualWindow.from).toEqual(hourAgo);
+    });
+
+    it('sends the later completion time of a scan and its photo, and stamps both as published', async () => {
+      const { inbound } = await scannedIn();
+      await photo(inbound.photo.id).expect(201);
+
+      const scanDone = await taskNow(inbound.scan.id);
+      const photoDone = await taskNow(inbound.photo.id);
+      expect(lastEvent()).toMatchObject({
+        action: 'SCAN_INBOUND',
+        completedAt: iso(recent(photoDone)),
+      });
+      expect(recent(photoDone) >= recent(scanDone)).toBe(true);
+      expect(scanDone.publishedAt).toBeInstanceOf(Date);
+      expect(photoDone.publishedAt).toBeInstanceOf(Date);
+    });
+
+    it('keeps the status log in time order in the database', async () => {
+      const b = await book();
+      await pickedUp(b);
+      const route = (await routeModel.findOne({ id: b.pickupRoute.id }))!;
+      const stop = route.stops[0];
+      const last = Object.values(
+        stop.statusChangeLog[stop.statusChangeLog.length - 1],
+      )[0].when;
+      // A late event: it happened before the last entry.
+      setStatus(
+        stop,
+        DeliveryPointStatus.FAILED,
+        new Date(last.getTime() - 60_000),
+      );
+      await route.save();
+
+      const saved = (await routeModel
+        .findOne({ id: b.pickupRoute.id })
+        .lean<Route>())!;
+      const times = saved.stops[0].statusChangeLog.map((entry) =>
+        whenOf(entry).getTime(),
+      );
+      expect(times).toEqual([...times].sort((x, y) => x - y));
+      expect(logKeys(saved.stops[0]).includes('failed')).toBe(true);
+    });
+
+    it('leaves a task unpublished when the publish fails, and publishes it again once', async () => {
+      const { inbound } = await scannedIn();
+      rabbit.publishEvent.mockRejectedValueOnce(new Error('no confirm'));
+      await photo(inbound.photo.id).expect(503);
+
+      expect((await taskNow(inbound.scan.id)).publishedAt).toBeNull();
+      expect((await taskNow(inbound.photo.id)).publishedAt).toBeNull();
+      // A request that is still running is left alone.
+      expect(await tasksService().republishUnpublished()).toBe(0);
+      expect(keysQueued()).toEqual([]);
+
+      await dockTaskModel.updateMany(
+        { id: { $in: [inbound.scan.id, inbound.photo.id] } },
+        { $set: { completedAt: longAgo() } },
+      );
+      expect(await tasksService().republishUnpublished()).toBe(1);
+      expect(keysQueued()).toEqual(['dock.item.handled']);
+      expect(lastEvent()).toMatchObject({ action: 'SCAN_INBOUND' });
+      expect((await taskNow(inbound.scan.id)).publishedAt).toBeInstanceOf(Date);
+      expect((await taskNow(inbound.photo.id)).publishedAt).toBeInstanceOf(
+        Date,
+      );
+
+      // A second run finds nothing, and nothing is created twice.
+      const tasks = await dockTaskModel.countDocuments();
+      rabbit.queue = [];
+      expect(await tasksService().republishUnpublished()).toBe(0);
+      expect(keysQueued()).toEqual([]);
+      expect(await dockTaskModel.countDocuments()).toBe(tasks);
+    }, 30_000);
+
+    it('recovers an action that stopped before the next tasks were made and before it was published', async () => {
+      const { b, inbound } = await scannedIn();
+      // The API stopped right after the photo was saved: nothing else happened.
+      const done = longAgo();
+      await dockTaskModel.updateOne(
+        { id: inbound.photo.id },
+        { $set: { status: 'COMPLETED', completedAt: done } },
+      );
+      await dockTaskModel.updateOne(
+        { id: inbound.scan.id },
+        { $set: { completedAt: done } },
+      );
+      expect((await pair(b.box1, b.trunkRoute.id, hanoiDockId)).count).toBe(0);
+
+      expect(await tasksService().republishUnpublished()).toBe(1);
+      expect(lastEvent()).toMatchObject({
+        action: 'SCAN_INBOUND',
+        completedAt: iso((await taskNow(inbound.photo.id)).completedAt!),
+      });
+      // The next pair exists now, and the chain goes on as usual.
+      expect((await pair(b.box1, b.trunkRoute.id, hanoiDockId)).count).toBe(2);
+      await drain();
+      expect((await itemNow(b.box1)).status).toBe('AT_DOCK');
+    }, 30_000);
+
+    it('does not publish old tasks that have no publishedAt field', async () => {
+      const { inbound } = await scannedIn();
+      await photo(inbound.photo.id).expect(201);
+      rabbit.queue = [];
+      // Tasks written before the field existed have no value at all.
+      await dockTaskModel.collection.updateMany(
+        {},
+        { $unset: { publishedAt: '' }, $set: { completedAt: longAgo() } },
+      );
+      expect(await tasksService().republishUnpublished()).toBe(0);
+      expect(keysQueued()).toEqual([]);
+    });
+
+    it('publishes a missing and a found item again after a failed publish', async () => {
+      const b = await book();
+      await pickedUp(b);
+      const missingBody = {
+        routeId: b.pickupRoute.id,
+        locationId: hanoiDockId,
+        itemId: b.box2,
+        note: 'Not in the truck',
+      };
+      rabbit.publishEvent.mockRejectedValueOnce(new Error('no confirm'));
+      await post('/dock-tasks/missing', managerToken, missingBody).expect(503);
+      const missing = (await dockTaskModel
+        .findOne({ itemId: b.box2, type: DockTaskType.EXCEPTION })
+        .lean<DockTask>())!;
+      expect(missing.publishedAt).toBeNull();
+
+      const missedAt = longAgo();
+      await dockTaskModel.updateOne(
+        { id: missing.id },
+        { $set: { completedAt: missedAt } },
+      );
+      expect(await tasksService().republishUnpublished()).toBe(1);
+      expect(lastEvent()).toMatchObject({
+        action: 'MISSING',
+        taskId: missing.id,
+        completedAt: iso(missedAt),
+      });
+      expect((await taskNow(missing.id)).publishedAt).toBeInstanceOf(Date);
+      await drain();
+      expect((await itemNow(b.box2)).status).toBe('EXCEPTION');
+
+      // Found: the request is accepted, the publish fails.
+      rabbit.publishEvent.mockRejectedValueOnce(new Error('no confirm'));
+      await post('/dock-tasks/found', operatorToken, {
+        routeId: b.pickupRoute.id,
+        locationId: hanoiDockId,
+        itemId: b.box2,
+      }).expect(503);
+      expect((await taskNow(missing.id)).publishedAt).toBeNull();
+      const foundAt = longAgo();
+      await dockTaskModel.updateOne(
+        { id: missing.id },
+        { $set: { 'metadata.foundAt': foundAt } },
+      );
+      expect(await tasksService().republishUnpublished()).toBe(1);
+      expect(lastEvent()).toMatchObject({
+        action: 'FOUND',
+        taskId: missing.id,
+        completedAt: iso(foundAt),
+      });
+      await drain();
+      expect((await itemNow(b.box2)).status).toBe('AT_DOCK');
+      expect(await tasksService().republishUnpublished()).toBe(0);
+    }, 30_000);
+
+    it('notes a store confirmation until it is published, and recovers it after a crash', async () => {
+      const b = await bookedLongAgo();
+      rabbit.publishEvent.mockRejectedValueOnce(new Error('no confirm'));
+      await post('/dock-tasks/confirm', sysAdminToken, pickupBody(b)).expect(
+        503,
+      );
+      const noted = async () =>
+        (await routeNow(b.pickupRoute.id)).stops.find(
+          (stop) => stop.locationId === b.storeAId,
+        )!.confirmPendingAt;
+      expect(await noted()).toBeInstanceOf(Date);
+      // A request that is still running is left alone.
+      expect(await tasksService().republishUnpublished()).toBe(0);
+
+      const confirmedAt = longAgo();
+      await routeModel.updateOne(
+        { id: b.pickupRoute.id },
+        { $set: { 'stops.$[stop].confirmPendingAt': confirmedAt } },
+        { arrayFilters: [{ 'stop.locationId': b.storeAId }] },
+      );
+      expect(await tasksService().republishUnpublished()).toBe(1);
+      expect(rabbit.queue).toHaveLength(2);
+      for (const event of rabbit.queue) {
+        expect(event.fields).toMatchObject({
+          action: 'MANUAL_PICKUP',
+          completedAt: iso(confirmedAt),
+        });
+      }
+      expect(await noted()).toBeNull();
+      await drain();
+      expect((await itemNow(b.box1)).status).toBe('IN_TRANSIT');
+      const stop = (await routeNow(b.pickupRoute.id)).stops.find(
+        (candidate) => candidate.locationId === b.storeAId,
+      )!;
+      expect(
+        whenOf(stop.statusChangeLog[stop.statusChangeLog.length - 1]),
+      ).toEqual(confirmedAt);
+      expect(await tasksService().republishUnpublished()).toBe(0);
+    }, 30_000);
+
+    it('clears the note of a confirmation that went through', async () => {
+      const b = await book();
+      await post('/dock-tasks/confirm', sysAdminToken, pickupBody(b)).expect(
+        201,
+      );
+      const stop = (await routeNow(b.pickupRoute.id)).stops.find(
+        (candidate) => candidate.locationId === b.storeAId,
+      )!;
+      expect(stop.confirmPendingAt).toBeNull();
+    });
+  });
 
   describe('docks of a user', () => {
     /** An operator and a manager who work at one dock only. */

@@ -146,6 +146,62 @@ export class RoutesService {
   }
 
   /**
+   * Notes that a store stop is being confirmed (a pickup or a delivery), at `at`. The note
+   * stays until `clearConfirming()`, so a crash before the events are published can be
+   * recovered. The first time is kept: a repeated request does not move it.
+   */
+  async markConfirming(
+    routeId: string,
+    locationId: string,
+    type: DeliveryPointType,
+    at: Date,
+  ): Promise<void> {
+    await this.routeModel
+      .updateOne(
+        { id: routeId, deletedAt: null },
+        { $set: { 'stops.$[stop].confirmPendingAt': at } },
+        {
+          arrayFilters: [
+            {
+              'stop.locationId': locationId,
+              'stop.type': type,
+              'stop.confirmPendingAt': null,
+            },
+          ],
+        },
+      )
+      .exec();
+  }
+
+  /** Removes the note of `markConfirming()`: every event of the confirmation is published. */
+  async clearConfirming(
+    routeId: string,
+    locationId: string,
+    type: DeliveryPointType,
+  ): Promise<void> {
+    await this.routeModel
+      .updateOne(
+        { id: routeId, deletedAt: null },
+        { $set: { 'stops.$[stop].confirmPendingAt': null } },
+        {
+          arrayFilters: [{ 'stop.locationId': locationId, 'stop.type': type }],
+        },
+      )
+      .exec();
+  }
+
+  /** The routes with a store stop whose confirmation was noted before `before` and not cleared. */
+  async findPendingConfirmations(before: Date): Promise<Route[]> {
+    return this.routeModel
+      .find({
+        deletedAt: null,
+        stops: { $elemMatch: { confirmPendingAt: { $lt: before } } },
+      })
+      .lean<Route[]>()
+      .exec();
+  }
+
+  /**
    * The route half of a handled dock action (docs/scanning-flows.md §4): it recomputes
    * the stops at the event's Location and then the route status. A missing item also
    * shrinks what every other stop of its legs expects, and a found item grows it back,
@@ -183,7 +239,8 @@ export class RoutesService {
         .filter((item) => item.status === ItemStatus.EXCEPTION)
         .map((item) => item.id),
     );
-    const now = new Date();
+    // The time the action was completed, not the time this message is processed.
+    const completedAt = new Date(event.completedAt);
     const stops = route.stops.filter(
       (stop) =>
         event.action === DockEventType.MISSING ||
@@ -203,10 +260,10 @@ export class RoutesService {
         isException,
       );
       if (target) {
-        raisePoint(stop, target, now);
+        raisePoint(stop, target, completedAt);
       }
     }
-    this.refreshStatus(route, now);
+    this.refreshStatus(route, completedAt);
     await route.save();
   }
 

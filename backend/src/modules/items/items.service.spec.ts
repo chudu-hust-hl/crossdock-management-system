@@ -12,6 +12,7 @@ function event(action: DockEventType): ItemActionEvent {
   return {
     eventId: generateUlid(),
     occurredAt: new Date().toISOString(),
+    completedAt: new Date().toISOString(),
     action,
     taskId: generateUlid(),
     itemId: generateUlid(),

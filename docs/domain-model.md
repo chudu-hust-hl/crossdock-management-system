@@ -293,7 +293,7 @@ A **multi-stop route** is the general case: a route has many stops and unrelated
 
 `Shipment` (root and leg), `Route` and each `RouteStop` have a `statusChangeLog`. `Item` and a shipment's `deliveryInfos` do not.
 
-- It is an array of one-key objects, `{ atDock: { when } }`, `{ delivered: { when } }`. The key is the status in camelCase (`IN_TRANSIT` is `inTransit`, `AT_DOCK` is `atDock`). A status may appear several times: a root alternates `IN_TRANSIT` and `AT_DOCK`.
+- It is an array of one-key objects, `{ atDock: { when } }`, `{ delivered: { when } }`. `when` is the time the action that caused the change was completed (`completedAt` of the dock event), not the time the change was processed, so a delayed queue does not change the history. The array is kept sorted by `when`. The key is the status in camelCase (`IN_TRANSIT` is `inTransit`, `AT_DOCK` is `atDock`). A status may appear several times: a root alternates `IN_TRANSIT` and `AT_DOCK`.
 - The first entry is the initial status (`CREATED`, `PLANNED`, `PENDING`).
 - One helper, `common/utils/status-log.util.ts`, is the only writer: it sets the status and appends the entry only when the status really changes, so a retried consumer adds no duplicate ([`schema-design.md` §2](./schema-design.md#status-change-log--utilsstatus-logutilts)).
 - Entries made before this field existed are unknown; a migration gives each document its creation status at `createdAt` and, when different, its current status at `updatedAt`.
@@ -314,6 +314,7 @@ Content (implemented):
 - `status`: `PENDING`, `IN_PROGRESS`, `COMPLETED`, `FAILED`, `CANCELLED`
 - `performedBy` — User reference; nullable
 - `completedAt`; nullable
+- `publishedAt`; nullable. When the broker confirmed the event this task decided; `null` on a completed task means it is still to be published ([`scanning-flows.md` §8](./scanning-flows.md#8-rabbitmq))
 - `metadata` (`reason` on tasks closed by mark-missing; `foundAt`, `foundBy`, `foundNote` on a missing task whose item was found again)
 - `errorCode`, `errorMessage`
 - `createdAt`, `updatedAt`

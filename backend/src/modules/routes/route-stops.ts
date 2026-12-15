@@ -35,6 +35,7 @@ export function newStop(
     appointment: { from: appointment.from, to: appointment.to },
     actualWindow: { from: null, to: null },
     status: DeliveryPointStatus.PENDING,
+    confirmPendingAt: null,
     statusChangeLog: [statusEntry(DeliveryPointStatus.PENDING, now)],
   };
 }

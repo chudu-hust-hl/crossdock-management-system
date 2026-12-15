@@ -76,6 +76,8 @@ A delivery info and a route stop are both "a visit to a location at a position i
 
 The helper in this file is the **only writer** of `status` on these three documents: it sets the status and pushes the entry only when the status really changes, so a retried consumer adds no duplicate. Where a write is a Mongo update query, `$set` of the status and `$push` of the entry are in the same update. A unit test scans the source files and fails when a Shipment, Route or RouteStop `status` is assigned outside the helper.
 
+`when` is the time the change happened, which for a dock action is the `completedAt` of the action, not the time the message is processed. The helper keeps the array in time order: an entry whose `when` is before the last one (a message that was delayed) is put in its place by a stable sort, and entries with the same time keep the order they were added in.
+
 The initial status is logged centrally by a `pre('validate')` hook on new documents (and on new stops inside a route), also for `insertMany`: Shipment `CREATED`, Route `PLANNED`, stop `PENDING`. No creation site writes it.
 
 ### `hasUniqueSequences` — `utils/sequence.util.ts`
@@ -242,6 +244,7 @@ No `plannedStartAt` / `plannedEndAt` / `actualStartAt` / `actualEndAt`.
 | `appointment` | `TimeWindow` | yes | `{ from: null, to: null }` | |
 | `actualWindow` | `TimeWindow` | yes | `{ from: null, to: null }` | |
 | `status` | `DeliveryPointStatus` | yes | `PENDING` | `FAILED` is set by the operator |
+| `confirmPendingAt` | `Date` | no | `null` | store stops only: set when a pickup or delivery is confirmed, cleared after its events are published. A date that stays means the API stopped in between; `republishUnpublished()` publishes again at startup ([`scanning-flows.md` §8](./scanning-flows.md#8-rabbitmq)) |
 | `statusChangeLog` | `[Mixed]` | no | `[]` | history of `status`; written only by the status-log helper (§2) |
 
 A segment is listed on exactly two stops: the `PICKUP` stop at its delivery point 1 and the `DROPOFF` stop at its delivery point 2, the first with the lower `sequence`. A stop is identified by `(locationId, type)` ([`domain-model.md` §4.5](./domain-model.md#45-route)).
@@ -265,12 +268,13 @@ A segment is listed on exactly two stops: the `PICKUP` stop at its delivery poin
 | `type` | `DockTaskType` | yes | | `SCAN_INBOUND`, `SCAN_OUTBOUND`, `PHOTO`, `INSPECTION`, `EXCEPTION` |
 | `status` | `DockTaskStatus` | yes | `PENDING` | `PENDING`, `IN_PROGRESS`, `COMPLETED`, `FAILED`, `CANCELLED` |
 | `performedBy` | `String` (ULID) → `User` | no | `null` | |
-| `completedAt` | `Date` | no | `null` | |
+| `completedAt` | `Date` | no | `null` | when the task was completed; it is the time of the action in the event and in every `statusChangeLog` it causes |
+| `publishedAt` | `Date` | no | `null` | when the broker confirmed the `dock.item.handled` message this task decided (a scan and its photo, or an `EXCEPTION` task). `null` on a COMPLETED task means the action still has to be published. Tasks written before this field existed have no value and are not republished. |
 | `metadata` | `Mixed` | no | | `reason` on the tasks of mark-missing; `podPath` on a `PHOTO` task; `foundAt`, `foundBy`, `foundNote` on the `EXCEPTION` task of an item that was found again ([`scanning-flows.md`](./scanning-flows.md)) |
 | `errorCode` | `String` | no | | trimmed |
 | `errorMessage` | `String` | no | | trimmed |
 
-**Indexes:** `{ id: 1 }`, `{ taskNumber: 1 }` unique; `{ itemId: 1, createdAt: -1 }` (item history, newest first); `{ routeId: 1, locationId: 1, status: 1 }` (work queue at a stop); `{ shipmentId: 1, type: 1, status: 1 }` (tasks of a shipment by type and state); `{ itemId: 1, routeId: 1, locationId: 1, type: 1 }` (the pair of one item at one stop, and the check that the next pair does not exist yet).
+**Indexes:** `{ id: 1 }`, `{ taskNumber: 1 }` unique; `{ itemId: 1, createdAt: -1 }` (item history, newest first); `{ routeId: 1, locationId: 1, status: 1 }` (work queue at a stop); `{ shipmentId: 1, type: 1, status: 1 }` (tasks of a shipment by type and state); `{ itemId: 1, routeId: 1, locationId: 1, type: 1 }` (the pair of one item at one stop, and the check that the next pair does not exist yet); `{ publishedAt: 1 }`, partial (only where `publishedAt` is `null`), for the tasks that still have to be published after a crash ([`scanning-flows.md` §8](./scanning-flows.md#8-rabbitmq)).
 
 ## 9. Integrity rules for the service layer
 
@@ -322,6 +326,7 @@ These rules span documents, or depend on workflow state, so the schemas cannot e
 - Which leg references each task type requires (for example, `SCAN_INBOUND` with `inboundLegId`).
 - The item belongs to `shipmentId`, and the shipment belongs to `routeId`.
 - `performedBy` and `completedAt` are set when a task is completed. Completed tasks are not overwritten, because they are the item's history.
+- `publishedAt` is set once the broker confirmed the message (on both tasks of a scan pair, or on the `EXCEPTION` task). The found request sets it to `null` again on the missing task, because its `FOUND` event is then owed.
 
 **User**
 
