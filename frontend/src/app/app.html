@@ -1,18 +1,30 @@
 <header class="app-header">
   <strong>Cross-dock management</strong>
   @if (session.user(); as user) {
-    <nav>
-      <a routerLink="/shipments" routerLinkActive="active">Shipments</a>
-      <a routerLink="/routes" routerLinkActive="active">Routes</a>
-      <a routerLink="/docks" routerLinkActive="active">Docks</a>
-      <a routerLink="/locations" routerLinkActive="active">Locations</a>
-      @if (session.hasRole('SYS_ADMIN')) {
-        <a routerLink="/users" routerLinkActive="active">Users</a>
-      }
-    </nav>
-    <div class="session">
-      <span>{{ user.fullName }} ({{ user.roles.join(', ') }})</span>
-      <button type="button" (click)="session.logout()">Log out</button>
+    <button
+      type="button"
+      class="menu-toggle"
+      aria-label="Menu"
+      aria-controls="app-menu"
+      [attr.aria-expanded]="menuOpen()"
+      (click)="menuOpen.set(!menuOpen())"
+    >
+      {{ menuOpen() ? '✕' : '☰' }}
+    </button>
+    <div id="app-menu" class="menu" [class.open]="menuOpen()">
+      <nav (click)="menuOpen.set(false)">
+        <a routerLink="/shipments" routerLinkActive="active">Shipments</a>
+        <a routerLink="/routes" routerLinkActive="active">Routes</a>
+        <a routerLink="/docks" routerLinkActive="active">Docks</a>
+        <a routerLink="/locations" routerLinkActive="active">Locations</a>
+        @if (session.hasRole('SYS_ADMIN')) {
+          <a routerLink="/users" routerLinkActive="active">Users</a>
+        }
+      </nav>
+      <div class="session">
+        <span>{{ user.fullName }} ({{ user.roles.join(', ') }})</span>
+        <button type="button" (click)="session.logout()">Log out</button>
+      </div>
     </div>
   }
 </header>

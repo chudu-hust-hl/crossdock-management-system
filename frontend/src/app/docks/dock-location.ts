@@ -1,10 +1,10 @@
 import { Component, inject } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import { combineLatest, map, switchMap } from 'rxjs';
+import { combineLatest, distinctUntilChanged, map, switchMap } from 'rxjs';
 import { ROUTE_STATUSES, StopType } from '../api/api.models';
 import { ApiService } from '../api/api.service';
-import { load, LOADING } from '../api/load-state';
+import { load, LOADING, LoadState } from '../api/load-state';
 import { filtersFromForm, queryFromUrl } from '../shared/list-query';
 import { Pager } from '../shared/pager';
 import { placeLabel } from '../routes/route-list';
@@ -47,6 +47,16 @@ export class DockLocation {
   protected readonly inbound = toSignal(this.routes('DROPOFF'), { initialValue: LOADING });
   protected readonly outbound = toSignal(this.routes('PICKUP'), { initialValue: LOADING });
 
+  /** `?list=outbound` shows the outbound routes; anything else shows the inbound ones. */
+  protected showsOutbound(): boolean {
+    return this.params().get('list') === 'outbound';
+  }
+
+  /** The number on a tab: the total of the list, or nothing while it loads or failed. */
+  protected total(state: LoadState<{ total: number }>): number | string {
+    return state.status === 'loaded' ? state.data.total : '…';
+  }
+
   protected search(event: SubmitEvent): void {
     event.preventDefault();
     void this.router.navigate([], {
@@ -63,12 +73,17 @@ export class DockLocation {
 
   /** Inbound lists the routes with a DROPOFF stop here, outbound those with a PICKUP stop here. */
   private routes(type: StopType) {
-    return combineLatest([this.route.paramMap, this.route.queryParamMap]).pipe(
+    // Only the filters and the page start a request: switching the tab (`list`) does not.
+    const filters = this.route.queryParamMap.pipe(
+      map((query) => queryFromUrl(query, FILTERS)),
+      distinctUntilChanged((a, b) => JSON.stringify(a) === JSON.stringify(b)),
+    );
+    return combineLatest([this.route.paramMap, filters]).pipe(
       switchMap(([params, query]) =>
         load(
           this.api
             .getRoutes({
-              ...queryFromUrl(query, FILTERS),
+              ...query,
               ...dockRouteQuery(params.get('locationId') ?? '', type),
             })
             .pipe(
