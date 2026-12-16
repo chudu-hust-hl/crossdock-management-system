@@ -6,6 +6,26 @@
 } @else {
   <h1>{{ dock.data.name }}</h1>
 
+  @let outboundTab = showsOutbound();
+  <nav class="tabs" aria-label="Routes of this dock">
+    <a
+      [routerLink]="[]"
+      [queryParams]="{ list: null, page: null }"
+      queryParamsHandling="merge"
+      [class.active]="!outboundTab"
+      [attr.aria-current]="outboundTab ? null : 'page'"
+      >Inbound <span class="count">{{ total(inbound()) }}</span></a
+    >
+    <a
+      [routerLink]="[]"
+      [queryParams]="{ list: 'outbound', page: null }"
+      queryParamsHandling="merge"
+      [class.active]="outboundTab"
+      [attr.aria-current]="outboundTab ? 'page' : null"
+      >Outbound <span class="count">{{ total(outbound()) }}</span></a
+    >
+  </nav>
+
   <form class="filters" (submit)="search($event)">
     <label>
       Route number
@@ -29,65 +49,13 @@
   </form>
 
   <section>
-    <h2>Inbound</h2>
-    @let coming = inbound();
-    @if (coming.status === 'loading') {
+    @let shown = outboundTab ? outbound() : inbound();
+    @if (shown.status === 'loading') {
       <p class="muted">Loading…</p>
-    } @else if (coming.status === 'error') {
-      <p class="error">{{ coming.message }}</p>
+    } @else if (shown.status === 'error') {
+      <p class="error">{{ shown.message }}</p>
     } @else {
-      @let page = coming.data;
-      @if (page.items.length === 0) {
-        <p class="muted">No routes found.</p>
-      } @else {
-        <table>
-          <thead>
-            <tr>
-              <th>Route</th>
-              <th>Lane</th>
-              <th>Appointment</th>
-              <th>Stop</th>
-              <th>Shipments</th>
-              <th>Pending</th>
-            </tr>
-          </thead>
-          <tbody>
-            @for (route of page.items; track route.id) {
-              <tr>
-                <td data-label="Route">
-                  <a class="key" [routerLink]="['routes', route.id]">{{ route.routeNumber }}</a>
-                  <a class="sub" [routerLink]="['/routes', route.id]">Route details</a>
-                </td>
-                <td data-label="Lane">
-                  {{ placeLabel(route.from) }} → {{ placeLabel(route.to) }}
-                  <span class="sub">{{ route.stopCount }} stops</span>
-                </td>
-                <td data-label="Appointment">{{ windowLabel(route.appointment) }}</td>
-                <td data-label="Stop">
-                  <span class="status" [attr.data-status]="route.stopStatus">{{
-                    route.stopStatus
-                  }}</span>
-                </td>
-                <td class="num" data-label="Shipments">{{ route.shipmentCount }}</td>
-                <td class="num" data-label="Pending">{{ route.pendingTaskCount }}</td>
-              </tr>
-            }
-          </tbody>
-        </table>
-      }
-      <app-pager [page]="page.page" [limit]="page.limit" [total]="page.total" />
-    }
-  </section>
-
-  <section>
-    <h2>Outbound</h2>
-    @let leaving = outbound();
-    @if (leaving.status === 'loading') {
-      <p class="muted">Loading…</p>
-    } @else if (leaving.status === 'error') {
-      <p class="error">{{ leaving.message }}</p>
-    } @else {
-      @let page = leaving.data;
+      @let page = shown.data;
       @if (page.items.length === 0) {
         <p class="muted">No routes found.</p>
       } @else {

@@ -24,7 +24,11 @@ describe('App', () => {
     );
     await TestBed.configureTestingModule({
       imports: [App],
-      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()],
+      providers: [
+        provideRouter([{ path: '**', children: [] }]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+      ],
     }).compileComponents();
   });
 
@@ -44,6 +48,38 @@ describe('App', () => {
       ['Docks', '/docks'],
       ['Locations', '/locations'],
     ]);
+  });
+
+  it('folds the links into a menu that a button opens and a click outside or on a link closes', async () => {
+    const fixture = TestBed.createComponent(App);
+    await fixture.whenStable();
+    TestBed.inject(HttpTestingController).expectOne(`${environment.apiBaseUrl}/auth/me`);
+    const root = fixture.nativeElement as HTMLElement;
+    const menu = root.querySelector('.menu') as HTMLElement;
+    const toggle = root.querySelector('button.menu-toggle') as HTMLButtonElement;
+    const open = () => menu.classList.contains('open');
+
+    expect(open()).toBe(false);
+    toggle.click();
+    fixture.detectChanges();
+    expect(open()).toBe(true);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+
+    (root.querySelector('nav a') as HTMLElement).click();
+    fixture.detectChanges();
+    expect(open()).toBe(false);
+
+    toggle.click();
+    fixture.detectChanges();
+    document.body.click();
+    fixture.detectChanges();
+    expect(open()).toBe(false);
+
+    toggle.click();
+    fixture.detectChanges();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    fixture.detectChanges();
+    expect(open()).toBe(false);
   });
 
   function linksOf(roles: string[]) {

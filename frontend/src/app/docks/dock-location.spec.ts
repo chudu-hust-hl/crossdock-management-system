@@ -97,19 +97,29 @@ describe('DockLocation', () => {
 
     const text = harness.routeNativeElement?.textContent ?? '';
     expect(text).toContain('Hanoi Dock');
-    const links = [...(harness.routeNativeElement?.querySelectorAll('a.key') ?? [])].map((link) => [
-      link.textContent?.trim(),
-      link.getAttribute('href'),
-    ]);
-    expect(links).toEqual([
-      ['R-0001-1126', `/docks/${DOCK}/routes/${INBOUND}`],
-      ['R-0009-1126', `/docks/${DOCK}/routes/${OUTBOUND}`],
-    ]);
-    // Each row also offers the route itself.
-    const details = [...(harness.routeNativeElement?.querySelectorAll('a.sub') ?? [])].map((link) =>
-      link.getAttribute('href'),
+    const root = harness.routeNativeElement as HTMLElement;
+    const keys = () =>
+      [...root.querySelectorAll('a.key')].map((link) => [
+        link.textContent?.trim(),
+        link.getAttribute('href'),
+      ]);
+    // Two tabs with the totals; the inbound list is the one shown first.
+    const tabs = [...root.querySelectorAll('nav.tabs a')].map((tab) =>
+      tab.textContent?.replace(/\s+/g, ' ').trim(),
     );
-    expect(details).toEqual([`/routes/${INBOUND}`, `/routes/${OUTBOUND}`]);
+    expect(tabs).toEqual(['Inbound 1', 'Outbound 1']);
+    expect(keys()).toEqual([['R-0001-1126', `/docks/${DOCK}/routes/${INBOUND}`]]);
+    // Each row also offers the route itself.
+    expect([...root.querySelectorAll('a.sub')].map((link) => link.getAttribute('href'))).toEqual([
+      `/routes/${INBOUND}`,
+    ]);
+    // `?list=outbound` shows the other list, with no new request.
+    await harness.navigateByUrl(
+      `/docks/${DOCK}?status=PLANNED&routeNumber=R-0001&page=2&list=outbound`,
+    );
+    await harness.fixture.whenStable();
+    harness.detectChanges();
+    expect(keys()).toEqual([['R-0009-1126', `/docks/${DOCK}/routes/${OUTBOUND}`]]);
     expect(text).toContain('Hai Phong Dock, Hai Phong → Hanoi Dock, Hanoi');
     expect(text).toContain('2 stops');
     expect(text).toContain('PROCESSING');
