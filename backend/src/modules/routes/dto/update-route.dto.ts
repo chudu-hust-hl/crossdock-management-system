@@ -43,7 +43,8 @@ export class UpdateRouteDto {
     example: ['S-0017-1226'],
     description:
       'Codes of the legs (child shipments) to put on this route. A leg is taken off its current route at once. ' +
-      'Only the state of the shipment is checked, never its addresses: it must exist, be a leg, be CREATED and have no dock task.',
+      'Only the state of the shipment is checked, never its addresses: it must exist, be a leg, be CREATED and have no dock task. ' +
+      'A route carries at most one leg of each booking.',
   })
   @IsOptional()
   @IsArray()

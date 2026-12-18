@@ -27,7 +27,6 @@ import {
 } from '../src/modules/dock-tasks/dto/dock-task-response.dto';
 import { ItemHistoryResponse } from '../src/modules/dock-tasks/dto/item-history-response.dto';
 import { DockTaskType } from '../src/modules/dock-tasks/enums/dock-task-type.enum';
-import { DockTaskStatus } from '../src/modules/dock-tasks/enums/dock-task-status.enum';
 import { DockTask } from '../src/modules/dock-tasks/schemas/dock-task.schema';
 import { Item } from '../src/modules/items/schemas/item.schema';
 import { RabbitMqService } from '../src/modules/messaging/rabbitmq.service';
@@ -1458,81 +1457,21 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     await get(`?itemId=${generateUlid()}`, adminToken).expect(404);
   });
 
-  it('marks an item missing on a route that carries two legs of its booking', async () => {
+  it('refuses to put two legs of one booking on one route, so an item never has two rows there', async () => {
     const b = await book();
     const leg2 = await shipmentNow(b.legs.leg2);
     await http()
       .put(`/routes/${b.pickupRoute.id}`)
       .set('Authorization', bearer(managerToken))
       .send({ addShipmentCodes: [leg2.code] })
-      .expect(200);
-    const routeId = b.pickupRoute.id;
-    await pickedUp(b);
+      .expect(409);
 
-    const missing = (
-      await post('/dock-tasks/missing', managerToken, {
-        routeId,
-        locationId: hanoiDockId,
-        itemId: b.box2,
-        note: 'Not in the truck',
-      }).expect(201)
-    ).body as DockActionResponse;
-    await drain();
-
-    expect(missing.completedTasks.map((task) => task.type).sort()).toEqual([
-      'EXCEPTION',
-      'PHOTO',
-      'SCAN_INBOUND',
-    ]);
-    expect((await itemNow(b.box2)).status).toBe('EXCEPTION');
-  }, 30_000);
-
-  it('runs two legs of one booking on one route: the scan-out of leg 2 needs its own photo', async () => {
-    const b = await book();
-    const leg2 = await shipmentNow(b.legs.leg2);
-    await http()
-      .put(`/routes/${b.pickupRoute.id}`)
-      .set('Authorization', bearer(managerToken))
-      .send({ addShipmentCodes: [leg2.code] })
-      .expect(200);
-    const routeId = b.pickupRoute.id;
-    await pickedUp(b);
-    const barcode = await labeled(b.box1, routeId, hanoiDockId);
-    await handle(b.box1, routeId, hanoiDockId, barcode);
-
-    // Scan-in and its photo are done; the scan-out pair of leg 2 waits on the same route,
-    // with a photo task of its own.
-    const tasks = () =>
-      dockTaskModel
-        .find({
-          itemId: b.box1,
-          routeId,
-          locationId: hanoiDockId,
-          deletedAt: null,
-        })
-        .lean<DockTask[]>();
-    const pending = (await tasks()).filter(
-      (task) => task.status === DockTaskStatus.PENDING,
-    );
-    expect(pending.map((task) => task.type).sort()).toEqual([
-      DockTaskType.PHOTO,
-      DockTaskType.SCAN_OUTBOUND,
-    ]);
-    expect((await itemNow(b.box1)).status).toBe('AT_DOCK');
-
-    // The scan alone does not load the item; the photo of leg 2 does.
-    const outScan = pending.find(
-      (task) => task.type === DockTaskType.SCAN_OUTBOUND,
-    )!;
-    const outPhoto = pending.find((task) => task.type === DockTaskType.PHOTO)!;
-    await scan(outScan.id, barcode).expect(201);
-    await drain();
-    expect((await itemNow(b.box1)).status).toBe('AT_DOCK');
-    await photo(outPhoto.id).expect(201);
-    await drain();
-    const item = await itemNow(b.box1);
-    expect(item.status).toBe('IN_TRANSIT');
-    expect(item.currentLegId).toBe(b.legs.leg2);
+    const pickupRoute = await routeNow(b.pickupRoute.id);
+    expect(pickupRoute.shipmentIds).toEqual([b.legs.leg1]);
+    expect(
+      pickupRoute.items.filter((row) => row.itemId === b.box1),
+    ).toHaveLength(1);
+    expect((await routeNow(b.trunkRoute.id)).deletedAt).toBeNull();
   }, 30_000);
 
   it('carries the legs of two bookings on one route: a shared stop completes only when all its items are done', async () => {

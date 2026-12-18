@@ -34,6 +34,10 @@ export class ShipmentList {
   protected readonly importError = signal<string | null>(null);
 
   protected readonly statuses = SHIPMENT_STATUSES;
+
+  protected book(): void {
+    void this.router.navigate(['/shipments', 'book']);
+  }
   protected readonly itemsLine = itemsLine;
   protected readonly windowLabel = windowLabel;
   protected readonly params = toSignal(this.route.queryParamMap, {

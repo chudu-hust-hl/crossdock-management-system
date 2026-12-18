@@ -28,6 +28,7 @@
 
 @if (canImport()) {
   <div class="actions">
+    <button type="button" class="primary" (click)="book()">Book a shipment</button>
     <button type="button" (click)="downloadTemplate()">Download template</button>
     <button type="button" (click)="workbook.click()">Upload</button>
     <input #workbook type="file" accept=".xlsx" hidden (change)="upload($event)" />
@@ -64,10 +65,12 @@
           @for (shipment of page.items; track shipment.id) {
             <tr>
               <td data-label="Shipment">
-                <a class="key" [routerLink]="shipment.id">{{ shipment.code }}</a>
-                <span class="status" [attr.data-status]="shipment.status">{{
-                  shipment.status
-                }}</span>
+                <div class="code-status">
+                  <a class="key" [routerLink]="shipment.id">{{ shipment.code }}</a>
+                  <span class="status" [attr.data-status]="shipment.status">{{
+                    shipment.status
+                  }}</span>
+                </div>
                 @if (!shipment.routed) {
                   <span class="sub">Not routed</span>
                 }

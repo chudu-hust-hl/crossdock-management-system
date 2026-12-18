@@ -531,3 +531,26 @@ export interface ItemHistory {
     note: string | null;
   }[];
 }
+
+/** `ShipmentEndpointDto`: a store and the appointment window at one end of a booking. */
+export interface BookingEndpoint {
+  location: {
+    name: string;
+    contactName: string;
+    address: { addressLine1: string; province?: string; postalCode: string };
+  };
+  appointment: { from: string; to: string };
+}
+
+/** `CreateShipmentDto`: the body of `POST /shipments/book`. */
+export interface BookShipmentRequest {
+  customerName: string;
+  pickup: BookingEndpoint;
+  dropoff: BookingEndpoint;
+  items: {
+    description?: string;
+    itemUnit: ItemUnit;
+    weight: number;
+    weightUnit: WeightUnit;
+  }[];
+}

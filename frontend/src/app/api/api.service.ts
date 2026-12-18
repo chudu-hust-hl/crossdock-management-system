@@ -23,6 +23,8 @@ import {
   RouteView,
   ScanRequest,
   BookingBatch,
+  BookShipmentRequest,
+  Shipment,
   ShipmentUpdate,
   ShipmentSummary,
   ShipmentView,
@@ -80,6 +82,10 @@ export class ApiService {
 
   downloadBookingTemplate(): Observable<Blob> {
     return this.http.get(`${this.baseUrl}/shipments/book/template`, { responseType: 'blob' });
+  }
+
+  bookShipment(body: BookShipmentRequest): Observable<Shipment> {
+    return this.http.post<Shipment>(`${this.baseUrl}/shipments/book`, body);
   }
 
   importBookings(file: File): Observable<{ id: string }> {

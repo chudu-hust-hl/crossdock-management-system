@@ -1,6 +1,6 @@
 import { Component, DestroyRef, inject, signal } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
-import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import { ActivatedRoute, RouterLink } from '@angular/router';
 import {
   BehaviorSubject,
   combineLatest,
@@ -50,7 +50,6 @@ interface SnapshotGroup {
 export class RouteDetail {
   private readonly api = inject(ApiService);
   private readonly route = inject(ActivatedRoute);
-  private readonly router = inject(Router);
   private readonly session = inject(Session);
   private readonly destroyRef = inject(DestroyRef);
   private readonly reloads = new BehaviorSubject<void>(undefined);
@@ -241,13 +240,9 @@ export class RouteDetail {
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe({
-        next: (view) => {
+        next: () => {
           done?.();
-          if (view.route.shipmentIds.length === 0) {
-            void this.router.navigate(['/routes']);
-          } else {
-            this.reloads.next();
-          }
+          this.reloads.next();
         },
         error: (error: unknown) => this.actionError.set(errorMessage(error)),
       });

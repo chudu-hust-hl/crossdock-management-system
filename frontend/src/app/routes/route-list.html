@@ -47,8 +47,10 @@
           @for (route of page.items; track route.id) {
             <tr>
               <td data-label="Route">
-                <a class="key" [routerLink]="route.id">{{ route.routeNumber }}</a>
-                <span class="status" [attr.data-status]="route.status">{{ route.status }}</span>
+                <div class="code-status">
+                  <a class="key" [routerLink]="route.id">{{ route.routeNumber }}</a>
+                  <span class="status" [attr.data-status]="route.status">{{ route.status }}</span>
+                </div>
               </td>
               <td class="lane" data-label="Lane">
                 @let first = route.stops[0];

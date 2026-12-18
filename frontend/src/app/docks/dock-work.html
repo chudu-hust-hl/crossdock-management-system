@@ -79,7 +79,9 @@
             </button>
           }
         }
-        <button type="button" (click)="closeScanner()" [disabled]="busy()">Done</button>
+        <button type="button" (click)="closeScanner()" [disabled]="busy()">
+          {{ stage() === 'photo' || stage() === 'preview' ? 'Cancel' : 'Done' }}
+        </button>
         @if (miss()) {
           <p class="error">Not on this route</p>
         }
