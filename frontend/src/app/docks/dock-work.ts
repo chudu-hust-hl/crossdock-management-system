@@ -21,6 +21,7 @@ import {
   switchMap,
   take,
   takeWhile,
+  tap,
   timer,
 } from 'rxjs';
 import { DockActionResult, DockTaskRow, RouteStop, RouteView, UserRole } from '../api/api.models';
@@ -387,10 +388,10 @@ export class DockWork {
     return `${row.weight} ${row.weightUnit}`;
   }
 
-  /** The caption of the first tile: Assign & scan until the item has a barcode, then Scan in or Scan out. */
+  /** The caption of the first tile: Assign until the item has a barcode, then Scan in or Scan out. */
   protected scanCaption(row: ItemRow): string {
     if (needsLabel(row)) {
-      return 'Assign & scan';
+      return 'Assign';
     }
     return row.direction === 'outbound' ? 'Scan out' : 'Scan in';
   }
@@ -417,38 +418,47 @@ export class DockWork {
     return this.canScan() && !this.busy() && row.kind === 'work' && row.photo?.status === 'PENDING';
   }
 
-  /** The first tile: assigns and prints first when the item has no barcode, then scans. */
+  /** The first tile: assigns and prints when the item has no barcode, otherwise opens the scanner. */
   protected scanTile(row: ItemRow): void {
     if (!this.scanEnabled(row)) {
       return;
     }
     if (needsLabel(row)) {
-      this.assignAndScan(row);
+      this.assign(row);
     } else {
       this.openScan(row);
     }
   }
 
-  /** Assigns the barcode, prints the label, and opens the scanner for that item. */
-  private assignAndScan(row: ItemRow): void {
+  /**
+   * Assigns the barcode and prints the label. The operator picked this item on the screen, so
+   * the item is already identified: the new barcode is scanned for it at once, with no scanner.
+   */
+  private assign(row: ItemRow): void {
     this.busy.set(true);
     this.error.set(null);
+    const stopStatus = this.stopsKey();
     this.api
       .assignBarcode({ taskId: row.scan!.id })
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (result) => {
+      .pipe(
+        tap((result) => {
           this.rows.update((rows) =>
             rows.map((entry) =>
               entry.itemId === row.itemId ? { ...entry, barcode: result.barcode } : entry,
             ),
           );
-          this.busy.set(false);
           const labeled = this.items().find((entry) => entry.itemId === row.itemId);
           if (labeled) {
             this.printRows([labeled]);
-            this.openScan(labeled);
           }
+        }),
+        switchMap((result) => this.api.scan({ taskId: row.scan!.id, barcode: result.barcode })),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe({
+        next: (result) => {
+          this.applyCompleted(row.itemId, result, stopStatus);
+          this.busy.set(false);
         },
         error: (error: unknown) => {
           this.busy.set(false);

@@ -1,0 +1,90 @@
+<p><a routerLink="/shipments">← Shipments</a></p>
+<h1>Book a shipment</h1>
+
+@if (error(); as message) {
+  <p class="error">{{ message }}</p>
+}
+
+<form class="user-form" (submit)="submit($event)">
+  <label>
+    Customer
+    <input name="customerName" required />
+  </label>
+
+  @for (end of ends; track end.key) {
+    <fieldset>
+      <legend>{{ end.title }}</legend>
+      <label>
+        Store name
+        <input [name]="end.key + '-name'" required />
+      </label>
+      <label>
+        Contact name
+        <input [name]="end.key + '-contactName'" required />
+      </label>
+      <label>
+        Address
+        <input [name]="end.key + '-addressLine1'" required />
+      </label>
+      <label>
+        Province (optional)
+        <input [name]="end.key + '-province'" />
+      </label>
+      <label>
+        Postal code
+        <input [name]="end.key + '-postalCode'" required />
+      </label>
+      <label>
+        Window from
+        <input type="datetime-local" [name]="end.key + '-from'" required />
+      </label>
+      <label>
+        Window to
+        <input type="datetime-local" [name]="end.key + '-to'" required />
+      </label>
+    </fieldset>
+  }
+
+  <fieldset>
+    <legend>Items</legend>
+    @for (row of rows(); track row) {
+      <div class="item-row">
+        <label>
+          Description (optional)
+          <input [name]="'description-' + row" />
+        </label>
+        <div class="item-line">
+          <label>
+            Unit
+            <select [name]="'itemUnit-' + row">
+              @for (unit of itemUnits; track unit) {
+                <option [value]="unit">{{ unit }}</option>
+              }
+            </select>
+          </label>
+          <label>
+            Weight
+            <input type="number" min="0" step="any" [name]="'weight-' + row" required />
+          </label>
+          <label>
+            Unit
+            <select [name]="'weightUnit-' + row">
+              @for (unit of weightUnits; track unit) {
+                <option [value]="unit">{{ unit }}</option>
+              }
+            </select>
+          </label>
+          @if (rows().length > 1) {
+            <button type="button" (click)="removeItem(row)">Remove</button>
+          }
+        </div>
+      </div>
+    }
+    <button type="button" (click)="addItem()">Add item</button>
+  </fieldset>
+
+  <div class="form-actions">
+    <button type="submit" class="primary" [disabled]="saving()">Book</button>
+    <a routerLink="/shipments">Cancel</a>
+  </div>
+</form>

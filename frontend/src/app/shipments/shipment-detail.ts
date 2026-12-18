@@ -39,7 +39,7 @@ const LOCAL_INPUT_FORMAT = "yyyy-MM-dd'T'HH:mm";
   imports: [ItemLink, RouterLink, DatePipe, DecimalPipe, NzIconDirective],
   providers: [provideNzIconsPatch([EditOutline])],
   templateUrl: './shipment-detail.html',
-  host: { class: 'soft narrow' },
+  host: { class: 'soft' },
 })
 export class ShipmentDetail {
   private readonly api = inject(ApiService);

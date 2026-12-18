@@ -422,6 +422,15 @@ export class RoutesService {
     const staying = await this.legsByIds(
       route.shipmentIds.filter((legId) => !removeSet.has(legId)),
     );
+    this.assertOneLegPerBooking(route, staying, adding.found);
+    if (removedLegs.length > 0 && staying.length + adding.found.length === 0) {
+      // A leg is moved by adding it to another route there, which also drops this one.
+      throw new ConflictException(
+        `Route ${route.routeNumber} would be left without a leg. ` +
+          `${removedLegs.map((leg) => leg.code).join(', ')} cannot be taken off on its own: ` +
+          'add it to another route instead',
+      );
+    }
     const stops = this.finalStops(
       route,
       removeSet,
@@ -473,9 +482,6 @@ export class RoutesService {
     if (failing.length > 0) {
       this.refreshStatus(route, now);
     }
-    if (route.shipmentIds.length === 0) {
-      route.deletedAt = now;
-    }
     await route.save();
 
     for (const leg of removedLegs) {
@@ -526,6 +532,44 @@ export class RoutesService {
       ]);
     }
     return stops;
+  }
+
+  /**
+   * A route carries at most one leg of each booking: an added leg is refused (`409`) when
+   * a leg of the same booking stays on the route or is added in the same request.
+   * Otherwise the same item would have two rows on one route, and at the dock between
+   * the two legs it would wait for a scan-in and a scan-out on the same route.
+   */
+  private assertOneLegPerBooking(
+    route: RouteDocument,
+    staying: readonly Shipment[],
+    added: readonly Shipment[],
+  ): void {
+    const legOfBooking = new Map<string, string>();
+    for (const leg of staying) {
+      if (leg.parentId) {
+        legOfBooking.set(leg.parentId, leg.code);
+      }
+    }
+    const addedOfBooking = new Map<string, string>();
+    for (const leg of added) {
+      if (!leg.parentId) {
+        continue;
+      }
+      const onRoute = legOfBooking.get(leg.parentId);
+      if (onRoute) {
+        throw new ConflictException(
+          `Shipment ${leg.code} cannot join route ${route.routeNumber}: ${onRoute} of the same booking is already on it`,
+        );
+      }
+      const addedToo = addedOfBooking.get(leg.parentId);
+      if (addedToo) {
+        throw new ConflictException(
+          `Shipments ${addedToo} and ${leg.code} are legs of the same booking; route ${route.routeNumber} can take only one of them`,
+        );
+      }
+      addedOfBooking.set(leg.parentId, leg.code);
+    }
   }
 
   /** Legs to take off must be on the route and have no dock task. Returns the legs. */

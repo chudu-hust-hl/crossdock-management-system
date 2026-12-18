@@ -378,6 +378,13 @@ td.num {
  * Blue: waiting (CREATED, PLANNED, PENDING). Amber: moving. Green: done or ACTIVE.
  * Red: cancelled, exception, skipped, or INACTIVE.
  */
+/* In a table cell the status sits under the code, left-aligned with it, which saves width. */
+.code-status {
+  display: grid;
+  justify-items: start;
+  gap: 2px;
+}
+
 .status {
   display: inline-block;
   padding: 0 calc(var(--space) / 2);
@@ -1626,15 +1633,10 @@ app-dock-work.has-bulk {
 }
 
 /*
- * The shipment page: one narrow column at every width, rows instead of tables.
+ * The shipment page: rows instead of tables, at the same width as the other pages.
  * `.row` is a small rounded card (text on the left, the edit icon on the right, an editor
  * form underneath); `.lines` are the routes of one leg inside its card.
  */
-.soft.narrow {
-  max-width: 720px;
-  margin: 0 auto;
-}
-
 .soft .rows {
   display: grid;
   gap: 6px;
@@ -1810,7 +1812,8 @@ button.item-modal-close {
 }
 
 /* The user form: one simple column, centred on the page. */
-app-user-form {
+app-user-form,
+app-booking-form {
   display: block;
   max-width: 440px;
   margin: 0 auto;
@@ -1819,6 +1822,42 @@ app-user-form {
 /* `main` scrolls sideways, which would also cut off an open dropdown; this page has no wide table. */
 main:has(app-user-form) {
   overflow: visible;
+}
+
+/* The booking form: fieldsets for the two stores and the items, same column as the user form. */
+app-booking-form fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--space) * 2);
+  margin: 0;
+  padding: calc(var(--space) * 2);
+  border: var(--border);
+  border-radius: var(--radius-sm);
+}
+
+app-booking-form legend {
+  padding: 0 var(--space);
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.item-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space);
+  padding-bottom: calc(var(--space) * 2);
+  border-bottom: var(--border);
+}
+
+.item-line {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space);
+}
+
+.item-line label {
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 .user-form {

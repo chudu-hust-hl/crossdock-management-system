@@ -94,11 +94,12 @@ export class RoutesController {
     summary: 'Change a route: its legs, the order of its stops, failed stops',
     description:
       'Every field is optional and only what is sent changes; at least one is required. ' +
-      '`addShipmentCodes` puts legs on the route by shipment code, checking only the state of each shipment (it exists, is a leg, is CREATED, has no dock task), never its addresses; each leaves its current ' +
+      '`addShipmentCodes` puts legs on the route by shipment code, checking only the state of each shipment (it exists, is a leg, is CREATED, has no dock task, no other leg of its booking is on the route), never its addresses; each leaves its current ' +
       'route at once (a route left without legs is soft-deleted, a stop left without a leg ' +
       'is removed). A missing PICKUP or DROPOFF stop is added; legs with the same pick or ' +
       'drop Location share a stop. `removeShipmentIds` takes legs off; each gets a route ' +
-      'of its own again. `stopOrder` is the full new order of the stops (`{ type, ' +
+      'of its own again, but the route must keep at least one leg (to move its only leg, add it ' +
+      'to another route instead). `stopOrder` is the full new order of the stops (`{ type, ' +
       'locationId }`); every leg must be picked up before it is dropped off. `failStops` ' +
       'marks stops `FAILED`; nothing else changes with it. Adding, removing and ordering ' +
       'need the route `PLANNED`, and legs with a dock task cannot move. Everything is ' +
@@ -123,7 +124,7 @@ export class RoutesController {
   @ApiConflictResponse({
     type: ErrorResponseDto,
     description:
-      'The route is not `PLANNED`, a shipment to add is a booking or is not CREATED, is already on the route, has a dock task or is on a route that is not `PLANNED`, a leg to remove is not on the route, the stops cannot be ordered so that each leg is picked up first, or a stop to fail is already `COMPLETED` or `FAILED`.',
+      'The route is not `PLANNED`, a shipment to add is a booking or is not CREATED, is already on the route, has another leg of its booking on the route (or added with it), has a dock task or is on a route that is not `PLANNED`, a leg to remove is not on the route, the stops cannot be ordered so that each leg is picked up first, or a stop to fail is already `COMPLETED` or `FAILED`.',
   })
   update(
     @Param() { id }: UlidParamDto,

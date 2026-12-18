@@ -753,32 +753,40 @@ describe('Routes API (integration)', () => {
       expect(await view(r1.id)).toEqual(body);
     });
 
-    it('lets a leg join the route of another leg of its own booking', async () => {
-      const { hp, hn, nb, one, l1, r1 } = await world();
+    it('refuses a leg whose booking already has a leg on the route, and writes nothing', async () => {
+      const { hn, nb, one, l1, r1, r2 } = await world();
       const sibling = await makeLeg({
         parentId: one.root.id,
         from: hn,
         to: nb,
       });
       const siblingRoute = await routeFor(sibling, hn, nb, one.items);
+      const before = await snapshot();
 
+      // A leg of booking one is already on r1.
+      const refused = await put(r1.id, {
+        addShipmentCodes: [sibling.code],
+      }).expect(409);
+      expect(JSON.stringify(refused.body)).toContain(sibling.code);
+      expect(JSON.stringify(refused.body)).toContain(l1.code);
+      // Two legs of booking one added in the same request, to a route of booking two.
+      const together = await put(r2.id, {
+        addShipmentCodes: [l1.code, sibling.code],
+      }).expect(409);
+      expect(JSON.stringify(together.body)).toContain(
+        `Shipments ${l1.code} and ${sibling.code} are legs of the same booking`,
+      );
+      expect(await snapshot()).toBe(before);
+      expect((await stored(siblingRoute.id))!.deletedAt).toBeNull();
+
+      // Once the leg of booking one leaves r1 in the same request, its sibling may join.
       const body = (
-        await put(r1.id, { addShipmentCodes: [sibling.code] }).expect(200)
+        await put(r1.id, {
+          addShipmentCodes: [sibling.code],
+          removeShipmentIds: [l1.id],
+        }).expect(200)
       ).body as RouteViewResponse;
-
-      expect(body.route.shipmentIds).toEqual([l1.id, sibling.id]);
-      expect(shape(body.route)).toEqual([
-        [1, 'PICKUP', hp.id],
-        [2, 'DROPOFF', hn.id],
-        [3, 'PICKUP', hn.id],
-        [4, 'DROPOFF', nb.id],
-      ]);
-      expect(
-        body.route.items.map((row) => [row.itemId, row.shipmentId]),
-      ).toEqual([
-        ...one.items.map((item) => [item.id, l1.id]),
-        ...one.items.map((item) => [item.id, sibling.id]),
-      ]);
+      expect(body.route.shipmentIds).toEqual([sibling.id]);
       expect((await stored(siblingRoute.id))!.deletedAt).not.toBeNull();
     });
 
@@ -923,24 +931,33 @@ describe('Routes API (integration)', () => {
       ]);
     });
 
-    it('soft-deletes a route whose last leg is taken off, and the leg gets a new one', async () => {
-      const { hp, hn, l1, r1 } = await world();
+    it('refuses to take off the only leg of a route, and writes nothing', async () => {
+      const { l1, r1 } = await world();
+      const before = await snapshot();
+
+      const refused = await put(r1.id, { removeShipmentIds: [l1.id] }).expect(
+        409,
+      );
+
+      expect(JSON.stringify(refused.body)).toContain(l1.code);
+      expect(JSON.stringify(refused.body)).toContain('without a leg');
+      expect(await snapshot()).toBe(before);
+      expect((await stored(r1.id))!.deletedAt).toBeNull();
+    });
+
+    it('moves the only leg of a route by adding it to another route, and drops the old route', async () => {
+      const { l1, l2, r1, r2 } = await world();
 
       const body = (
-        await put(r1.id, { removeShipmentIds: [l1.id] }).expect(200)
+        await put(r2.id, { addShipmentCodes: [l1.code] }).expect(200)
       ).body as RouteViewResponse;
 
-      expect(body.route.shipmentIds).toEqual([]);
+      expect(body.route.shipmentIds).toEqual([l2.id, l1.id]);
       expect((await stored(r1.id))!.deletedAt).not.toBeNull();
-      const fresh = await routeModel
+      const carrying = await routeModel
         .find({ shipmentIds: l1.id, deletedAt: null })
         .lean<Route[]>();
-      expect(fresh).toHaveLength(1);
-      expect(fresh[0].id).not.toBe(r1.id);
-      expect(fresh[0].stops.map((stop) => stop.locationId)).toEqual([
-        hp.id,
-        hn.id,
-      ]);
+      expect(carrying.map((route) => route.id)).toEqual([r2.id]);
     });
 
     it('puts the stops in a new order, and rejects an order that is not exactly the stops', async () => {

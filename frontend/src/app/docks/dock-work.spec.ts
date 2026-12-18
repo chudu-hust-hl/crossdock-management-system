@@ -461,14 +461,14 @@ describe('DockWork', () => {
     expect(tile(harness, 'Scan out T-0009-1126')?.querySelector('.dot')).toBeNull();
     expect(root(harness).querySelector('[data-kind="missing"]')?.textContent).toContain('Missing');
     expect(root(harness).textContent).toContain('Not arrived');
-    expect(root(harness).textContent).not.toContain('Assign & scan');
+    expect(root(harness).textContent).not.toContain('Assign');
     expect(root(harness).textContent).toContain('BC-9');
     expect(root(harness).textContent).toContain('S-0009-1126');
     expect(root(harness).textContent).toContain('Rice');
     expect(root(harness).textContent).not.toContain('BC-2');
   });
 
-  it('assigns a barcode, prints the label, opens the scanner, and does not reload the stop', async () => {
+  it('assigns a barcode, prints the label, scans the item at once, and does not reload the stop', async () => {
     signIn('DOCK_OPERATOR');
     const harness = await RouterTestingHarness.create();
     await harness.navigateByUrl(`/docks/${DOCK}/routes/${ROUTE}`);
@@ -486,7 +486,7 @@ describe('DockWork', () => {
 
     expect(root(harness).textContent).toContain('1 to label');
     expect(root(harness).textContent).toContain('–');
-    expect(tile(harness, 'Assign & scan T-0001-1126')?.disabled).toBe(false);
+    expect(tile(harness, 'Assign T-0001-1126')?.disabled).toBe(false);
     expect(tile(harness, 'Scan in T-0001-1126')).toBeUndefined();
     expect(button(harness, 'Reprint')).toBeUndefined();
     expect(button(harness, 'Bulk scan')).toBeUndefined();
@@ -504,18 +504,23 @@ describe('DockWork', () => {
       } as unknown as Window;
     });
 
-    tile(harness, 'Assign & scan T-0001-1126')?.click();
+    tile(harness, 'Assign T-0001-1126')?.click();
     const posted = http.expectOne(`${API}/dock-tasks/barcode`);
     expect(posted.request.body).toEqual({ taskId: TASK_1 });
     posted.flush({ barcode: 'B-0001-1126' });
     await settle(harness);
 
-    // The tile is now Scan in, and the scanner is already open for that item.
-    expect(tile(harness, 'Assign & scan T-0001-1126')).toBeUndefined();
-    expect(tile(harness, 'Scan in T-0001-1126')).toBeDefined();
+    // The operator picked this item, so the new barcode is scanned for it without a scanner.
+    const scan = http.expectOne(`${API}/dock-tasks/scan`);
+    expect(scan.request.body).toEqual({ taskId: TASK_1, barcode: 'B-0001-1126' });
+    scan.flush(scanResult(), { status: 201, statusText: 'Created' });
+    await settle(harness);
+
+    expect(tile(harness, 'Assign T-0001-1126')).toBeUndefined();
+    expect(tile(harness, 'Scan in T-0001-1126')?.classList.contains('done')).toBe(true);
     expect(root(harness).textContent).toContain('B-0001-1126');
-    expect(root(harness).querySelector('video')).not.toBeNull();
-    expect(camera.scanBarcodes).toHaveBeenCalledTimes(1);
+    expect(root(harness).querySelector('video')).toBeNull();
+    expect(camera.scanBarcodes).not.toHaveBeenCalled();
     const label = await labels[0].text();
     expect(label).toContain('T-0001-1126');
     expect(label).toContain('B-0001-1126');
@@ -525,12 +530,6 @@ describe('DockWork', () => {
     vi.mocked(window.open).mockRestore();
     vi.mocked(URL.createObjectURL).mockRestore();
 
-    // The label is matched like any scan.
-    camera.decode('B-0001-1126');
-    const scan = http.expectOne(`${API}/dock-tasks/scan`);
-    expect(scan.request.body).toEqual({ taskId: TASK_1, barcode: 'B-0001-1126' });
-    scan.flush(scanResult(), { status: 201, statusText: 'Created' });
-    await settle(harness);
     vi.advanceTimersByTime(5000);
     http.expectNone((req) => req.url === `${API}/routes`);
   });
@@ -677,12 +676,16 @@ describe('DockWork', () => {
 
     expect(camera.showPhotoCamera).toHaveBeenCalledWith(element.querySelector('video'));
     expect(element.querySelector('video')?.hidden).toBe(false);
+    // Closing the photo screen saves nothing, so the button says Cancel, not Done.
+    expect(button(harness, 'Cancel')).toBeDefined();
+    expect(button(harness, 'Done')).toBeUndefined();
 
     button(harness, 'Shutter')?.click();
     await settle(harness);
     expect(camera.capture).toHaveBeenCalled();
     expect(element.querySelector('img')?.getAttribute('src')).toBe('blob:preview');
     expect(button(harness, 'Retake')).toBeDefined();
+    expect(button(harness, 'Cancel')).toBeDefined();
     expect(element.querySelector('input[type="file"]')).toBeNull();
 
     button(harness, 'Save')?.click();

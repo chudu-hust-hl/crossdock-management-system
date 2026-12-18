@@ -263,7 +263,7 @@ A route has no `fromLocationId`, `toLocationId`, date or slot. Its ends are its 
 Rules:
 
 - A shipment segment belongs to one non-deleted route. A route may carry many segments, and there is no limit or lane uniqueness that stops another leg from joining it. The service layer enforces the one-route rule. The root shipment is never on a route.
-- Legs of one booking may share a route. An item then has one row per leg on that route; a DockTask is keyed by item, route, location, leg and type, so the scan-in of one leg and the scan-out of the next, at the same dock of the same route, are two separate pairs.
+- A route carries at most one leg of each booking, so an item has at most one row on a route. `PUT /routes/:id` refuses (`409`) a leg whose booking already has a leg on the route.
 - Booking gives every leg its own route with a pickup stop and a drop-off stop ([`business-workflows.md` §5](./business-workflows.md#5-routing)). `PUT /routes/:id` later moves legs between routes, reorders the stops, and marks stops `FAILED`. A leg moved onto a route leaves its current route; a route left without legs is soft-deleted.
 - Every stop is connected to a Location through its required `locationId`. The location must exist and must not be deleted.
 - Stops are embedded in the Route document. Do **not** create a separate RouteStop collection.

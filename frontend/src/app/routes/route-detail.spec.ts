@@ -1,7 +1,7 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
-import { provideRouter, Router } from '@angular/router';
+import { provideRouter } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import { environment } from '../../environments/environment';
 import { LocationType, PointStatus, RouteView } from '../api/api.models';
@@ -14,6 +14,7 @@ const ROUTE_ID = '01ROUTE00000000000000000000';
 const FROM = '01FROM0000000000000000000000';
 const TO = '01TO000000000000000000000000';
 const CHILD = '01CHILD000000000000000000000';
+const CHILD_2 = '01CHILD200000000000000000000';
 
 interface Options {
   status?: RouteView['route']['status'];
@@ -22,6 +23,8 @@ interface Options {
   /** Status of the PICKUP and of the DROPOFF stop. */
   stops?: { from?: PointStatus; to?: PointStatus };
   warnings?: string[];
+  /** A second leg on the route, so that a leg may be taken off. */
+  twoLegs?: boolean;
 }
 
 function view(options: Options = {}): RouteView {
@@ -36,7 +39,7 @@ function view(options: Options = {}): RouteView {
       vehiclePlate: '29A-000.01',
       appointment: { from: '2026-11-18T01:00:00.000Z', to: '2026-11-18T05:00:00.000Z' },
       statusChangeLog: [{ planned: { when: '2026-11-17T08:00:00.000Z' } }],
-      shipmentIds: [CHILD],
+      shipmentIds: options.twoLegs ? [CHILD, CHILD_2] : [CHILD],
       stops: [
         stop(2, TO, 'DROPOFF', options.stops?.to ?? 'PENDING'),
         stop(1, FROM, 'PICKUP', options.stops?.from ?? 'PENDING'),
@@ -66,6 +69,18 @@ function view(options: Options = {}): RouteView {
         customerName: 'Cong ty ABC',
         itemCount: 1,
       },
+      ...(options.twoLegs
+        ? [
+            {
+              id: CHILD_2,
+              code: 'S-0003-1126',
+              status: 'CREATED' as const,
+              parentId: 'ROOT_2',
+              customerName: 'Cong ty XYZ',
+              itemCount: 1,
+            },
+          ]
+        : []),
     ],
     warnings: options.warnings ?? [],
   };
@@ -196,7 +211,7 @@ describe('RouteDetail', () => {
   describe('who may change the route', () => {
     it('offers Add shipments, reorder, remove and Mark failed to a dock manager on a PLANNED route', async () => {
       signIn('DOCK_MANAGER');
-      const harness = await open();
+      const harness = await open({ twoLegs: true });
       const element = root(harness);
       expect(namedButton(element, 'Add shipments')).toBeTruthy();
       expect(element.querySelector('button[aria-label="Move stop 1 up"]')).toBeTruthy();
@@ -339,23 +354,28 @@ describe('RouteDetail', () => {
       );
     });
 
-    it('removes a leg with removeShipmentIds, and returns to the list when the route is gone', async () => {
+    it('removes a leg with removeShipmentIds and reloads the route', async () => {
       signIn('SYS_ADMIN');
-      const harness = await open();
+      const harness = await open({ twoLegs: true });
       (
         root(harness).querySelector('button[aria-label="Remove S-0002-1126"]') as HTMLButtonElement
       ).click();
       const put = http.expectOne({ method: 'PUT', url: routeUrl });
       expect(put.request.body).toEqual({ removeShipmentIds: [CHILD] });
-      const gone = view();
-      gone.route.shipmentIds = [];
-      put.flush(gone);
+      put.flush(view());
       await settle(harness);
 
-      expect(TestBed.inject(Router).url).toBe('/routes');
-      http
-        .match((req) => req.url === `${environment.apiBaseUrl}/routes`)
-        .forEach((req) => req.flush({ items: [], page: 1, limit: 20, total: 0 }));
+      http.expectOne({ method: 'GET', url: routeUrl }).flush(view());
+      await settle(harness);
+      expect(root(harness).querySelector('button[aria-label^="Remove"]')).toBeNull();
+    });
+
+    it('does not offer Remove for the only leg of a route; it is moved by adding it elsewhere', async () => {
+      signIn('SYS_ADMIN');
+      const harness = await open();
+
+      expect(root(harness).querySelector('button[aria-label^="Remove"]')).toBeNull();
+      expect(namedButton(root(harness), 'Add shipments')).toBeTruthy();
     });
   });
 

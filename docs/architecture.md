@@ -100,18 +100,18 @@ Controllers, services, and DTOs are created when a feature needs them, not as em
 
 One NestJS feature module per domain collection. `RoutingModule` is the booking routing rule, `AuthModule` is login, and `MessagingModule` is RabbitMQ; none of them owns a domain collection.
 
-| Module | Collection |
-| --- | --- |
-| `LocationsModule` | `locations` |
-| `UsersModule` | `users` |
-| `ItemsModule` | `items` |
-| `ShipmentsModule` | `shipments`, and the operational collection `booking_batches` |
-| `RoutesModule` | `routes` |
-| `DockTasksModule` | `dock_tasks` |
-| `MetadataModule` | `metadata` (supporting collection: counters and changeable rules) |
-| `RoutingModule` | no domain collection of its own. Reads the existing `provinces` reference data and updates a booked shipment's `deliveryInfos` |
+| Module            | Collection                                                                                                                                                                                                                                                                                                               |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `LocationsModule` | `locations`                                                                                                                                                                                                                                                                                                              |
+| `UsersModule`     | `users`                                                                                                                                                                                                                                                                                                                  |
+| `ItemsModule`     | `items`                                                                                                                                                                                                                                                                                                                  |
+| `ShipmentsModule` | `shipments`, and the operational collection `booking_batches`                                                                                                                                                                                                                                                            |
+| `RoutesModule`    | `routes`                                                                                                                                                                                                                                                                                                                 |
+| `DockTasksModule` | `dock_tasks`                                                                                                                                                                                                                                                                                                             |
+| `MetadataModule`  | `metadata` (supporting collection: counters and changeable rules)                                                                                                                                                                                                                                                        |
+| `RoutingModule`   | no domain collection of its own. Reads the existing `provinces` reference data and updates a booked shipment's `deliveryInfos`                                                                                                                                                                                           |
 | `MessagingModule` | no collection. `RabbitMqService` (connection, topology, publish, and the one consumer helper with retry and dead letter), the queue and routing-key names, and the event types. Imported by every module that publishes or consumes. It exists so that `ShipmentsModule` and `DockTasksModule` do not import each other. |
-| `AuthModule` | no domain collection of its own. `POST /auth/login`; registers `JwtModule` once, as global, so `AuthGuard` can verify tokens anywhere |
+| `AuthModule`      | no domain collection of its own. `POST /auth/login`; registers `JwtModule` once, as global, so `AuthGuard` can verify tokens anywhere                                                                                                                                                                                    |
 
 Guidelines:
 
@@ -121,13 +121,13 @@ Guidelines:
 
 ## 4. Layer responsibilities
 
-| Layer | Responsibility | Must not |
-| --- | --- | --- |
-| **Controller** | HTTP routing, reading params/body, calling a service, returning the result | Contain business rules or query the database directly |
-| **Service** | Domain/business logic, validation of business rules, database access through Mongoose models, checking that referenced ULIDs exist | Depend on HTTP request objects |
-| **DTO** | Shape and validation of data entering or leaving the API | Be used as the persistence model |
-| **Schema** | Mongoose persistence model: fields, types, references, indexes, timestamps | Contain request-validation concerns |
-| **Configuration** | Read environment variables (`@nestjs/config`) and expose typed values | Hardcode secrets or environment-specific values |
+| Layer             | Responsibility                                                                                                                     | Must not                                              |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| **Controller**    | HTTP routing, reading params/body, calling a service, returning the result                                                         | Contain business rules or query the database directly |
+| **Service**       | Domain/business logic, validation of business rules, database access through Mongoose models, checking that referenced ULIDs exist | Depend on HTTP request objects                        |
+| **DTO**           | Shape and validation of data entering or leaving the API                                                                           | Be used as the persistence model                      |
+| **Schema**        | Mongoose persistence model: fields, types, references, indexes, timestamps                                                         | Contain request-validation concerns                   |
+| **Configuration** | Read environment variables (`@nestjs/config`) and expose typed values                                                              | Hardcode secrets or environment-specific values       |
 
 **Domain logic belongs in services, not controllers.**
 
@@ -165,7 +165,7 @@ Guidelines:
 - `AuthGuard` (`modules/auth/auth.guard.ts`) reads `Authorization: Bearer`, verifies the token, and loads the user. It answers `401` unless the user is `ACTIVE` and not deleted. It then sets the request user to `{ id, roles, locationIds }` from the database.
 - `@Roles(...)` lists the roles that may call a handler; any one of the caller's roles is enough, otherwise `403`.
 - Both are applied per handler with `@UseGuards(AuthGuard)` (or on the whole `UsersController` and `DockTasksController`). Every endpoint except login, `GET /health` and Swagger needs a token; the roles per endpoint are in [`domain-model.md` §4.2](./domain-model.md#42-user). A read that lists no `@Roles` accepts any logged-in user.
-- **Docks.** `@Roles` says *what* a user may do; `modules/users/dock-scope.ts` says *where*. `isGlobal(user)` is true for a `SYS_ADMIN` or `ADMIN`. `assertDock(user, locationId)` and `assertAnyDock(user, locationIds)` answer `403` "You are not assigned to this dock." for any other user whose `locationIds` do not hold the dock. Services call them with the `AuthenticatedUser` the controller passes on: `DockTasksService` for the task's or the request's `locationId`, `ItemHistoryService` for the docks the item has been at, `RoutesService` for the stops of the route. `GET /routes` adds `stops.locationId ∈ locationIds` to its query for a dock-scoped user, so the total and the paging stay right.
+- **Docks.** `@Roles` says _what_ a user may do; `modules/users/dock-scope.ts` says _where_. `isGlobal(user)` is true for a `SYS_ADMIN` or `ADMIN`. `assertDock(user, locationId)` and `assertAnyDock(user, locationIds)` answer `403` "You are not assigned to this dock." for any other user whose `locationIds` do not hold the dock. Services call them with the `AuthenticatedUser` the controller passes on: `DockTasksService` for the task's or the request's `locationId`, `ItemHistoryService` for the docks the item has been at, `RoutesService` for the stops of the route. `GET /routes` adds `stops.locationId ∈ locationIds` to its query for a dock-scoped user, so the total and the paging stay right.
 - A module whose controller uses the guard imports `UsersModule`, because the guard needs `UsersService`. `JwtService` comes from the global `JwtModule` that `AuthModule` registers.
 - `@CurrentUser()` gives a handler the caller, e.g. to stop a `SYS_ADMIN` from locking themselves.
 
@@ -231,17 +231,17 @@ Schemas and relationships are designed deliberately, one entity at a time, befor
 
 ## 8. Implementation roadmap
 
-1. Initialize NestJS and database configuration. *(done)*
-2. Implement the Location schema. *(done)*
-3. Implement the User schema. *(done)*
-4. Implement the Item schema. *(done)*
-5. Implement the Shipment schema. *(done)*
-6. Implement the Route schema. *(done)*
-7. Implement the DockTask schema. *(done)*
-8. Add DTO validation, services, APIs, and tests incrementally. *(in progress: validation setup, the Location service and API, shipment booking with items and cost (`POST /shipments/book`), routing of that shipment's delivery infos, list/detail endpoints for Locations and Shipments, the booking view, and the booking-correction `PUT /shipments/:id` are done)*
-9. Add authentication (token login, user management by `SYS_ADMIN`, guards on the writes in [`domain-model.md` §4.2](./domain-model.md#42-user)). *(done, including the frontend login screen)*
-10. Add the dock actions, the RabbitMQ topology, and the status consumer ([`scanning-flows.md`](./scanning-flows.md)). *(done: a scan task and a `PHOTO` task per item and stop, the request decides when the pair is complete, and one consumer lets `items`, `routes`, and `shipments` each write their own collection.)*
-11. Bulk-book one customer from an Excel file ([`business-workflows.md` §4.5](./business-workflows.md#45-bulk-booking-from-excel)). *(done)*
+1. Initialize NestJS and database configuration. _(done)_
+2. Implement the Location schema. _(done)_
+3. Implement the User schema. _(done)_
+4. Implement the Item schema. _(done)_
+5. Implement the Shipment schema. _(done)_
+6. Implement the Route schema. _(done)_
+7. Implement the DockTask schema. _(done)_
+8. Add DTO validation, services, APIs, and tests incrementally. _(in progress: validation setup, the Location service and API, shipment booking with items and cost (`POST /shipments/book`), routing of that shipment's delivery infos, list/detail endpoints for Locations and Shipments, the booking view, and the booking-correction `PUT /shipments/:id` are done)_
+9. Add authentication (token login, user management by `SYS_ADMIN`, guards on the writes in [`domain-model.md` §4.2](./domain-model.md#42-user)). _(done, including the frontend login screen)_
+10. Add the dock actions, the RabbitMQ topology, and the status consumer ([`scanning-flows.md`](./scanning-flows.md)). _(done: a scan task and a `PHOTO` task per item and stop, the request decides when the pair is complete, and one consumer lets `items`, `routes`, and `shipments` each write their own collection.)_
+11. Bulk-book one customer from an Excel file ([`business-workflows.md` §4.5](./business-workflows.md#45-bulk-booking-from-excel)). _(done)_
 
 Each step should build, lint, and (where tests exist) pass tests before moving to the next.
 
@@ -276,7 +276,7 @@ frontend/src/
     │   ├── list-query.ts       # URL query ⇄ API list query (filters, page)
     │   ├── multi-select.ts     # dropdown that picks several values: chips, optional text search
     │   └── pager.ts            # Previous / Next for the lists
-    ├── shipments/              # shipments.routes.ts, shipment-list, shipment-detail, booking-import
+    ├── shipments/              # shipments.routes.ts, shipment-list, shipment-detail, booking-form, booking-import
     ├── routes/                 # routes.routes.ts, route-list, route-detail
     ├── docks/                  # docks.routes.ts, dock-list, dock-location, dock-work, dock-camera
     ├── locations/              # locations.routes.ts, location-list, location-detail
@@ -291,13 +291,13 @@ frontend/src/
 - **Roles and docks:** the frontend repeats the backend's checks so that a user is not offered what the API would refuse ([`domain-model.md` §4.2](./domain-model.md#42-user)). The API stays the real check; the frontend only hides and redirects.
   - **Session:** `Session` exposes `roles()`, `locationIds()`, `hasRole(...)`, `isGlobal()` (a `SYS_ADMIN` or `ADMIN`, not limited to docks), and `canAccessDock(id)`. The stored user may be out of date after an admin changed the roles or docks, so the shell calls `GET /auth/me` once when the app starts with a valid token and stores the answer.
   - **Pages:** `roleGuard('SYS_ADMIN')` guards `/users`. A user with another role who opens it goes to `/shipments`. `dockGuard` guards `/docks/:locationId` and the work page: a dock that is not the user's goes back to `/docks`. The Users link in the header shows only for a `SYS_ADMIN`.
-  - **Buttons:** each write is shown only to the roles that may call it. Editing a booking and importing a file: `SYS_ADMIN` or `ADMIN`. The route tools (add or remove legs, reorder, mark failed): `SYS_ADMIN`, `ADMIN`, or a `DOCK_MANAGER` whose docks include a stop of the route. Confirming a store pickup or delivery: `SYS_ADMIN` or `ADMIN`. Assign, scan, photo, camera and Bulk scan: `SYS_ADMIN` or `DOCK_OPERATOR`. Missing and Found: also `DOCK_MANAGER`.
+  - **Buttons:** each write is shown only to the roles that may call it. Booking a shipment, editing a booking and importing a file: `SYS_ADMIN` or `ADMIN`. The route tools (add or remove legs, reorder, mark failed): `SYS_ADMIN`, `ADMIN`, or a `DOCK_MANAGER` whose docks include a stop of the route. Confirming a store pickup or delivery: `SYS_ADMIN` or `ADMIN`. Assign, scan, photo, camera and Bulk scan: `SYS_ADMIN` or `DOCK_OPERATOR`. Missing and Found: also `DOCK_MANAGER`.
   - **Refusals:** a `403` from the API is shown as `403: <its message>`, or `403: You do not have permission to do this.` when it has none. A dock-scoped user with no docks sees an empty dock list and an empty route list, not an error.
 - **Pages:** each feature has a list (`/shipments`, `/routes`, `/locations`) and a detail page (`/shipments/:id`, `/routes/:id`, `/locations/:id`).
   - A list calls `GET /<feature>` with the filters from its form. The code or name in a row links to the detail page.
   - The Locations pages call `GET /locations` and `GET /locations/:id`.
-  - The shipments list shows bookings only (the API lists nothing else). Its filters are code, customer and status. Each row shows the code, status and "Not routed" when there is no `TRANSIT` point, then the origin → destination stores, the two appointments, and the customer, cost and items (three items, then "+N"). An `ADMIN` or `SYS_ADMIN` can download the booking template and upload one `.xlsx` for one customer. The upload opens `/shipments/imports/:id`, which shows the customer and one line per row, including `planStatus` and `planError`, and reloads `GET /shipments/book/imports/:id` until the batch is `FINISHED` ([`business-workflows.md` §4.5](./business-workflows.md#45-bulk-booking-from-excel)).
-  - The booking detail calls `GET /shipments/:id`. It shows the path, the items, and each leg with its routes as compact stacked rows in one narrow column (no tables), the same on a phone and on a desktop. Location names link to their Location.
+  - The shipments list shows bookings only (the API lists nothing else). Its filters are code, customer and status. Each row shows the code, status and "Not routed" when there is no `TRANSIT` point, then the origin → destination stores, the two appointments, and the customer, cost and items (three items, then "+N"). An `ADMIN` or `SYS_ADMIN` can book one shipment on `/shipments/book` (customer, a store and an appointment window for pickup and for dropoff, one or more items; it calls `POST /shipments/book` and opens the new booking, which stays a single root with no legs when a province has no cross-dock), and can download the booking template and upload one `.xlsx` for one customer. The upload opens `/shipments/imports/:id`, which shows the customer and one line per row, including `planStatus` and `planError`, and reloads `GET /shipments/book/imports/:id` until the batch is `FINISHED` ([`business-workflows.md` §4.5](./business-workflows.md#45-bulk-booking-from-excel)).
+  - The booking detail calls `GET /shipments/:id`. It shows the path, the items, and each leg with its routes as compact stacked rows (no tables) at the same page width as the other screens. Location names link to their Location.
   - On a `CREATED` booking it can edit the customer name, the pickup or drop-off window (the `PUT` always sends both), and one item. One editor is open at a time. Save is disabled while it runs, the page reloads the view on success, and an error is shown above the editor. A `TRANSIT` row and a route's Edit stay disabled, and every Edit is disabled on a booking that is not `CREATED`.
   - The routes list filters by route number, status, and a stop (`stopLocationId`, `stopType`). A row lists the route's stops in order with their status. The detail calls `GET /routes/:id` and shows the stops with their type, status and legs, the shipments, the warnings, and the route's items grouped by shipment code, with each item's data read from the Item. On a `PLANNED` route, a `SYS_ADMIN`, an `ADMIN`, or a `DOCK_MANAGER` at a stop of the route can add legs by typing shipment codes, remove legs, reorder the stops, and mark stops failed, all with `PUT /routes/:id`. The page reloads the detail on success. A `SYS_ADMIN` or `ADMIN` confirms a pickup at a `PICKUP` stop that is a store and a delivery at a `DROPOFF` stop that is a store; both call `POST /dock-tasks/confirm` with `{ routeId, locationId, type }`. The page reloads until the route status changes, and does not set that status itself. Scan links open the dock work page. Scanning stays off the route page. Stops, locations, the driver and the vehicle are not edited.
   - The dock desk ([`scanning-flows.md` §12](./scanning-flows.md#12-dock-desk)) is `/docks`, `/docks/:locationId`, and `/docks/:locationId/routes/:routeId`. `/docks` lists the cross-docks the user may work at: every cross-dock from `GET /locations?type=CROSS_DOCK` for a `SYS_ADMIN` or `ADMIN`, and for anyone else only the docks of their `locationIds`, each read with `GET /locations/:id`. A `DOCK_MANAGER` also sees, for each dock, the number of routes coming in and going out and the dock tasks still waiting (read from `GET /routes` filtered by the dock; it reads at most 100 routes per direction, so a busier dock can show a lower task count). A dock shows two tabs at the top, Inbound and Outbound, each with its total, and one list at a time (`?list=outbound` selects the outbound tab, and switching tabs drops the page). The lists come from `GET /routes?stopLocationId=&stopType=DROPOFF` and `GET /routes?stopLocationId=&stopType=PICKUP`, both loaded at once, with the route filters and page in the URL; switching the tab sends no new request. A missing `direction` in the work page URL (a screen parameter, not an API one) returns to the dock. The heading uses `GET /routes/:id` for the route number and the dock's route row (`GET /routes` filtered by the dock) for the stop status. A `SYS_ADMIN`, `DOCK_MANAGER`, or `DOCK_OPERATOR` (at one of their docks) sees one card per shipment. Each item sits on that card with its next action. The barcode is empty until the first inbound assigns one. A `SYS_ADMIN` or `DOCK_OPERATOR` assigns that barcode, prints the label, scans it, and must take a photo before the item moves. Bulk scan, a bar at the bottom, reads many barcodes of this route only. The camera, when open, is full width under the heading. A later dock scans the same barcode and does not assign another. A `DOCK_MANAGER` can reprint, mark missing, and mark found again, and does not get Assign, the cameras, or Bulk scan. An `ADMIN` does not work the dock desk. The page calls `POST /dock-tasks/barcode`, `POST /dock-tasks/scan`, `POST /dock-tasks/photo`, and `POST /dock-tasks/missing`. The rules are in [`scanning-flows.md` §12](./scanning-flows.md#12-dock-desk).
