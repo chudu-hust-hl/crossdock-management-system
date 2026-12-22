@@ -7,7 +7,7 @@ This document records business processes that span several collections: how Loca
 - Shipment booking (shipment, items, cost), routing, child shipments, and route assignment of a routed booking are implemented (§4, §5, §7).
 - Listing (filtered, sorted, paginated) and detail lookup of Locations and Shipments are implemented (§6, §7).
 - Token login, user management by `SYS_ADMIN`, and the role checks on the writes are implemented (§8).
-- Scanning, dock tasks, and the status changes that follow each dock action are specified in [`scanning-flows.md`](./scanning-flows.md). A booking has no barcode. The first inbound assigns one, once. A barcode match and the photo are both required before a scan changes status. The dock desk (§12 of that document) lists a cross-dock's inbound and outbound routes. Its work page shows the items to handle and prints a label from the barcode the dock assigned.
+- Scanning, dock tasks, and the status changes that follow each dock action are specified in [`scanning-flows.md`](./scanning-flows.md). A booking has no barcode. The first scan at a dock assigns one, once. A barcode match and the photo are both required before a scan changes status. The dock desk (§12 of that document) lists a cross-dock's inbound and outbound routes. Its work page shows the items to handle and prints a label from the barcode the dock assigned.
 
 ## 1. Location creation sources
 
@@ -119,7 +119,7 @@ Booking creates a root Shipment together with its Items, in one request (`POST /
   - Every item is a **new** physical item, described in full. A booking never references Items that already exist, so the request has no `itemIds` field. The root's `itemIds` is filled by the server (step 8).
   - Required: `itemUnit` (`BOX`, `PALLET`, `KEG`, `BAG`), `weight` (positive) and `weightUnit` (`KG`, `LB`).
   - Optional: `description`, `dimensions` (`length`, `width`, `height` positive, plus `unit`) and `metadata`.
-  - The booker does not send `barcode`. A body that includes it is `400`. The first inbound assigns one.
+  - The booker does not send `barcode`. A body that includes it is `400`. The first scan at a dock assigns one.
 - The global `ValidationPipe` rejects any field the DTO does not declare with `400 Bad Request`. These fields are therefore refused:
   - `_id`, `id`, `code`, `status`, `parentId`, `childrenIds`, `deliveryInfos`, `cost`, `itemIds`, `shipmentId`
   - route IDs and route stops
@@ -426,7 +426,7 @@ Every field is optional, but at least one is required, and only what is sent cha
 **Writes**, in this fixed order, only for the fields sent:
 
 1. `customerName` and, if `pickup` and `dropoff` are sent, the root's `PICKUP` and `DROPOFF` appointments, in one update of the root.
-2. The appointments of the legs. The child that starts at the pickup store: its point 1. The child that ends at the drop-off store: its point 2. Then the route of each of those two children: the route `appointment` and the appointment of its stop at the store. `actualWindow` and point statuses are not changed. An unrouted booking has no children or routes, so only the root is written.
+2. The appointments of the legs. The child that starts at the pickup store: its point 1. The child that ends at the drop-off store: its point 2. Then the route of each of those two children: the route `appointment` (only when that child is the route's only leg) and the appointment of its stop at the store. A stop shared with legs of other bookings has one appointment window, so the last edit wins for every leg on that stop. `actualWindow` and point statuses are not changed. An unrouted booking has no children or routes, so only the root is written.
 3. The Items, one update per entry of `items`.
 4. The root's `cost`, set to the cost calculated in check 3 (all Items, not only the corrected ones).
 

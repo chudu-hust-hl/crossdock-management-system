@@ -956,6 +956,106 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     expect((await itemNow(b.box1)).status).toBe('AT_DOCK');
   }, 30_000);
 
+  it('lets the scan-out of an item found after it was missing on arrival, which never had a barcode, assign it', async () => {
+    const b = await book();
+    await pickedUp(b);
+    // Lost as it arrives at the first dock, before any label: it has no barcode.
+    await markMissing(b, b.pickupRoute.id, hanoiDockId, b.box1);
+    await drain();
+    expect((await itemNow(b.box1)).barcode).toBeUndefined();
+    await foundAgain(b.pickupRoute.id, hanoiDockId, b.box1).expect(201);
+    await drain();
+
+    // The only task left is the scan-out of leg 2; the scan-in does not exist any more.
+    const { scan: outbound } = await pair(b.box1, b.trunkRoute.id, hanoiDockId);
+    expect(outbound.type).toBe('SCAN_OUTBOUND');
+    const assigned = (await assign(outbound.id).expect(200)).body as {
+      barcode: string;
+    };
+    expect(assigned.barcode).toMatch(/^B-\d{4,}-\d{4}$/);
+    expect(
+      ((await assign(outbound.id).expect(200)).body as { barcode: string })
+        .barcode,
+    ).toBe(assigned.barcode);
+
+    await handle(b.box1, b.trunkRoute.id, hanoiDockId, assigned.barcode);
+    expect(await itemNow(b.box1)).toMatchObject({
+      status: 'IN_TRANSIT',
+      currentLegId: b.legs.leg2,
+      barcode: assigned.barcode,
+    });
+  }, 60_000);
+
+  it('finds an item only through its latest loss, not through an older one that was resolved on another route', async () => {
+    const b = await book();
+    await pickedUp(b);
+    // Lost on arrival at dock A' (route 1), found; then lost again as it is about to leave
+    // (route 2, the same dock).
+    await markMissing(b, b.pickupRoute.id, hanoiDockId, b.box1);
+    await drain();
+    await foundAgain(b.pickupRoute.id, hanoiDockId, b.box1).expect(201);
+    await drain();
+    await markMissing(b, b.trunkRoute.id, hanoiDockId, b.box1);
+    await drain();
+    expect((await itemNow(b.box1)).status).toBe('EXCEPTION');
+    const before = await dockTaskModel.countDocuments();
+
+    // The old loss on route 1 is resolved and must not stand in for the current one.
+    const refused = await foundAgain(
+      b.pickupRoute.id,
+      hanoiDockId,
+      b.box1,
+    ).expect(404);
+    expect(JSON.stringify(refused.body)).toContain(b.trunkRoute.routeNumber);
+    expect((await itemNow(b.box1)).status).toBe('EXCEPTION');
+    expect(await dockTaskModel.countDocuments()).toBe(before);
+    expect(keysQueued()).toEqual([]);
+
+    await foundAgain(b.trunkRoute.id, hanoiDockId, b.box1).expect(201);
+    await drain();
+    expect((await itemNow(b.box1)).status).toBe('AT_DOCK');
+    const losses = await dockTaskModel
+      .find({ itemId: b.box1, type: 'EXCEPTION' })
+      .lean<DockTask[]>();
+    expect(losses).toHaveLength(2);
+    expect(losses.every((task) => task.metadata?.foundAt != null)).toBe(true);
+    // The log is in time order: the found entry was not put at the time of the old loss.
+    const root = await shipmentNow(b.root.id);
+    const times = root.statusChangeLog.map((entry) =>
+      Object.values(entry)[0].when.getTime(),
+    );
+    expect(times).toEqual([...times].sort((x, y) => x - y));
+  }, 60_000);
+
+  it('ignores a MISSING or FOUND message that ran before and runs again after the item changed', async () => {
+    const b = await book();
+    await pickedUp(b);
+    await markMissing(b, b.pickupRoute.id, hanoiDockId, b.box1);
+    await drain();
+    await foundAgain(b.pickupRoute.id, hanoiDockId, b.box1).expect(201);
+    await drain();
+    const actionOf = (content: Buffer) =>
+      (JSON.parse(content.toString()) as { action: string }).action;
+    const oldMissing = delivered.find(
+      (content) => actionOf(content) === 'MISSING',
+    )!;
+    const oldFound = delivered.find(
+      (content) => actionOf(content) === 'FOUND',
+    )!;
+    expect((await itemNow(b.box1)).status).toBe('AT_DOCK');
+
+    // Replayed after the item was found: the item is not lost again.
+    await consumer.handle(oldMissing);
+    expect((await itemNow(b.box1)).status).toBe('AT_DOCK');
+
+    // Lost again, then the old FOUND is replayed: the item is not found by it.
+    await markMissing(b, b.trunkRoute.id, hanoiDockId, b.box1);
+    await drain();
+    expect((await itemNow(b.box1)).status).toBe('EXCEPTION');
+    await consumer.handle(oldFound);
+    expect((await itemNow(b.box1)).status).toBe('EXCEPTION');
+  }, 60_000);
+
   it('lets only the right roles act', async () => {
     const b = await book();
     await http()
@@ -1084,10 +1184,11 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     );
     expect((await itemNow(b.box2)).barcode).toBeUndefined();
 
-    // A scan-out task never assigns.
+    // A scan-out task may assign too; an item that already has a barcode keeps it.
     await handle(b.box1, b.pickupRoute.id, hanoiDockId, first.barcode);
     const outbound = await pair(b.box1, b.trunkRoute.id, hanoiDockId);
-    await assign(outbound.scan.id).expect(404);
+    const kept = await assign(outbound.scan.id).expect(200);
+    expect((kept.body as { barcode: string }).barcode).toBe(first.barcode);
   }, 30_000);
 
   it('answers 400 for a photo request without a file', async () => {

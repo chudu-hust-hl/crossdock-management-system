@@ -40,6 +40,12 @@ export class ItemHandledConsumer implements OnApplicationBootstrap {
 
   async handle(content: Buffer): Promise<void> {
     const event = parseItemAction(content);
+    if (!(await this.dockTasks.isCurrentLoss(event))) {
+      this.logger.warn(
+        `Ignored a stale ${event.action} of item ${event.itemId}: its loss is no longer the item's latest`,
+      );
+      return;
+    }
     await this.items.applyHandled(event);
     await this.routes.applyHandled(event, (locationId) =>
       this.dockTasks.stopProgress(event.routeId, locationId),

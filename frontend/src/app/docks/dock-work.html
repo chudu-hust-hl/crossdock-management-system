@@ -203,7 +203,7 @@
                     type="button"
                     class="tile warn"
                     [attr.aria-label]="'Missing ' + text(item.itemCode)"
-                    [disabled]="busy() || finished(item)"
+                    [disabled]="busy() || finished(item) || item.kind === 'absent'"
                     (click)="openNote(item.itemId)"
                   >
                     <svg viewBox="0 0 24 24" aria-hidden="true">

@@ -124,9 +124,9 @@ export class DockTasksController {
   @HttpCode(HttpStatus.OK)
   @Roles(UserRole.SYS_ADMIN, UserRole.DOCK_OPERATOR)
   @ApiOperation({
-    summary: 'Assign a barcode at the first inbound',
+    summary: 'Assign a barcode at the first scan of an item',
     description:
-      'The task must be a PENDING SCAN_INBOUND. If its item has no barcode, one ' +
+      'The task must be a PENDING SCAN_INBOUND or SCAN_OUTBOUND (an item found again after it was missing on arrival never had an inbound). If its item has no barcode, one ' +
       '`B-<nnnn>-<MMYY>` is saved on the Item. If it already has one, that value is returned and ' +
       'nothing is written. The call does not scan, does not complete a task, and does not publish.',
   })
@@ -143,8 +143,7 @@ export class DockTasksController {
   })
   @ApiNotFoundResponse({
     type: ErrorResponseDto,
-    description:
-      'No PENDING SCAN_INBOUND task with this id. Nothing was written.',
+    description: 'No PENDING scan task with this id. Nothing was written.',
   })
   @ApiConflictResponse({
     type: ErrorResponseDto,
