@@ -5,7 +5,7 @@ import { IsUlid } from '../../../common/decorators/is-ulid.decorator';
 export class AssignBarcodeDto {
   @ApiProperty({
     description:
-      'ULID of the PENDING SCAN_INBOUND task of the item that needs its barcode.',
+      'ULID of the PENDING scan task (SCAN_INBOUND or SCAN_OUTBOUND) of the item that needs its barcode.',
   })
   @IsUlid()
   taskId!: string;

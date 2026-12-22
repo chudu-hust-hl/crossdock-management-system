@@ -869,14 +869,12 @@ function isFinished(row: ItemRow): boolean {
   );
 }
 
-/** An inbound item that still waits for its barcode, and so for its label. */
+/**
+ * An item that still waits for its barcode, and so for its label. Usually that is the scan-in,
+ * but an item lost on arrival and found later gets its label at the scan-out.
+ */
 function needsLabel(row: ItemRow): boolean {
-  return (
-    row.direction === 'inbound' &&
-    row.kind === 'work' &&
-    row.scan?.status === 'PENDING' &&
-    !row.barcode
-  );
+  return row.kind === 'work' && row.scan?.status === 'PENDING' && !row.barcode;
 }
 
 function cameraError(error: unknown): string {

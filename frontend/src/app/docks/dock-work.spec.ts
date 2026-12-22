@@ -454,10 +454,11 @@ describe('DockWork', () => {
     expect(root(harness).querySelector('table')).toBeNull();
     expect(root(harness).querySelector('.card')).not.toBeNull();
     expect(tile(harness, 'Scan out T-0001-1126')?.disabled).toBe(false);
-    // The item that has not reached this dock can only be marked missing.
+    // The item that has not reached this dock cannot be handled here, not even marked
+    // missing: a loss on the way is marked on the inbound page when its truck arrives.
     expect(tile(harness, 'Scan out T-0009-1126')?.disabled).toBe(true);
     expect(tile(harness, 'Photo T-0009-1126')?.disabled).toBe(true);
-    expect(tile(harness, 'Missing T-0009-1126')?.disabled).toBe(false);
+    expect(tile(harness, 'Missing T-0009-1126')?.disabled).toBe(true);
     expect(tile(harness, 'Scan out T-0009-1126')?.querySelector('.dot')).toBeNull();
     expect(root(harness).querySelector('[data-kind="missing"]')?.textContent).toContain('Missing');
     expect(root(harness).textContent).toContain('Not arrived');
@@ -532,6 +533,28 @@ describe('DockWork', () => {
 
     vi.advanceTimersByTime(5000);
     http.expectNone((req) => req.url === `${API}/routes`);
+  });
+
+  it('lets an unlabelled item be assigned at its scan-out, as after a loss on arrival', async () => {
+    signIn('DOCK_OPERATOR');
+    const harness = await RouterTestingHarness.create();
+    await harness.navigateByUrl(`/docks/${DOCK}/routes/${ROUTE}`);
+    flushWork();
+    flushTasks(
+      pairRows({
+        scanId: TASK_1,
+        photoId: PHOTO_1,
+        itemId: ITEM_1,
+        itemCode: 'T-0001-1126',
+        barcode: null,
+        type: 'SCAN_OUTBOUND',
+      }),
+    );
+    await settle(harness);
+
+    expect(tile(harness, 'Assign T-0001-1126')?.disabled).toBe(false);
+    expect(tile(harness, 'Scan out T-0001-1126')).toBeUndefined();
+    expect(root(harness).textContent).toContain('1 to label');
   });
 
   it('keeps the camera open for a code that is not on this route', async () => {

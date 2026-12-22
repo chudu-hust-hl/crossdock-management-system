@@ -26,14 +26,16 @@
         Address
         <input [name]="end.key + '-addressLine1'" required />
       </label>
-      <label>
-        Province (optional)
-        <input [name]="end.key + '-province'" />
-      </label>
-      <label>
-        Postal code
-        <input [name]="end.key + '-postalCode'" required />
-      </label>
+      <div class="field-pair">
+        <label>
+          Province (optional)
+          <input [name]="end.key + '-province'" />
+        </label>
+        <label>
+          Postal code
+          <input [name]="end.key + '-postalCode'" required />
+        </label>
+      </div>
       <label>
         Window from
         <input type="datetime-local" [name]="end.key + '-from'" required />

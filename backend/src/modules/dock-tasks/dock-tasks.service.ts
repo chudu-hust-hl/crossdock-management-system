@@ -20,6 +20,7 @@ import { ItemsService } from '../items/items.service';
 import { LocationType } from '../locations/enums/location-type.enum';
 import { LocationsService } from '../locations/locations.service';
 import { DockEventType } from '../messaging/dock-event-type.enum';
+import { ItemActionEvent } from '../messaging/dock-events';
 import {
   MISSING_ERROR_CODE,
   ROUTING_KEYS,
@@ -226,17 +227,19 @@ export class DockTasksService implements OnApplicationBootstrap {
   }
 
   /**
-   * §4.2: the first inbound assigns `B-<nnnn>-<MMYY>` once. A later call returns the
-   * same code and writes nothing. Outbound and a later inbound do not assign.
+   * §4.2: the first scan task of an item assigns `B-<nnnn>-<MMYY>` once, normally the
+   * first inbound. An item found again after it was missing on arrival never had an
+   * inbound scan, so its scan-out assigns. A later call, or an item that already has a
+   * barcode, returns the same code and writes nothing.
    */
   async assignBarcode(
     dto: AssignBarcodeDto,
     user: AuthenticatedUser,
   ): Promise<string> {
-    const task = await this.findTask(dto.taskId, [DockTaskType.SCAN_INBOUND]);
+    const task = await this.findTask(dto.taskId, SCAN_TYPES);
     assertDock(user, task.locationId);
     if (task.status !== DockTaskStatus.PENDING) {
-      throw new NotFoundException(`No PENDING SCAN_INBOUND task ${dto.taskId}`);
+      throw new NotFoundException(`No PENDING scan task ${dto.taskId}`);
     }
     const item = await this.itemsService.findById(task.itemId);
     if (item.barcode) {
@@ -456,20 +459,19 @@ export class DockTasksService implements OnApplicationBootstrap {
         `Item ${dto.itemId} is not on route ${route.routeNumber}`,
       );
     }
-    const missing = await this.dockTaskModel
-      .findOne({
-        itemId: dto.itemId,
-        routeId: route.id,
-        locationId: dto.locationId,
-        type: DockTaskType.EXCEPTION,
-        errorCode: MISSING_ERROR_CODE,
-        deletedAt: null,
-      })
-      .sort({ createdAt: -1, _id: -1 })
-      .lean<DockTask>();
-    if (!missing) {
+    // The item's latest loss, wherever it was: an older loss that was resolved at another
+    // stop or route must never stand in for the one the item is in now.
+    const missing = await this.latestLoss(dto.itemId);
+    if (
+      !missing ||
+      missing.routeId !== route.id ||
+      missing.locationId !== dto.locationId
+    ) {
       throw new NotFoundException(
-        `Item ${dto.itemId} was not marked missing at this stop`,
+        `Item ${dto.itemId} was not marked missing at this stop` +
+          (missing
+            ? `; its latest loss is on route ${(await this.routesService.findById(missing.routeId)).routeNumber}`
+            : ''),
       );
     }
     const item = await this.itemsService.findById(dto.itemId);
@@ -848,6 +850,40 @@ export class DockTasksService implements OnApplicationBootstrap {
       );
     }
     return published;
+  }
+
+  /** The latest MISSING task of an item, whichever route and stop it is on; `null` when none. */
+  private latestLoss(itemId: string): Promise<DockTask | null> {
+    return this.dockTaskModel
+      .findOne({
+        itemId,
+        type: DockTaskType.EXCEPTION,
+        errorCode: MISSING_ERROR_CODE,
+        deletedAt: null,
+      })
+      .sort({ createdAt: -1, _id: -1 })
+      .lean<DockTask>();
+  }
+
+  /**
+   * Whether a MISSING or FOUND message still describes the item: its task is the item's
+   * latest loss, and it is open for MISSING and resolved for FOUND. A message that ran
+   * before, and runs again after the item changed, would otherwise lose or find the item
+   * again. The other actions are never stale.
+   */
+  async isCurrentLoss(event: ItemActionEvent): Promise<boolean> {
+    if (
+      event.action !== DockEventType.MISSING &&
+      event.action !== DockEventType.FOUND
+    ) {
+      return true;
+    }
+    const latest = await this.latestLoss(event.itemId);
+    if (!latest || latest.id !== event.taskId) {
+      return false;
+    }
+    const resolved = latest.metadata?.foundAt != null;
+    return event.action === DockEventType.FOUND ? resolved : !resolved;
   }
 
   /** The MISSING or FOUND action that an EXCEPTION task decided. */
