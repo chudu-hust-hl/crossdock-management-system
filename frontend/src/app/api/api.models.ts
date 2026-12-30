@@ -556,3 +556,14 @@ export interface BookShipmentRequest {
     weightUnit: WeightUnit;
   }[];
 }
+
+/** `GET /dock-tasks/stats`: three views of one dock over the last `days` UTC days. */
+export interface DockStats {
+  locationId: string;
+  days: number;
+  /** One entry per UTC day, oldest first, zeros included. */
+  daily: { date: string; scannedIn: number; scannedOut: number }[];
+  /** Minutes from PROCESSING to COMPLETED of the stops completed in the period. */
+  handling: { stops: number; averageMinutes: number | null; longestMinutes: number | null };
+  losses: { missing: number; found: number; stillMissing: number };
+}

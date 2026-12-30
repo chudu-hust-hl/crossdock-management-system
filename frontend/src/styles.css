@@ -2359,3 +2359,95 @@ button.icon.inline-icon[aria-label='Cancel'] {
     font-size: 16px;
   }
 }
+
+/* Dock statistics: a bar chart of plain elements, no library. */
+.period {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space);
+  margin-bottom: calc(var(--space) * 1.5);
+  font-size: 0.8125rem;
+}
+
+.period select {
+  min-height: 30px;
+  padding: 2px 8px;
+  font-size: 0.8125rem;
+}
+
+.card dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px calc(var(--space) * 2);
+  margin: 0 0 var(--space);
+  font-size: 0.875rem;
+}
+
+.card dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+.bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 140px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  border-bottom: var(--border);
+}
+
+.bar-day {
+  flex: 1 0 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  height: 100%;
+}
+
+.bar-pair {
+  display: flex;
+  align-items: flex-end;
+  gap: 1px;
+  width: 100%;
+  flex: 1;
+}
+
+.bar {
+  flex: 1;
+  min-height: 1px;
+  border-radius: 2px 2px 0 0;
+}
+
+.bar.in,
+.swatch.in {
+  background: var(--accent);
+}
+
+.bar.out,
+.swatch.out {
+  background: #1d8a4b;
+}
+
+.bar-label {
+  margin-top: 2px;
+  font-size: 0.625rem;
+  color: var(--muted);
+}
+
+.legend {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: var(--space) 0 0;
+  font-size: 0.75rem;
+}
+
+.swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}

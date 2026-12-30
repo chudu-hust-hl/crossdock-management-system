@@ -198,6 +198,41 @@ export class RoutesService {
   }
 
   /**
+   * The stops of one dock that are COMPLETED and whose COMPLETED entry is at or after
+   * `since`, from every non-deleted route. For the dock's numbers (`GET /dock-tasks/stats`).
+   */
+  async completedStopsAt(
+    locationId: string,
+    since: Date,
+  ): Promise<RouteStop[]> {
+    const routes = await this.routeModel
+      .find(
+        {
+          deletedAt: null,
+          stops: {
+            $elemMatch: {
+              locationId,
+              status: DeliveryPointStatus.COMPLETED,
+              statusChangeLog: {
+                $elemMatch: { 'completed.when': { $gte: since } },
+              },
+            },
+          },
+        },
+        { stops: 1 },
+      )
+      .lean<Route[]>()
+      .exec();
+    return routes.flatMap((route) =>
+      route.stops.filter(
+        (stop) =>
+          stop.locationId === locationId &&
+          stop.status === DeliveryPointStatus.COMPLETED,
+      ),
+    );
+  }
+
+  /**
    * Notes that a store stop is being confirmed (a pickup or a delivery), at `at`. The note
    * stays until `clearConfirming()`, so a crash before the events are published can be
    * recovered. The first time is kept: a repeated request does not move it.
