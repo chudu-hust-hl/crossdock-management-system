@@ -216,7 +216,7 @@ Content (implemented):
 - `cost` — the booking cost in whole VND, calculated by the system ([`business-workflows.md` §4.3](./business-workflows.md#43-cost)); required on a root shipment
 - `itemIds` — ULID `id`s of the Items. On a root: every Item of the booking. On a leg: the Items that leg carries, a subset of the root's (today a new leg copies the whole list)
 - `deliveryInfos` — ordered delivery points (see below)
-- `status`: `CREATED`, `IN_TRANSIT`, `AT_DOCK`, `DELIVERED`, `CANCELLED`, `EXCEPTION`
+- `status`: `CREATED`, `IN_TRANSIT`, `AT_DOCK`, `COMPLETED`, `CANCELLED`, `EXCEPTION`. A root (booking) uses all of them; a leg is never `AT_DOCK`, because reaching its destination is `COMPLETED` (as for a route and a stop). An item is `DELIVERED`, not `COMPLETED`.
 - `statusChangeLog` — the history of `status` ([Status change log](#status-change-log))
 - `metadata`
 - `createdAt`, `updatedAt`
@@ -293,7 +293,7 @@ A **multi-stop route** is the general case: a route has many stops and unrelated
 
 `Shipment` (root and leg), `Route` and each `RouteStop` have a `statusChangeLog`. `Item` and a shipment's `deliveryInfos` do not.
 
-- It is an array of one-key objects, `{ atDock: { when } }`, `{ delivered: { when } }`. `when` is the time the action that caused the change was completed (`completedAt` of the dock event), not the time the change was processed, so a delayed queue does not change the history. The array is kept sorted by `when`. The key is the status in camelCase (`IN_TRANSIT` is `inTransit`, `AT_DOCK` is `atDock`). A status may appear several times: a root alternates `IN_TRANSIT` and `AT_DOCK`.
+- It is an array of one-key objects, `{ atDock: { when } }`, `{ completed: { when } }`. `when` is the time the action that caused the change was completed (`completedAt` of the dock event), not the time the change was processed, so a delayed queue does not change the history. The array is kept sorted by `when`. The key is the status in camelCase (`IN_TRANSIT` is `inTransit`, `AT_DOCK` is `atDock`). A status may appear several times: a root alternates `IN_TRANSIT` and `AT_DOCK`, and a leg goes `created`, `inTransit`, `completed`.
 - The first entry is the initial status (`CREATED`, `PLANNED`, `PENDING`).
 - One helper, `common/utils/status-log.util.ts`, is the only writer: it sets the status and appends the entry only when the status really changes, so a retried consumer adds no duplicate ([`schema-design.md` §2](./schema-design.md#status-change-log--utilsstatus-logutilts)).
 - Entries made before this field existed are unknown; a migration gives each document its creation status at `createdAt` and, when different, its current status at `updatedAt`.

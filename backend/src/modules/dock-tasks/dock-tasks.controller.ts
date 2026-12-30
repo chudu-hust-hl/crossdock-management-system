@@ -4,8 +4,10 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Param,
   Post,
   Query,
+  StreamableFile,
   UploadedFile,
   UseGuards,
   UseInterceptors,
@@ -23,11 +25,13 @@ import {
   ApiOkResponse,
   ApiOperation,
   ApiPayloadTooLargeResponse,
+  ApiProduces,
   ApiServiceUnavailableResponse,
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import { ErrorResponseDto } from '../../common/dto/error-response.dto';
+import { UlidParamDto } from '../../common/dto/ulid-param.dto';
 import { AuthGuard } from '../auth/auth.guard';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { Roles } from '../auth/roles.decorator';
@@ -208,7 +212,7 @@ export class DockTasksController {
   @ApiOperation({
     summary: 'Complete a photo task with its picture',
     description:
-      'The task must be a PHOTO. The file is stored under `POD_DIR`, the task ' +
+      'The task must be a PHOTO. The file is stored under `POD_DIR/<locationId>/<yyyy-MM>/<dd>/` (UTC day), the task ' +
       'becomes COMPLETED. When the scan task of the same item, route and Location is ' +
       'COMPLETED too (either order), the next scan and photo tasks are created and ' +
       '`dock.item.handled` is published; otherwise nothing else happens. Repeating the ' +
@@ -243,6 +247,42 @@ export class DockTasksController {
     return toDockActionResponse(
       await this.dockTasksService.addPhoto(dto, photo, user),
     );
+  }
+
+  @Get(':id/photo')
+  @Roles(
+    UserRole.SYS_ADMIN,
+    UserRole.ADMIN,
+    UserRole.DOCK_MANAGER,
+    UserRole.DOCK_OPERATOR,
+  )
+  @ApiOperation({
+    summary: 'The picture of a completed photo task',
+    description:
+      'Returns the stored JPEG or PNG. A DOCK_MANAGER or DOCK_OPERATOR sees only the photos ' +
+      'of their own docks. Files are kept under `POD_DIR/<locationId>/<yyyy-MM>/<dd>/`.',
+  })
+  @ApiProduces('image/jpeg', 'image/png')
+  @ApiOkResponse({ description: 'The image file.' })
+  @ApiUnauthorizedResponse(UNAUTHORIZED)
+  @ApiForbiddenResponse({
+    type: ErrorResponseDto,
+    description: 'The task is at a dock that is not one of the caller’s.',
+  })
+  @ApiNotFoundResponse({
+    type: ErrorResponseDto,
+    description:
+      'No PHOTO task with this id, or it is not COMPLETED, or its file is missing.',
+  })
+  async photo(
+    @Param() params: UlidParamDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<StreamableFile> {
+    const { content, contentType } = await this.dockTasksService.readPhoto(
+      params.id,
+      user,
+    );
+    return new StreamableFile(content, { type: contentType });
   }
 
   @Post('missing')

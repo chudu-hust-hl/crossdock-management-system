@@ -35,7 +35,8 @@ Status values already in the schemas:
 | Entity | Values this flow uses |
 | --- | --- |
 | Item | `CREATED`, `IN_TRANSIT`, `AT_DOCK`, `DELIVERED`, `EXCEPTION` |
-| Shipment (root and leg) | `CREATED`, `IN_TRANSIT`, `AT_DOCK`, `DELIVERED`, `EXCEPTION` |
+| Shipment, root (booking) | `CREATED`, `IN_TRANSIT`, `AT_DOCK`, `COMPLETED`, `EXCEPTION` (`CANCELLED` is set by hand) |
+| Shipment, leg | `CREATED`, `IN_TRANSIT`, `COMPLETED`, `EXCEPTION` (`CANCELLED` is set by hand). A leg is never `AT_DOCK`: reaching its destination, a dock or the store, is `COMPLETED`. |
 | Route | `PLANNED`, `IN_PROGRESS`, `COMPLETED` |
 | Route stop | `PENDING`, `PROCESSING`, `COMPLETED`, `FAILED` |
 | Delivery point | `PENDING`, `PROCESSING`, `COMPLETED` |
@@ -180,13 +181,15 @@ The operator confirms that the goods of one `DROPOFF` stop whose location is a s
 
 Handing over at the store is not a scan either: **no `DockTask` is written**. The request publishes `dock.item.handled` with `action: MANUAL_DELIVERY` and no `taskId` for every expected item. No next pair follows.
 
-The consumer then sets the item to `DELIVERED` (`currentLocationId` the store, `currentLegId` removed), the stop to `COMPLETED`, the route to `COMPLETED` when every stop is `COMPLETED` or `FAILED`, the leg to `DELIVERED`, and the leg's `DROPOFF` point to `COMPLETED`. The root's `DROPOFF` point is `COMPLETED`. The root itself is `DELIVERED` only when no item of the booking is `EXCEPTION` (§6).
+The consumer then sets the item to `DELIVERED` (`currentLocationId` the store, `currentLegId` removed), the stop to `COMPLETED`, the route to `COMPLETED` when every stop is `COMPLETED` or `FAILED`, the leg to `COMPLETED`, and the leg's `DROPOFF` point to `COMPLETED`. The root's `DROPOFF` point is `COMPLETED`. The root itself is `COMPLETED` only when no item of the booking is `EXCEPTION` (§6).
 
 ### 4.6 Photograph an item
 
 The photo is a task of its own, created `PENDING` together with its scan task (§5). `POST /dock-tasks/photo` takes `taskId`, the id of that `PHOTO` task, and the file. The task must be a non-deleted `PENDING` `PHOTO` task, otherwise `404`. A task that is already `COMPLETED` is not an error and gets no second file: the call only checks the pair again, as for a scan (§3). The call does not need a barcode match first; the two tasks of a pair may be done in either order.
 
-The file is a JPEG or PNG, at most 10 MB, checked by its media type and its first bytes. The request checks the broker before it writes (`503`, nothing stored). It then writes the file under `POD_DIR` as `<photo task id>.jpg` or `.png`, completes the `PHOTO` task (`status: COMPLETED`, `completedAt` now, `performedBy` the caller, `metadata.podPath` the file path), and, when the scan task of the pair is also `COMPLETED`, creates the next pair and publishes `dock.item.handled` (§3). `POD_DIR` defaults to `uploads/pod` under `backend/` and is not committed. There is no object store. The file is removed if the update fails. There is no skip.
+The file is a JPEG or PNG, at most 10 MB, checked by its media type and its first bytes. The request checks the broker before it writes (`503`, nothing stored). It then writes the file under `POD_DIR` as `<locationId>/<yyyy-MM>/<dd>/<photo task id>.jpg` or `.png`, where the folders are the dock of the task and the UTC day of `completedAt`, completes the `PHOTO` task (`status: COMPLETED`, `completedAt` now, `performedBy` the caller, `metadata.podPath` the file path), and, when the scan task of the pair is also `COMPLETED`, creates the next pair and publishes `dock.item.handled` (§3). `POD_DIR` defaults to `uploads/pod` under `backend/` and is not committed. There is no object store. The file is removed if the update fails. There is no skip.
+
+`GET /dock-tasks/:id/photo` returns the stored picture of a `COMPLETED` `PHOTO` task, with its `image/jpeg` or `image/png` type. `SYS_ADMIN` and `ADMIN` see every photo. A `DOCK_MANAGER` or `DOCK_OPERATOR` sees the photos of their own docks only (`403` otherwise). An unknown task, a task that is not a `PHOTO`, a task that is not `COMPLETED`, a missing file, or a `podPath` outside `POD_DIR` is `404`. On the dock page the Photo tile of an item whose photo is taken opens this picture for every role that may open the page; the tile of an item whose photo is due still opens the camera.
 
 Until the scan task of the pair is also `COMPLETED`, the item is unchanged, no next pair exists, and nothing is published.
 
@@ -292,8 +295,7 @@ Statuses are computed, never marked. Every change of a Shipment, Route or RouteS
 | Condition | Leg status |
 | --- | --- |
 | Rows exist and every item of the leg is `EXCEPTION` | `EXCEPTION` |
-| Every item that is not `EXCEPTION` has reached the destination, and the destination point is a `DROPOFF` | `DELIVERED` |
-| Every item that is not `EXCEPTION` has reached the destination, otherwise | `AT_DOCK` |
+| Every item that is not `EXCEPTION` has reached the destination (a dock or the store) | `COMPLETED` |
 | Any item that is not `EXCEPTION` is `IN_TRANSIT` on this leg | `IN_TRANSIT` |
 | Otherwise | `CREATED` |
 
@@ -304,12 +306,12 @@ The root is one status for the whole booking:
 | Condition, first match wins | Root status |
 | --- | --- |
 | Any item is `EXCEPTION` | `EXCEPTION` |
-| The last leg is `DELIVERED` | `DELIVERED` |
+| The last leg is `COMPLETED` | `COMPLETED` |
 | Any leg is `IN_TRANSIT` | `IN_TRANSIT` |
-| Any leg is `AT_DOCK` | `AT_DOCK` |
+| Any other leg is `COMPLETED` | `AT_DOCK` |
 | Otherwise | `CREATED` |
 
-A booking can therefore be `EXCEPTION` while some of its items are still moving or already `DELIVERED`. The item rows are what show which packages continued. The root status is the signal that the booking needs attention.
+A booking can therefore be `EXCEPTION` while some of its items are still moving or already `DELIVERED` (an item's status). The item rows are what show which packages continued. The root status is the signal that the booking needs attention.
 
 **Root points** are computed from the same positions. Root point 0 (the pickup) follows "left" (position above 0). Root point p, from 1 on, follows "reached" (position at least p). A point is `PENDING` when no active item qualifies, `PROCESSING` when some do, and `COMPLETED` when all do. `actualWindow.from` is set the first time a point leaves `PENDING`, and `actualWindow.to` when it becomes `COMPLETED`.
 
@@ -335,14 +337,14 @@ One booking, two boxes, different provinces, each leg on its own route. Both box
 | Booked | `CREATED` at store A | `CREATED` at store A | Three routes, one per leg, all `PLANNED` | All `CREATED` | `CREATED` |
 | Confirm pickup | `IN_TRANSIT` on leg 1 | `IN_TRANSIT` on leg 1 | Leg 1 route `IN_PROGRESS`, `PICKUP` stop at the store `COMPLETED` | Leg 1 `IN_TRANSIT` | `IN_TRANSIT` |
 | Scan in box 1 at A' | `AT_DOCK` at A' | still `IN_TRANSIT` | `DROPOFF` stop at A' `PROCESSING` | Leg 1 stays `IN_TRANSIT` | `IN_TRANSIT` |
-| Scan in box 2 at A' | `AT_DOCK` at A' | `AT_DOCK` at A' | `DROPOFF` stop at A' `COMPLETED`, leg 1 route `COMPLETED` | Leg 1 `AT_DOCK` | `AT_DOCK` |
+| Scan in box 2 at A' | `AT_DOCK` at A' | `AT_DOCK` at A' | `DROPOFF` stop at A' `COMPLETED`, leg 1 route `COMPLETED` | Leg 1 `COMPLETED` | `AT_DOCK` |
 | Scan out box 1 at A' | `IN_TRANSIT` on leg 2 | `AT_DOCK` at A', outbound pair still `PENDING` | Leg 2 route `IN_PROGRESS`, `PICKUP` stop at A' `PROCESSING`. No leg can join it any more. | Leg 2 `IN_TRANSIT` | `IN_TRANSIT` |
 | Mark box 2 missing | unchanged | `EXCEPTION`, still last seen at A' | `PICKUP` stop at A' `COMPLETED` because every expected item is now handled. Box 2 is no longer expected. | Leg 2 stays `IN_TRANSIT` | `EXCEPTION` |
-| Scan in box 1 at B' | `AT_DOCK` at B' | `EXCEPTION` | `DROPOFF` stop at B' `COMPLETED`, leg 2 route `COMPLETED` | Leg 2 `AT_DOCK` | `EXCEPTION` |
+| Scan in box 1 at B' | `AT_DOCK` at B' | `EXCEPTION` | `DROPOFF` stop at B' `COMPLETED`, leg 2 route `COMPLETED` | Leg 2 `COMPLETED` | `EXCEPTION` |
 | Scan out box 1 at B' | `IN_TRANSIT` on leg 3 | `EXCEPTION` | Leg 3 route `IN_PROGRESS`, `PICKUP` stop at B' `COMPLETED` | Leg 3 `IN_TRANSIT` | `EXCEPTION` |
-| Confirm delivery | `DELIVERED` at store B | `EXCEPTION` | `DROPOFF` stop at the store `COMPLETED`, leg 3 route `COMPLETED` | Leg 3 `DELIVERED` | `EXCEPTION` |
+| Confirm delivery | `DELIVERED` at store B | `EXCEPTION` | `DROPOFF` stop at the store `COMPLETED`, leg 3 route `COMPLETED` | Leg 3 `COMPLETED` | `EXCEPTION` |
 
-If box 2 had also been delivered, the root at the last row would be `DELIVERED`.
+If box 2 had also been delivered, the root at the last row would be `COMPLETED`.
 
 If box 2 is found again at A' before the row "Scan out box 1 at A'" (§4.8), it becomes `AT_DOCK` at A' again, a new scan-out pair and photo pair is created for it on the leg 2 route, and the root leaves `EXCEPTION` when no other item is `EXCEPTION`.
 
@@ -434,6 +436,7 @@ The backend implements this flow. Each endpoint requires a token (`401` without 
 | `POST /dock-tasks/photo` | `SYS_ADMIN`, `DOCK_OPERATOR` | multipart: `taskId` (the `PHOTO` task), file `photo` | `dock.item.handled` when the scan task of the pair is already `COMPLETED` |
 | `POST /dock-tasks/missing` | `SYS_ADMIN`, `DOCK_MANAGER`, `DOCK_OPERATOR` | `{ routeId, locationId, itemId, note }` | `dock.item.handled` (`MISSING`) |
 | `POST /dock-tasks/found` | `SYS_ADMIN`, `DOCK_MANAGER`, `DOCK_OPERATOR` | `{ routeId, locationId, itemId, note? }` | `dock.item.handled` (`FOUND`) |
+| `GET /dock-tasks/:id/photo` | `SYS_ADMIN`, `ADMIN`, `DOCK_MANAGER`, `DOCK_OPERATOR` (own docks) | none; returns the image file of a `COMPLETED` `PHOTO` task, `404` if none |
 | `GET /dock-tasks/history?itemId=` | `SYS_ADMIN`, `ADMIN`, `DOCK_MANAGER`, `DOCK_OPERATOR` | none; returns the item, its legs, and its events (§12) | none |
 | `GET /dock-tasks?locationId=&routeId=` | `SYS_ADMIN`, `ADMIN`, `DOCK_MANAGER`, `DOCK_OPERATOR` | none; returns every task of the route at that Location, `PENDING` and `COMPLETED`, oldest first. There is no `status` parameter (`400` if sent). | none |
 
@@ -458,7 +461,7 @@ Assign answers `200` with `{ barcode }`. Confirm, scan, photo, missing, and foun
 - `ItemsService.applyHandled` sets the item as in §4.7.
 - `RoutesService.applyHandled(event, progress)` sets the stop of the event and the route as in §6, from `progress` (built by the consumer from the DockTasks) and the items' `EXCEPTION` state read through `ItemsService`. It writes no row mark. The stops and the route are saved in one `route.save()`.
 - `ShipmentStatusService.apply` recomputes every leg of the route `routeId` and the roots of those legs from the items only (read through `ItemsService`), using the item path position of §6. It does not read the route's stops or rows.
-- The root follows the table in §6 with one reading of "forward": `IN_TRANSIT` and `AT_DOCK` alternate hop by hop, while `DELIVERED` is never left, `CREATED` is never returned to, and the root leaves `EXCEPTION` only when its last `EXCEPTION` item is found again (§4.8). Each change is logged by the status-log helper.
+- The root follows the table in §6 with one reading of "forward": `IN_TRANSIT` and `AT_DOCK` alternate hop by hop, while `COMPLETED` is never left, `CREATED` is never returned to, and the root leaves `EXCEPTION` only when its last `EXCEPTION` item is found again (§4.8). Each change is logged by the status-log helper.
 - A message that names an item, a leg, or a route that is not on the route fails the consumer. It goes through the retry and the dead-letter path of §8.
 
 ## 12. Dock desk

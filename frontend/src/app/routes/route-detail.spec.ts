@@ -1,6 +1,7 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { provideRouter } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import { environment } from '../../environments/environment';
@@ -9,6 +10,7 @@ import { SESSION_STORAGE_KEY } from '../auth/session';
 import { signInAs } from '../auth/test-session';
 import { RouteDetail } from './route-detail';
 import { RouteList } from './route-list';
+import { StopOrderEditor } from './stop-order-editor';
 
 const ROUTE_ID = '01ROUTE00000000000000000000';
 const FROM = '01FROM0000000000000000000000';
@@ -180,7 +182,8 @@ describe('RouteDetail', () => {
 
     expect(text).toContain('R-0001-1126');
     expect(text).toContain('Nguyen Van Tai');
-    expect(text).toContain('planned');
+    // The history is behind an icon: not in the text until it is pressed.
+    expect(text).not.toContain('planned');
     expect(text).toContain('S-0002-1126 leaves before the previous hop arrives');
     const cards = [...root(harness).querySelectorAll('section.card h2')].map((heading) =>
       heading.textContent?.replace(/\s+/g, ' ').trim(),
@@ -199,6 +202,22 @@ describe('RouteDetail', () => {
     expect(text).toContain('BC-1');
   });
 
+  it('shows the history of the route and of a stop only from their clock icons', async () => {
+    signIn('DOCK_MANAGER');
+    const harness = await open();
+    const element = root(harness);
+    expect(element.querySelector('.seq-pop')).toBeNull();
+    (element.querySelector('h1 button[aria-label="Status history"]') as HTMLButtonElement).click();
+    harness.detectChanges();
+    expect(element.querySelector('h1 .seq-pop')?.textContent).toContain('planned');
+    element.querySelector('dl')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    harness.detectChanges();
+    expect(element.querySelector('.seq-pop')).toBeNull();
+    expect(
+      element.querySelectorAll('section.card h2 button[aria-label="Status history"]').length,
+    ).toBe(2);
+  });
+
   it('has no scan-in or scan-out link: the dock staff open the dock work page themselves', async () => {
     signIn('ADMIN');
     const harness = await open();
@@ -214,7 +233,7 @@ describe('RouteDetail', () => {
       const harness = await open({ twoLegs: true });
       const element = root(harness);
       expect(namedButton(element, 'Add shipments')).toBeTruthy();
-      expect(element.querySelector('button[aria-label="Move stop 1 up"]')).toBeTruthy();
+      expect(element.querySelector('button[aria-label="Edit stop order"]')).toBeTruthy();
       expect(element.querySelector('button[aria-label="Remove S-0002-1126"]')).toBeTruthy();
       expect(namedButton(element, 'Mark failed')).toBeTruthy();
     });
@@ -224,7 +243,7 @@ describe('RouteDetail', () => {
       const harness = await open({ status: 'IN_PROGRESS' });
       const element = root(harness);
       expect(namedButton(element, 'Add shipments')).toBeUndefined();
-      expect(element.querySelector('button[aria-label^="Move stop"]')).toBeNull();
+      expect(element.querySelector('button[aria-label="Edit stop order"]')).toBeNull();
       expect(element.querySelector('button[aria-label^="Remove"]')).toBeNull();
       expect(namedButton(element, 'Mark failed')).toBeTruthy();
     });
@@ -310,20 +329,27 @@ describe('RouteDetail', () => {
   });
 
   describe('reordering and removing', () => {
-    it('sends the whole new stop order when a stop moves down, and disables the ends', async () => {
+    /** Opens the stop order editor, drags the first stop to the second place, and presses Save. */
+    async function dragFirstDown(harness: RouterTestingHarness): Promise<void> {
+      (
+        root(harness).querySelector('button[aria-label="Edit stop order"]') as HTMLButtonElement
+      ).click();
+      harness.detectChanges();
+      const editor = harness.fixture.debugElement.query(By.directive(StopOrderEditor))
+        .componentInstance as {
+        drop: (event: { previousIndex: number; currentIndex: number }) => void;
+      };
+      editor.drop({ previousIndex: 0, currentIndex: 1 });
+      harness.detectChanges();
+      (
+        root(harness).querySelector('.stop-order button[aria-label="Save"]') as HTMLButtonElement
+      ).click();
+    }
+
+    it('sends the whole new stop order once a stop is dragged and Save is pressed', async () => {
       signIn('DOCK_MANAGER');
       const harness = await open();
-      const element = root(harness);
-      expect(
-        (element.querySelector('button[aria-label="Move stop 1 up"]') as HTMLButtonElement)
-          .disabled,
-      ).toBe(true);
-      expect(
-        (element.querySelector('button[aria-label="Move stop 2 down"]') as HTMLButtonElement)
-          .disabled,
-      ).toBe(true);
-
-      (element.querySelector('button[aria-label="Move stop 1 down"]') as HTMLButtonElement).click();
+      await dragFirstDown(harness);
       const put = http.expectOne({ method: 'PUT', url: routeUrl });
       expect(put.request.body).toEqual({
         stopOrder: [
@@ -334,14 +360,28 @@ describe('RouteDetail', () => {
       put.flush(view());
       http.expectOne({ method: 'GET', url: routeUrl }).flush(view());
       await settle(harness);
+      expect(root(harness).querySelector('.stop-order')).toBeNull();
     });
 
-    it('shows the message of a rejected order', async () => {
+    it('sends nothing when the order is not changed', async () => {
       signIn('DOCK_MANAGER');
       const harness = await open();
       (
-        root(harness).querySelector('button[aria-label="Move stop 1 down"]') as HTMLButtonElement
+        root(harness).querySelector('button[aria-label="Edit stop order"]') as HTMLButtonElement
       ).click();
+      harness.detectChanges();
+      (
+        root(harness).querySelector('.stop-order button[aria-label="Save"]') as HTMLButtonElement
+      ).click();
+      harness.detectChanges();
+      http.expectNone({ method: 'PUT', url: routeUrl });
+      expect(root(harness).querySelector('.stop-order')).toBeNull();
+    });
+
+    it('shows the message of a rejected order, and keeps the editor open', async () => {
+      signIn('DOCK_MANAGER');
+      const harness = await open();
+      await dragFirstDown(harness);
       http
         .expectOne({ method: 'PUT', url: routeUrl })
         .flush(
@@ -352,6 +392,7 @@ describe('RouteDetail', () => {
       expect(root(harness).textContent).toContain(
         '400: S-0002-1126 would be dropped off before it is picked up',
       );
+      expect(root(harness).querySelector('.stop-order')).not.toBeNull();
     });
 
     it('removes a leg with removeShipmentIds and reloads the route', async () => {

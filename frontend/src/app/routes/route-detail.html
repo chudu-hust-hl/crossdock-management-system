@@ -10,16 +10,9 @@
   @let route = view.route;
   <h1>
     {{ route.routeNumber }}
+    <app-status-history [log]="route.statusChangeLog" />
     <span class="status" [attr.data-status]="route.status">{{ route.status }}</span>
   </h1>
-
-  <p class="status-log">
-    @for (line of logLines(route.statusChangeLog); track $index) {
-      <span class="log-line"
-        >{{ line.status }} <span class="sub">{{ whenLabel(line.when) }}</span></span
-      >
-    }
-  </p>
 
   <dl class="fields">
     <dt>Driver</dt>
@@ -72,17 +65,39 @@
     </section>
   }
 
+  @if (canEdit(view)) {
+    <h2 class="path-head">
+      Stops
+      @if (!ordering()) {
+        <button
+          type="button"
+          class="icon inline-icon"
+          aria-label="Edit stop order"
+          title="Edit stop order"
+          (click)="ordering.set(true)"
+        >
+          <nz-icon nzType="edit" />
+        </button>
+      }
+    </h2>
+    @if (ordering()) {
+      <app-stop-order-editor
+        [stops]="stops(view)"
+        [locations]="view.locations"
+        [saving]="saving()"
+        (saved)="saveOrder(view, $event)"
+        (closed)="ordering.set(false)"
+      />
+    }
+  }
+
   <div class="stops">
-    @for (
-      stop of stops(view);
-      track stop.type + stop.locationId;
-      let index = $index;
-      let last = $last
-    ) {
+    @for (stop of stops(view); track stop.type + stop.locationId) {
       @let location = locationOf(view, stop.locationId);
       <section class="card">
         <h2>
           Stop {{ stop.sequence }} · {{ stop.type }}
+          <app-status-history [log]="stop.statusChangeLog" />
           <span class="status" [attr.data-status]="stop.status">{{ stop.status }}</span>
         </h2>
         <dl class="fields">
@@ -98,13 +113,6 @@
           <dt>Appointment</dt>
           <dd>{{ windowLabel(stop.appointment) }}</dd>
         </dl>
-        <p class="status-log">
-          @for (line of logLines(stop.statusChangeLog); track $index) {
-            <span class="log-line"
-              >{{ line.status }} <span class="sub">{{ whenLabel(line.when) }}</span></span
-            >
-          }
-        </p>
         @let rows = shipmentsAt(view, stop);
         @if (rows.length === 0) {
           <p class="muted">No shipments.</p>
@@ -136,26 +144,8 @@
             }
           </ul>
         }
-        @if (canEdit(view) || canConfirm(view, stop) || canFail(view, stop)) {
+        @if (canConfirm(view, stop) || canFail(view, stop)) {
           <div class="stop-tools">
-            @if (canEdit(view)) {
-              <button
-                type="button"
-                [disabled]="saving() || index === 0"
-                [attr.aria-label]="'Move stop ' + stop.sequence + ' up'"
-                (click)="move(view, index, -1)"
-              >
-                ↑
-              </button>
-              <button
-                type="button"
-                [disabled]="saving() || last"
-                [attr.aria-label]="'Move stop ' + stop.sequence + ' down'"
-                (click)="move(view, index, 1)"
-              >
-                ↓
-              </button>
-            }
             @if (canConfirm(view, stop)) {
               <button
                 type="button"

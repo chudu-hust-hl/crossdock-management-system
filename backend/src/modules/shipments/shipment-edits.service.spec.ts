@@ -132,7 +132,7 @@ describe('ShipmentEditsService checks before writing', () => {
   it.each([
     ShipmentStatus.IN_TRANSIT,
     ShipmentStatus.CANCELLED,
-    ShipmentStatus.DELIVERED,
+    ShipmentStatus.COMPLETED,
   ])(
     'answers 409 for every kind of change when the booking is %s',
     async (status) => {

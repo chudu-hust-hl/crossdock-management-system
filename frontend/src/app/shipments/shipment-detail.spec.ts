@@ -1,5 +1,6 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { ApplicationRef } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
@@ -134,6 +135,7 @@ function view(status: 'CREATED' | 'IN_TRANSIT' = 'CREATED'): ShipmentView {
         updatedAt: '',
       },
     ],
+    lockedPoints: 1,
     routes: [
       {
         id: 'ROUTE',
@@ -202,6 +204,62 @@ describe('ShipmentDetail', () => {
     expect(links).toContainEqual(['R-0001-1126', '/routes/ROUTE']);
     expect(links).toContainEqual(['Store A', '/locations/STORE_A']);
     expect(links).toContainEqual(['Dock A', '/locations/DOCK_A']);
+  });
+
+  it('draws the path as one connected row, and opens the history of a leg from its block', async () => {
+    const harness = await RouterTestingHarness.create();
+    await harness.navigateByUrl('/shipments/ROOT');
+    const base = view();
+    const [pickup, dropoff] = base.shipment.deliveryInfos;
+    http.expectOne(`${API}/shipments/ROOT`).flush({
+      ...base,
+      shipment: {
+        ...base.shipment,
+        deliveryInfos: [
+          pickup,
+          { ...pickup, sequence: 2, locationId: 'DOCK_A', type: 'TRANSIT' as const },
+          { ...dropoff, sequence: 3 },
+        ],
+      },
+    });
+    await harness.fixture.whenStable();
+    harness.detectChanges();
+    const root = harness.routeNativeElement as HTMLElement;
+    const row = root.querySelector('.sequence') as HTMLElement;
+    // The boxes are not links.
+    expect(row.querySelectorAll('.seq-stop').length).toBe(3);
+    expect(row.querySelector('a')).toBeNull();
+    // Only the first hop (STORE_A to DOCK_A) has a leg; its block shows the code and nothing else.
+    const blocks = [...row.querySelectorAll('button.seq-leg')] as HTMLButtonElement[];
+    expect(blocks.length).toBe(1);
+    expect(blocks[0].textContent?.trim()).toBe('S-0002-1126');
+    expect(blocks[0].style.getPropertyValue('--leg')).not.toBe('');
+
+    blocks[0].click();
+    harness.detectChanges();
+    const pop = root.querySelector('.seq-pop') as HTMLElement;
+    expect(pop.textContent).toContain('S-0002-1126');
+    expect(pop.textContent).toContain('in transit');
+    expect(pop.textContent).toContain('created');
+
+    // A click elsewhere closes it.
+    root.querySelector('h1')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    harness.detectChanges();
+    expect(root.querySelector('.seq-pop')).toBeNull();
+  });
+
+  it('shows the history of the booking only from the clock button, and a click elsewhere closes it', async () => {
+    const { root } = await open('CREATED');
+    expect(root.querySelector('.seq-pop')).toBeNull();
+    const clock = root.querySelector('h1 button[aria-label="Status history"]') as HTMLButtonElement;
+    clock.click();
+    const harness = TestBed.inject(ApplicationRef);
+    harness.tick();
+    const pop = root.querySelector('h1 .seq-pop') as HTMLElement;
+    expect(pop.textContent).toContain('created');
+    root.querySelector('dl')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    harness.tick();
+    expect(root.querySelector('h1 .seq-pop')).toBeNull();
   });
 
   it('saves the customer name', async () => {
@@ -275,20 +333,84 @@ describe('ShipmentDetail', () => {
 
   it('shows the edit buttons while the booking is CREATED', async () => {
     const { root } = await open('CREATED');
-    expect(root.querySelectorAll('button.icon').length).toBeGreaterThan(0);
-    expect(root.textContent).not.toContain('can no longer be edited');
+    expect(root.querySelectorAll('button[aria-label="Edit"]').length).toBeGreaterThan(0);
   });
 
   it('shows no edit button to a dock manager, even while the booking is CREATED', async () => {
     signInAs(['DOCK_MANAGER'], ['D1']);
     const { root } = await open('CREATED');
-    expect(root.querySelectorAll('button.icon').length).toBe(0);
-    expect(root.textContent).not.toContain('can no longer be edited');
+    expect(root.querySelectorAll('button[aria-label="Edit"]').length).toBe(0);
   });
 
-  it('hides every edit button once the booking is no longer CREATED, and says why', async () => {
+  it('adds a cross-dock to the path, and sends the whole ordered list on Save', async () => {
+    const { harness, root } = await open();
+    (root.querySelector('h2 button[aria-label="Edit path"]') as HTMLButtonElement).click();
+    harness.detectChanges();
+    const dockB = {
+      id: 'DOCK_B',
+      name: 'Dock B',
+      type: 'CROSS_DOCK',
+      address: { addressLine1: '1', postalCode: '1', province: 'Hanoi' },
+      status: 'ACTIVE',
+      createdAt: '',
+      updatedAt: '',
+    };
+    http
+      .expectOne((req) => req.url === `${API}/locations` && req.params.get('type') === 'CROSS_DOCK')
+      .flush({ items: [dockB], total: 1, page: 1, limit: 100 });
+    harness.detectChanges();
+
+    const select = root.querySelector('select[aria-label="Add a cross-dock"]') as HTMLSelectElement;
+    select.value = 'DOCK_B';
+    select.dispatchEvent(new Event('change'));
+    harness.detectChanges();
+    expect(root.querySelector('.path-editor')?.textContent).toContain('Dock B');
+
+    (root.querySelector('.path-editor button[aria-label="Save"]') as HTMLButtonElement).click();
+    const request = http.expectOne(`${API}/shipments/ROOT/path`);
+    expect(request.request.method).toBe('PUT');
+    expect(request.request.body).toEqual({ dockLocationIds: ['DOCK_B'] });
+    request.flush(view());
+    http.expectOne(`${API}/shipments/ROOT`).flush(view());
+  });
+
+  it('shows a dock that a started leg reaches, but cannot be moved or removed', async () => {
+    const harness = await RouterTestingHarness.create();
+    await harness.navigateByUrl('/shipments/ROOT');
+    const base = view();
+    const [pickup, dropoff] = base.shipment.deliveryInfos;
+    const withDock = {
+      ...base,
+      lockedPoints: 2,
+      shipment: {
+        ...base.shipment,
+        deliveryInfos: [
+          pickup,
+          { ...pickup, sequence: 2, locationId: 'DOCK_A', type: 'TRANSIT' as const },
+          { ...dropoff, sequence: 3 },
+        ],
+      },
+    };
+    http.expectOne(`${API}/shipments/ROOT`).flush(withDock);
+    await harness.fixture.whenStable();
+    harness.detectChanges();
+    const root = harness.routeNativeElement as HTMLElement;
+    (root.querySelector('h2 button[aria-label="Edit path"]') as HTMLButtonElement).click();
+    harness.detectChanges();
+    http
+      .expectOne((req) => req.url === `${API}/locations`)
+      .flush({ items: [], total: 0, page: 1, limit: 100 });
+    harness.detectChanges();
+
+    const editor = root.querySelector('.path-editor') as HTMLElement;
+    expect(editor.textContent).toContain('Dock A');
+    expect(editor.textContent).toContain('Started, cannot change');
+    expect(editor.querySelector('[aria-label="Remove"]')).toBeNull();
+    expect(editor.querySelector('[aria-label="Drag to move"]')).toBeNull();
+  });
+
+  it('hides every edit button once the booking is no longer CREATED', async () => {
     const { root } = await open('IN_TRANSIT');
-    expect(root.querySelectorAll('button.icon').length).toBe(0);
-    expect(root.textContent).toContain('This booking can no longer be edited');
+    expect(root.querySelectorAll('button[aria-label="Edit"]').length).toBe(0);
   });
 });

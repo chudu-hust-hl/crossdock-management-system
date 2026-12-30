@@ -121,6 +121,58 @@ export class RoutesService {
     }
   }
 
+  /**
+   * The legs among these that have started, so that their place in the path is fixed: the
+   * leg left `CREATED`, or it already has a dock task (even a waiting one), or its route is
+   * no longer `PLANNED`.
+   */
+  async startedLegIds(
+    legs: readonly Pick<Shipment, 'id' | 'status'>[],
+  ): Promise<Set<string>> {
+    const ids = legs.map((leg) => leg.id);
+    const started = new Set(
+      legs
+        .filter((leg) => leg.status !== ShipmentStatus.CREATED)
+        .map((leg) => leg.id),
+    );
+    if (ids.length === 0) {
+      return started;
+    }
+    const tasked = await this.dockTaskModel
+      .distinct('shipmentId', { shipmentId: { $in: ids }, deletedAt: null })
+      .exec();
+    tasked.forEach((id: string) => started.add(id));
+    const running = await this.routeModel
+      .find({
+        shipmentIds: { $in: ids },
+        status: { $ne: RouteStatus.PLANNED },
+        deletedAt: null,
+      })
+      .lean<Route[]>()
+      .exec();
+    for (const route of running) {
+      route.shipmentIds
+        .filter((id) => ids.includes(id))
+        .forEach((id) => started.add(id));
+    }
+    return started;
+  }
+
+  /**
+   * Takes legs off their routes, because the booking's path changed and the legs go. A
+   * stop left without a leg goes, and a route left without a leg is soft-deleted.
+   */
+  async dropLegs(legIds: string[]): Promise<void> {
+    if (legIds.length === 0) {
+      return;
+    }
+    const sources = await this.routeModel.find({
+      shipmentIds: { $in: legIds },
+      deletedAt: null,
+    });
+    await this.detachFromSources(sources, new Set(legIds), new Date());
+  }
+
   /** Non-deleted routes that carry at least one of these child shipments, oldest first. */
   async findForShipments(shipmentIds: string[]): Promise<Route[]> {
     if (shipmentIds.length === 0) {

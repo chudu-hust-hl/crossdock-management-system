@@ -321,6 +321,17 @@ There is no candidate list: the caller types the shipment codes.
 
 **Listing routes.** `GET /routes` filters by `status` and, for the routes with a stop at one Location, by `stopLocationId` and an optional `stopType` (`PICKUP` or `DROPOFF`). An unknown location gives an empty page. Each route in the list shows its stops in `sequence` order with their status and pending task count ([`scanning-flows.md` §12](./scanning-flows.md#12-dock-desk)).
 
+### 5.1 Setting the cross-docks by hand
+
+The automatic hubs above are only a starting point, and a booking whose routing stopped (§5) has no path at all. An `ADMIN` or `SYS_ADMIN` can set the cross-docks of any booking with `PUT /shipments/:id/path`, body `{ dockLocationIds: string[] }`: the full ordered list of the docks between the two stores. The booking is not routed again by itself afterwards.
+
+- **The ends stay stores.** The pickup point and the drop-off point of the root are never changed, and a dock can never be first or last. Every other point is a `TRANSIT` point at an `ACTIVE` `CROSS_DOCK` Location (`404` for an unknown Location, `409` for any other type or an inactive one). At most 8 docks, none twice (`400`). The caller may reorder, add and remove freely.
+- **One leg per hop.** The root's `deliveryInfos` are rewritten with `sequence` `1..n`. A leg (child shipment) that still matches a hop (same two locations) is kept. Every other leg of the booking leaves its route (§5, the same cleanup as when a leg moves: a stop left without a leg goes, a route left without a leg is soft-deleted) and is soft-deleted. Each missing hop gets a new child shipment (`code`, `parentId`, `itemIds` copied from the root) and a route of its own, exactly as at booking. An empty list removes every dock: the booking has no legs and no routes, as after a routing miss.
+- **What cannot change.** A leg has **started** when it is no longer `CREATED`, or it has any non-deleted dock task (a waiting one counts), or its route is no longer `PLANNED`. The path up to the end of the last started leg is fixed: the first points of the new path must equal the old ones (`409` otherwise). The docks after that point can be added, moved or removed. So a booking whose first leg is on its way can still change what comes after the dock it has reached, but not insert a dock before it.
+- **Status.** A `COMPLETED` or `CANCELLED` booking is `409`. The new points have status `PENDING`; points of the fixed part and the two stores keep their status and actual window. No status changes, so no status log entry. Nothing is written when a check fails. The writes (root path, stale legs and their routes, new legs and routes) are not in a transaction; sending the same request again repairs a failure part-way.
+- **The view.** `GET /shipments/:id` and the answer of this `PUT` carry `lockedPoints`: the number of points at the start of the root path that cannot change (at least 1, the pickup store).
+- **Screen.** The **Path** heading of the booking page has an edit button for `ADMIN` and `SYS_ADMIN`. It opens an editor under the path that lists it: the two stores fixed, the docks with a remove button, and a dropdown of the other `ACTIVE` cross-docks. Choosing one adds it before the drop-off; each dock that can still change has a drag handle (mouse or touch) to drag it into place, never before a dock that a started leg already reaches, and a remove button. Then Save or Cancel. A dock that a started leg already reaches is shown as "Started, cannot change" without buttons. Nothing is sent before Save.
+
 ## 6. Location API
 
 Implemented in `backend/src/modules/locations/` (`LocationsController`, `LocationsService`).
@@ -434,7 +445,7 @@ No route item row is written: a route row holds no item data and the routes read
 
 The writes are not in a transaction (the local MongoDB is standalone). A failure part-way leaves the earlier writes in place, and the same `PUT` can be sent again.
 
-No other `PUT` exists on shipments. Items are not added to or removed from a booking.
+The only other `PUT` on shipments is `PUT /shipments/:id/path`, which sets the cross-docks of the booking (§5.1). Items are not added to or removed from a booking.
 
 ## 8. Auth and User API
 

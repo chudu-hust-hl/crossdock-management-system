@@ -471,9 +471,41 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
       type: 'PHOTO',
       status: 'COMPLETED',
       performedBy: operatorId,
-      metadata: { podPath: join(POD_DIR, `${in1.photo.id}.jpg`) },
+      metadata: { podPath: expect.stringContaining(in1.photo.id) as string },
     });
-    expect(existsSync(join(POD_DIR, `${in1.photo.id}.jpg`))).toBe(true);
+    // The file lies in <POD_DIR>/<locationId>/<yyyy-MM>/<dd>/ of the UTC day it was taken.
+    const photoTask = await dockTaskModel.findOne({ id: in1.photo.id }).lean();
+    const takenAt = (photoTask?.completedAt as Date).toISOString();
+    const podPath = (photoTask?.metadata as { podPath: string }).podPath;
+    expect(podPath).toBe(
+      join(
+        POD_DIR,
+        hanoiDockId,
+        takenAt.slice(0, 7),
+        takenAt.slice(8, 10),
+        `${in1.photo.id}.jpg`,
+      ),
+    );
+    expect(existsSync(podPath)).toBe(true);
+
+    // The photo can be viewed again; a task without a photo and an unknown task cannot.
+    const viewed = await request(app.getHttpServer())
+      .get(`/dock-tasks/${in1.photo.id}/photo`)
+      .set('Authorization', bearer(operatorToken))
+      .expect(200);
+    expect(viewed.headers['content-type']).toContain('image/jpeg');
+    expect((viewed.body as Buffer).equals(PHOTO)).toBe(true);
+    await request(app.getHttpServer())
+      .get(`/dock-tasks/${in1.scan.id}/photo`)
+      .set('Authorization', bearer(operatorToken))
+      .expect(404);
+    await request(app.getHttpServer())
+      .get(`/dock-tasks/${generateUlid()}/photo`)
+      .set('Authorization', bearer(operatorToken))
+      .expect(404);
+    await request(app.getHttpServer())
+      .get(`/dock-tasks/${in1.photo.id}/photo`)
+      .expect(401);
     // The request that completed the pair created the next pair and published once.
     expect(stored.pendingTasks.map((task) => task.type).sort()).toEqual([
       'PHOTO',
@@ -515,7 +547,7 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     );
     expect((await itemNow(b.box2)).status).toBe('AT_DOCK');
     expect((await routeNow(b.pickupRoute.id)).status).toBe('COMPLETED');
-    expect((await shipmentNow(b.legs.leg1)).status).toBe('AT_DOCK');
+    expect((await shipmentNow(b.legs.leg1)).status).toBe('COMPLETED');
     expect((await shipmentNow(b.root.id)).status).toBe('AT_DOCK');
     // Every status change left one entry, in order, with no repeat.
     const pickedRoute = await routeNow(b.pickupRoute.id);
@@ -531,7 +563,7 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     expect(logKeys(await shipmentNow(b.legs.leg1))).toEqual([
       'created',
       'inTransit',
-      'atDock',
+      'completed',
     ]);
     expect(logKeys(await shipmentNow(b.root.id))).toEqual([
       'created',
@@ -618,7 +650,7 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
       'PENDING', // store B
     ]);
     const leg2 = await shipmentNow(b.legs.leg2);
-    expect(leg2.status).toBe('AT_DOCK');
+    expect(leg2.status).toBe('COMPLETED');
     expect(leg2.deliveryInfos.map((point) => point.status)).toEqual([
       'COMPLETED',
       'COMPLETED',
@@ -647,7 +679,7 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     });
     expect(await itemNow(b.box1)).not.toHaveProperty('currentLegId');
     expect((await routeNow(b.dropoffRoute.id)).status).toBe('COMPLETED');
-    expect((await shipmentNow(b.legs.leg3)).status).toBe('DELIVERED');
+    expect((await shipmentNow(b.legs.leg3)).status).toBe('COMPLETED');
     expect((await shipmentNow(b.root.id)).status).toBe('EXCEPTION');
 
     // Delivering again is refused: nothing is left to deliver.
@@ -824,7 +856,7 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
       (await waiting(b.box1, b.dropoffRoute.id, hcmcDockId)).sort(),
     ).toEqual(['PHOTO', 'SCAN_OUTBOUND']);
     expect((await shipmentNow(b.root.id)).status).toBe('AT_DOCK');
-    expect((await shipmentNow(b.legs.leg2)).status).toBe('AT_DOCK');
+    expect((await shipmentNow(b.legs.leg2)).status).toBe('COMPLETED');
     const missingTask = (await dockTaskModel
       .findOne({ itemId: b.box1, type: 'EXCEPTION' })
       .lean<DockTask>())!;
@@ -1417,7 +1449,7 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
     expect(
       route.stops[1].statusChangeLog.map((entry) => Object.keys(entry)[0]),
     ).toEqual(['pending', 'failed']);
-    expect((await shipmentNow(b.legs.leg1)).status).toBe('AT_DOCK');
+    expect((await shipmentNow(b.legs.leg1)).status).toBe('COMPLETED');
   }, 30_000);
 
   it('returns the history of an item: pickup, scans and photos, delivery, oldest first', async () => {
@@ -1644,7 +1676,7 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
       ['pending', 'processing', 'completed'],
     ]);
     for (const b of [b1, b2]) {
-      expect((await shipmentNow(b.legs.leg2)).status).toBe('AT_DOCK');
+      expect((await shipmentNow(b.legs.leg2)).status).toBe('COMPLETED');
       expect((await shipmentNow(b.root.id)).status).toBe('AT_DOCK');
     }
   }, 120_000);

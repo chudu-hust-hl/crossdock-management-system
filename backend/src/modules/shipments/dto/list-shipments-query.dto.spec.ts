@@ -52,7 +52,7 @@ describe('ListShipmentsQueryDto', () => {
   it.each([
     [
       { status: 'LOST' },
-      'status must be one of the following values: CREATED, IN_TRANSIT, AT_DOCK, DELIVERED, CANCELLED, EXCEPTION',
+      'status must be one of the following values: CREATED, IN_TRANSIT, AT_DOCK, COMPLETED, CANCELLED, EXCEPTION',
     ],
     [{ customerName: '' }, 'customerName should not be empty'],
     [{ limit: '1000' }, 'limit must not be greater than 100'],

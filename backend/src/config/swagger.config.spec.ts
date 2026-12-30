@@ -14,6 +14,7 @@ import { RoutesController } from '../modules/routes/routes.controller';
 import { RoutesService } from '../modules/routes/routes.service';
 import { BookingImportService } from '../modules/shipments/booking-import.service';
 import { ShipmentEditsService } from '../modules/shipments/shipment-edits.service';
+import { ShipmentPathService } from '../modules/shipments/shipment-path.service';
 import { ShipmentsController } from '../modules/shipments/shipments.controller';
 import { ShipmentsService } from '../modules/shipments/shipments.service';
 import { UsersController } from '../modules/users/users.controller';
@@ -48,6 +49,7 @@ describe('Swagger document', () => {
         { provide: RoutesService, useValue: {} },
         { provide: ShipmentsService, useValue: {} },
         { provide: ShipmentEditsService, useValue: {} },
+        { provide: ShipmentPathService, useValue: {} },
         { provide: BookingImportService, useValue: {} },
       ],
     }).compile();
@@ -72,6 +74,7 @@ describe('Swagger document', () => {
       '/dock-tasks/missing',
       '/dock-tasks/photo',
       '/dock-tasks/scan',
+      '/dock-tasks/{id}/photo',
       '/health',
       '/locations',
       '/locations/{id}',
@@ -83,6 +86,7 @@ describe('Swagger document', () => {
       '/shipments/book/imports/{id}',
       '/shipments/book/template',
       '/shipments/{id}',
+      '/shipments/{id}/path',
       '/users',
       '/users/{id}',
     ]);
@@ -155,6 +159,7 @@ describe('Swagger document', () => {
       'items',
       'children',
       'routes',
+      'lockedPoints',
     ]);
     expect(Object.keys(schema('RouteItemResponse').properties!)).toEqual([
       'itemId',
@@ -216,6 +221,7 @@ describe('Swagger document', () => {
       'GET /auth/me',
       'GET /dock-tasks',
       'GET /dock-tasks/history',
+      'GET /dock-tasks/{id}/photo',
       'GET /locations',
       'GET /locations/{id}',
       'GET /routes',
@@ -238,6 +244,7 @@ describe('Swagger document', () => {
       'POST /users',
       'PUT /routes/{id}',
       'PUT /shipments/{id}',
+      'PUT /shipments/{id}/path',
       'PUT /users/{id}',
     ]);
     // POST /auth/login also answers 401 (wrong credentials), but never 403. These reads

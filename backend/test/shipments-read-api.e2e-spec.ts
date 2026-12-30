@@ -215,7 +215,7 @@ describe('Shipments read API (integration)', () => {
       [
         'an unknown status',
         '?status=LOST',
-        'status must be one of the following values: CREATED, IN_TRANSIT, AT_DOCK, DELIVERED, CANCELLED, EXCEPTION',
+        'status must be one of the following values: CREATED, IN_TRANSIT, AT_DOCK, COMPLETED, CANCELLED, EXCEPTION',
       ],
       ['limit 0', '?limit=0', 'limit must not be less than 1'],
       [

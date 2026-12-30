@@ -109,6 +109,11 @@ export class ApiService {
     return this.http.put<ShipmentView>(this.shipmentUrl(id), body);
   }
 
+  /** Sets the cross-docks between the two stores, in order. The answer is the booking view. */
+  updateShipmentPath(id: string, dockLocationIds: string[]): Observable<ShipmentView> {
+    return this.http.put<ShipmentView>(`${this.shipmentUrl(id)}/path`, { dockLocationIds });
+  }
+
   getRoutes(query: ListQuery): Observable<Page<RouteSummary>> {
     return this.http.get<Page<RouteSummary>>(`${this.baseUrl}/routes`, {
       params: toHttpParams(query),
@@ -159,6 +164,11 @@ export class ApiService {
    */
   confirmStop(body: ConfirmStopRequest): Observable<DockActionResult> {
     return this.http.post<DockActionResult>(`${this.baseUrl}/dock-tasks/confirm`, body);
+  }
+
+  /** The stored picture of a COMPLETED PHOTO task, to look at again. */
+  photo(taskId: string): Observable<Blob> {
+    return this.http.get(`${this.baseUrl}/dock-tasks/${taskId}/photo`, { responseType: 'blob' });
   }
 
   /** Completes one PHOTO task. The item changes once its scan task is also done. */

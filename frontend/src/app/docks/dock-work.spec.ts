@@ -557,6 +557,36 @@ describe('DockWork', () => {
     expect(root(harness).textContent).toContain('1 to label');
   });
 
+  it('shows the stored photo of a finished item to a dock manager, and closes it', async () => {
+    signIn('DOCK_MANAGER');
+    const harness = await RouterTestingHarness.create();
+    await harness.navigateByUrl(`/docks/${DOCK}/routes/${ROUTE}`);
+    flushWork();
+    const done = {
+      itemId: ITEM_1,
+      itemCode: 'T-0001-1126',
+      barcode: 'BC-1',
+      status: 'COMPLETED' as const,
+    };
+    flushTasks([
+      taskRow({ ...done, id: TASK_1 }),
+      taskRow({ ...done, id: PHOTO_1, type: 'PHOTO' }),
+    ]);
+    await settle(harness);
+
+    expect(tile(harness, 'Photo T-0001-1126')?.disabled).toBe(false);
+    tile(harness, 'Photo T-0001-1126')?.click();
+    const request = http.expectOne(`${API}/dock-tasks/${PHOTO_1}/photo`);
+    expect(request.request.responseType).toBe('blob');
+    request.flush(new Blob(['x'], { type: 'image/jpeg' }));
+    await settle(harness);
+
+    expect(root(harness).querySelector('img[alt="Stored photo of the item"]')).not.toBeNull();
+    button(harness, 'Close')?.click();
+    await settle(harness);
+    expect(root(harness).querySelector('img[alt="Stored photo of the item"]')).toBeNull();
+  });
+
   it('keeps the camera open for a code that is not on this route', async () => {
     const harness = await openWork('DOCK_OPERATOR');
     tile(harness, 'Scan in T-0001-1126')?.click();

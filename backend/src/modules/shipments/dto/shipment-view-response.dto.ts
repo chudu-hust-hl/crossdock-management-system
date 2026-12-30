@@ -46,6 +46,16 @@ export class ShipmentViewResponse {
     description: 'Non-deleted routes that carry at least one of the children.',
   })
   routes!: RouteResponse[];
+
+  @ApiProperty({
+    description:
+      'How many points at the start of the root `deliveryInfos` can no longer change: ' +
+      'up to the end of the last leg that has started. The first point (the pickup store) ' +
+      'is always fixed, so the value is at least 1. Docks can be added, moved or removed ' +
+      'only after these points (`PUT /shipments/:id/path`).',
+    example: 1,
+  })
+  lockedPoints!: number;
 }
 
 /** The documents a booking view is built from, already in display order. */
@@ -55,6 +65,7 @@ export interface ShipmentView {
   items: Item[];
   children: Shipment[];
   routes: Route[];
+  lockedPoints: number;
 }
 
 export function toShipmentViewResponse(
@@ -67,6 +78,7 @@ export function toShipmentViewResponse(
     items: view.items.map(toItemResponse),
     children: view.children.map(toShipmentResponse),
     // Only the rows of this booking's legs: a shared route also carries other bookings.
+    lockedPoints: view.lockedPoints,
     routes: view.routes.map((route) =>
       toRouteResponse(
         {

@@ -2,7 +2,7 @@ import { DatePipe, DecimalPipe, formatDate } from '@angular/common';
 import { Component, computed, DestroyRef, inject, signal } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, RouterLink } from '@angular/router';
-import { EditOutline } from '@ant-design/icons-angular/icons';
+import { CheckOutline, CloseOutline, EditOutline } from '@ant-design/icons-angular/icons';
 import { NzIconDirective, provideNzIconsPatch } from 'ng-zorro-antd/icon';
 import { BehaviorSubject, combineLatest, finalize, Observable, switchMap } from 'rxjs';
 import {
@@ -24,6 +24,9 @@ import { load, LOADING } from '../api/load-state';
 import { logLines, whenLabel } from '../shared/status-log';
 import { windowLabel } from '../shared/time-window';
 import { ItemLink } from '../items/item-modal';
+import { PathEditor } from './path-editor';
+import { StatusHistory } from '../shared/status-history';
+import { PathSequence } from './path-sequence';
 
 type StoreEnd = 'pickup' | 'dropoff';
 
@@ -36,8 +39,17 @@ const LOCAL_INPUT_FORMAT = "yyyy-MM-dd'T'HH:mm";
 
 @Component({
   selector: 'app-shipment-detail',
-  imports: [ItemLink, RouterLink, DatePipe, DecimalPipe, NzIconDirective],
-  providers: [provideNzIconsPatch([EditOutline])],
+  imports: [
+    ItemLink,
+    PathEditor,
+    PathSequence,
+    StatusHistory,
+    RouterLink,
+    DatePipe,
+    DecimalPipe,
+    NzIconDirective,
+  ],
+  providers: [provideNzIconsPatch([CheckOutline, CloseOutline, EditOutline])],
   templateUrl: './shipment-detail.html',
   host: { class: 'soft' },
 })
@@ -57,7 +69,6 @@ export class ShipmentDetail {
   protected readonly windowLabel = windowLabel;
   protected readonly logLines = logLines;
   protected readonly whenLabel = whenLabel;
-  protected readonly lockedTitle = 'This booking can no longer be edited';
 
   /** `GET /shipments/:id` for the ULID in the URL; again after each saved edit. */
   protected readonly state = toSignal(
@@ -68,6 +79,8 @@ export class ShipmentDetail {
   );
 
   protected readonly editor = signal<Editor | null>(null);
+  /** The cross-dock editor under the path is open. */
+  protected readonly pathEditing = signal(false);
   protected readonly saving = signal(false);
   /** The failure of the last save, shown above the open editor. */
   protected readonly editError = signal<string | null>(null);
@@ -164,6 +177,11 @@ export class ShipmentDetail {
   protected saveItem(event: SubmitEvent, shipmentId: string, itemId: string): void {
     const item = { itemId, ...itemUpdateFromForm(submittedForm(event)) };
     this.save(this.api.updateShipment(shipmentId, { items: [item] }));
+  }
+
+  /** The path was saved: show the booking again. */
+  protected reload(): void {
+    this.reloads.next();
   }
 
   private save(request: Observable<unknown>): void {

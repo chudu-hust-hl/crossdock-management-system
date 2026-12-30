@@ -1,5 +1,7 @@
 import { Component, DestroyRef, inject, signal } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
+import { EditOutline } from '@ant-design/icons-angular/icons';
+import { NzIconDirective, provideNzIconsPatch } from 'ng-zorro-antd/icon';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import {
   BehaviorSubject,
@@ -24,9 +26,10 @@ import {
 import { ApiService, errorMessage } from '../api/api.service';
 import { load, LOADING } from '../api/load-state';
 import { Session } from '../auth/session';
-import { logLines, whenLabel } from '../shared/status-log';
 import { windowLabel } from '../shared/time-window';
 import { ItemLink } from '../items/item-modal';
+import { StatusHistory } from '../shared/status-history';
+import { StopOrderEditor } from './stop-order-editor';
 
 /** Who may change a route; the same roles the API accepts. A manager only at their own docks. */
 const CAN_MANAGE: readonly UserRole[] = ['SYS_ADMIN', 'ADMIN', 'DOCK_MANAGER'];
@@ -43,7 +46,8 @@ interface SnapshotGroup {
 
 @Component({
   selector: 'app-route-detail',
-  imports: [ItemLink, RouterLink],
+  imports: [ItemLink, NzIconDirective, RouterLink, StatusHistory, StopOrderEditor],
+  providers: [provideNzIconsPatch([EditOutline])],
   templateUrl: './route-detail.html',
   host: { class: 'soft' },
 })
@@ -57,8 +61,6 @@ export class RouteDetail {
   private statusReload: Subscription | null = null;
 
   protected readonly windowLabel = windowLabel;
-  protected readonly logLines = logLines;
-  protected readonly whenLabel = whenLabel;
 
   /** `GET /routes/:id` for the ULID in the URL; again after every saved change. */
   protected readonly state = toSignal(
@@ -78,6 +80,8 @@ export class RouteDetail {
   protected readonly actionError = signal<string | null>(null);
   /** The stop whose "mark failed" waits for a second click. */
   protected readonly failing = signal<StopRef | null>(null);
+  /** The stop order editor is open. */
+  protected readonly ordering = signal(false);
   /** Adding, removing and reordering are for a PLANNED route and a dock manager or admin. */
   protected canEdit(view: RouteView): boolean {
     return view.route.status === 'PLANNED' && this.mayManage(view);
@@ -141,15 +145,9 @@ export class RouteDetail {
     return [...groups.values()];
   }
 
-  /** Swaps the stop with its neighbour and sends the whole new order. */
-  protected move(view: RouteView, index: number, step: -1 | 1): void {
-    const refs = this.stops(view).map(toRef);
-    const target = index + step;
-    if (target < 0 || target >= refs.length) {
-      return;
-    }
-    [refs[index], refs[target]] = [refs[target], refs[index]];
-    this.update(view.route.id, { stopOrder: refs });
+  /** Sends the whole new order of the stops, from the drag-and-drop editor; it closes when saved. */
+  protected saveOrder(view: RouteView, stopOrder: StopRef[]): void {
+    this.update(view.route.id, { stopOrder }, () => this.ordering.set(false));
   }
 
   protected removeLeg(view: RouteView, shipmentId: string): void {

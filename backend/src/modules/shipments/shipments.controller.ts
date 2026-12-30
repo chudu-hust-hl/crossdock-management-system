@@ -60,6 +60,8 @@ import {
   toBookingBatchResponse,
 } from './dto/booking-batch-response.dto';
 import { ShipmentEditsService } from './shipment-edits.service';
+import { ShipmentPathService } from './shipment-path.service';
+import { UpdateShipmentPathDto } from './dto/update-shipment-path.dto';
 import { ShipmentsService } from './shipments.service';
 
 /** A workbook of 200 rows is far smaller than this. */
@@ -75,6 +77,7 @@ export class ShipmentsController {
   constructor(
     private readonly shipmentsService: ShipmentsService,
     private readonly editsService: ShipmentEditsService,
+    private readonly pathService: ShipmentPathService,
     private readonly bookingImport: BookingImportService,
   ) {}
 
@@ -347,6 +350,54 @@ export class ShipmentsController {
   ): Promise<ShipmentViewResponse> {
     return toShipmentViewResponse(
       await this.editsService.update(params.id, dto),
+    );
+  }
+
+  @Put(':id/path')
+  @ApiOperation({
+    summary: 'Set the cross-docks of a booking by hand',
+    description:
+      'The pickup store and the drop-off store stay the ends of the path; `dockLocationIds` ' +
+      'is the full ordered list of ACTIVE CROSS_DOCK Locations between them (at most 8, ' +
+      'none twice; an empty list removes every dock). The legs that no longer match a hop ' +
+      'leave their routes and are deleted, the missing legs are created as child shipments ' +
+      'and each gets a route of its own. The part of the path that has started (up to the ' +
+      'end of the last leg that left `CREATED`, has a dock task, or is on a route that is ' +
+      'not `PLANNED`) cannot change: see `lockedPoints` of `GET /shipments/:id`. Everything ' +
+      'is checked before the first write.',
+  })
+  @ApiOkResponse({ type: ShipmentViewResponse })
+  @ApiBadRequestResponse({
+    type: ErrorResponseDto,
+    description: 'Invalid `id` or body, or a dock listed twice.',
+  })
+  @ApiNotFoundResponse({
+    type: ErrorResponseDto,
+    description: 'No such booking, or a dock Location does not exist.',
+  })
+  @ApiConflictResponse({
+    type: ErrorResponseDto,
+    description:
+      'The booking is COMPLETED or CANCELLED, a Location is not an ACTIVE cross-dock, ' +
+      'or the started part of the path would change.',
+  })
+  @ApiBearerAuth()
+  @ApiUnauthorizedResponse({
+    type: ErrorResponseDto,
+    description: 'Missing or invalid token, or the user is no longer ACTIVE.',
+  })
+  @ApiForbiddenResponse({
+    type: ErrorResponseDto,
+    description: 'The caller is neither a SYS_ADMIN nor an ADMIN.',
+  })
+  @UseGuards(AuthGuard)
+  @Roles(UserRole.SYS_ADMIN, UserRole.ADMIN)
+  async updatePath(
+    @Param() params: UlidParamDto,
+    @Body() dto: UpdateShipmentPathDto,
+  ): Promise<ShipmentViewResponse> {
+    return toShipmentViewResponse(
+      await this.pathService.update(params.id, dto),
     );
   }
 }

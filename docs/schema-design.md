@@ -186,7 +186,7 @@ No shipment history is stored on the Item. History comes from DockTask records.
 | `cost` | `Number` | on a root shipment | | `min: 0`; whole VND, calculated at booking |
 | `itemIds` | `String[]` (ULIDs) → `Item` | no | `[]` | root: every Item of the booking (the Items whose `shipmentId` is the root's `id`). Leg: the Items it carries, a subset of the root's. Never derived from `Item.shipmentId` for a leg |
 | `deliveryInfos` | `DeliveryInfo[]` (embedded) | no | `[]` | sequences must be unique |
-| `status` | `ShipmentStatus` | yes | `CREATED` | `CREATED`, `IN_TRANSIT`, `AT_DOCK`, `DELIVERED`, `CANCELLED`, `EXCEPTION` |
+| `status` | `ShipmentStatus` | yes | `CREATED` | `CREATED`, `IN_TRANSIT`, `AT_DOCK`, `COMPLETED`, `CANCELLED`, `EXCEPTION` (a leg is never `AT_DOCK`) |
 | `statusChangeLog` | `[Mixed]` | no | `[]` | history of `status`; written only by the status-log helper (§2) |
 | `metadata` | `Mixed` | no | | |
 

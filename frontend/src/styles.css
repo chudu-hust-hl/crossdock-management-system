@@ -2113,3 +2113,249 @@ app-multi-select {
     }
   }
 }
+
+/*
+ * The path of a booking as one connected row (`app-path-sequence`): a box per point on one
+ * continuous line, and on the line a coloured block with the code of the leg that carries the hop.
+ * It scrolls sideways when it is wider than the screen.
+ */
+.sequence {
+  display: flex;
+  align-items: flex-start;
+  margin: 0 0 calc(var(--space) * 2);
+  padding: var(--space) 2px calc(var(--space) * 1.5);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* The line runs through the box: from the cell's edge to the box on each side. */
+.seq-stop {
+  position: relative;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  width: 84px;
+  color: var(--text);
+}
+
+.seq-stop::before {
+  content: '';
+  position: absolute;
+  top: 21px;
+  left: 0;
+  right: 0;
+  border-top: 1.5px solid var(--line);
+}
+
+.seq-stop:first-child::before {
+  left: 50%;
+}
+
+.seq-stop:last-child::before {
+  right: 50%;
+}
+
+.seq-code {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 52px;
+  height: 44px;
+  border: 2px solid var(--text);
+  border-radius: var(--radius-sm);
+  background: var(--soft-head);
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.seq-stop[data-type='PICKUP'] .seq-code {
+  background: #6f86dd;
+  color: #fff;
+}
+
+.seq-stop[data-type='DROPOFF'] .seq-code {
+  background: #e6c86a;
+}
+
+.seq-stop[data-status='COMPLETED'] .seq-code {
+  border-color: var(--ok);
+}
+
+.seq-stop[data-status='ARRIVED'] .seq-code,
+.seq-stop[data-status='PROCESSING'] .seq-code {
+  border-color: var(--warn);
+}
+
+.seq-stop[data-status='FAILED'] .seq-code {
+  border-color: var(--error);
+}
+
+.seq-name {
+  max-width: 100%;
+  font-size: 0.7rem;
+  line-height: 1.25;
+  text-align: center;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+/* The stretch of line between two boxes, as long as the gap between them; the leg sits on it. */
+.seq-link {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 112px;
+  height: 44px;
+  margin: 0 -16px;
+}
+
+.seq-link::before {
+  content: '';
+  position: absolute;
+  top: 21px;
+  left: 0;
+  right: 0;
+  border-top: 1.5px solid var(--line);
+}
+
+/*
+ * The leg block: a dark outline and a pale fill of the colour of its status (`--leg`, set by the
+ * component), small text, so the line stays visible on both sides.
+ */
+button.seq-leg {
+  position: relative;
+  min-height: 0;
+  padding: 1px 6px;
+  border: 1.5px solid var(--leg);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--leg) 14%, #fff);
+  color: var(--leg);
+  font-size: 0.6rem;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+/* The history of a leg, just under its block (`position: fixed`, so the scrolling row does not cut it). */
+.seq-pop {
+  position: fixed;
+  z-index: 20;
+  width: min(220px, calc(100vw - 16px));
+  padding: var(--space) calc(var(--space) * 1.25);
+  border: var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  box-shadow: 0 4px 16px rgb(18 22 28 / 18%);
+  font-size: 0.8rem;
+}
+
+.seq-pop .line {
+  margin: 0 0 3px;
+}
+
+.seq-pop .head {
+  font-size: 0.85rem;
+}
+
+/* The cross-dock editor: the docks are dragged by their handle (Angular CDK drag and drop). */
+.path-editor .rows {
+  margin-bottom: 6px;
+}
+
+.drag-handle {
+  margin-right: 6px;
+  color: var(--muted);
+  font-size: 1.1rem;
+  line-height: 1;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.cdk-drag-preview {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  box-shadow: 0 4px 16px rgb(18 22 28 / 22%);
+  font-size: 0.9rem;
+  box-sizing: border-box;
+}
+
+.cdk-drag-placeholder {
+  opacity: 0.3;
+}
+
+.cdk-drag-animating,
+.cdk-drop-list-dragging .row:not(.cdk-drag-placeholder) {
+  transition: transform 180ms ease;
+}
+
+/*
+ * An edit or history control that is only an icon, no box: it sits in the line of text it belongs
+ * to (after a heading or a value) and is just clickable. Wins over `.icon` and `.soft .icon`.
+ */
+button.icon.inline-icon,
+.soft button.icon.inline-icon {
+  display: inline-flex;
+  width: auto;
+  height: auto;
+  min-width: 0;
+  min-height: 0;
+  flex: none;
+  margin-left: 6px;
+  padding: 2px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--accent);
+  font-size: 0.95rem;
+  line-height: 1;
+  vertical-align: middle;
+  cursor: pointer;
+}
+
+button.icon.inline-icon:hover,
+button.icon.inline-icon:focus-visible {
+  background: var(--soft-head);
+}
+
+/* Save and Cancel of an inline editor are icons too: a check and a cross. */
+button.icon.inline-icon[aria-label='Save'] {
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+button.icon.inline-icon[aria-label='Cancel'] {
+  color: var(--muted);
+}
+
+/* Inputs of an inline editor are as small as the text they replace. */
+.soft dd .inline input,
+.soft .editor input,
+.soft .editor select {
+  height: 30px;
+  padding: 0 8px;
+  font-size: 0.9rem;
+}
+
+@media (max-width: 800px) {
+  /* 16px type stops the phone from zooming in when a field is focused. */
+  .soft dd .inline input,
+  .soft .editor input,
+  .soft .editor select {
+    height: 34px;
+    font-size: 16px;
+  }
+}
