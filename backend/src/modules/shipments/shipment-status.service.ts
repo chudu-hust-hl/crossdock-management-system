@@ -1,7 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
-import { DeliveryPointType } from '../../common/enums/delivery-point-type.enum';
 import { raisePoint } from '../../common/utils/delivery-point.util';
 import { setStatus } from '../../common/utils/status-log.util';
 import { ItemStatus } from '../items/enums/item-status.enum';
@@ -20,11 +19,12 @@ import {
 import { DeliveryInfo } from './schemas/delivery-info.schema';
 import { Shipment, ShipmentDocument } from './schemas/shipment.schema';
 
+/** A leg is never AT_DOCK; that status belongs to the root only. */
 const LEG_RANK: Record<ShipmentStatus, number> = {
   [ShipmentStatus.CREATED]: 0,
   [ShipmentStatus.IN_TRANSIT]: 1,
   [ShipmentStatus.AT_DOCK]: 2,
-  [ShipmentStatus.DELIVERED]: 3,
+  [ShipmentStatus.COMPLETED]: 2,
   [ShipmentStatus.EXCEPTION]: 4,
   [ShipmentStatus.CANCELLED]: 5,
 };
@@ -130,10 +130,7 @@ export class ShipmentStatusService {
     if (hasItems && active.length === 0) {
       target = ShipmentStatus.EXCEPTION;
     } else if (active.length > 0 && arrived === active.length) {
-      target =
-        destination.type === DeliveryPointType.DROPOFF
-          ? ShipmentStatus.DELIVERED
-          : ShipmentStatus.AT_DOCK;
+      target = ShipmentStatus.COMPLETED;
     } else if (
       active.some(
         ({ item }) =>
@@ -175,11 +172,11 @@ export class ShipmentStatusService {
     let target: ShipmentStatus = ShipmentStatus.CREATED;
     if (hasException) {
       target = ShipmentStatus.EXCEPTION;
-    } else if (legStatus.get(lastLeg) === ShipmentStatus.DELIVERED) {
-      target = ShipmentStatus.DELIVERED;
+    } else if (legStatus.get(lastLeg) === ShipmentStatus.COMPLETED) {
+      target = ShipmentStatus.COMPLETED;
     } else if (statuses.includes(ShipmentStatus.IN_TRANSIT)) {
       target = ShipmentStatus.IN_TRANSIT;
-    } else if (statuses.includes(ShipmentStatus.AT_DOCK)) {
+    } else if (statuses.includes(ShipmentStatus.COMPLETED)) {
       target = ShipmentStatus.AT_DOCK;
     }
     const next = nextRootStatus(root.status, target);
@@ -201,7 +198,7 @@ export class ShipmentStatusService {
 
 /**
  * The root's IN_TRANSIT and AT_DOCK alternate hop by hop along the path. It never
- * returns to CREATED and never leaves DELIVERED or CANCELLED. It leaves EXCEPTION only
+ * returns to CREATED and never leaves COMPLETED or CANCELLED. It leaves EXCEPTION only
  * when no item is lost any more (an item was found again): `computed` is EXCEPTION
  * exactly while some item is.
  */
@@ -212,7 +209,7 @@ function nextRootStatus(
   if (current === ShipmentStatus.EXCEPTION) {
     return computed;
   }
-  const final = [ShipmentStatus.DELIVERED, ShipmentStatus.CANCELLED];
+  const final = [ShipmentStatus.COMPLETED, ShipmentStatus.CANCELLED];
   if (final.includes(current) || computed === ShipmentStatus.CREATED) {
     return current;
   }

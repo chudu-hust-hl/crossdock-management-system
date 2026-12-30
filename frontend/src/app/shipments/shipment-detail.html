@@ -11,23 +11,12 @@
   @let editable = shipment.status === 'CREATED' && mayEdit();
   <h1>
     {{ shipment.code }}
+    <app-status-history [log]="shipment.statusChangeLog" />
     <span class="status" [attr.data-status]="shipment.status">{{ shipment.status }}</span>
     @if (!isRouted(shipment)) {
       · <span class="muted">Not routed</span>
     }
   </h1>
-
-  @if (!editable && mayEdit()) {
-    <p class="sub">{{ lockedTitle }}</p>
-  }
-
-  <p class="status-log">
-    @for (line of logLines(shipment.statusChangeLog); track $index) {
-      <span class="log-line"
-        >{{ line.status }} <span class="sub">{{ whenLabel(line.when) }}</span></span
-      >
-    }
-  </p>
 
   <dl class="fields">
     <dt>Customer</dt>
@@ -38,15 +27,31 @@
         }
         <form class="inline" (submit)="saveCustomer($event, shipment.id)">
           <input name="customerName" required [value]="shipment.customerName ?? ''" />
-          <button type="submit" class="primary" [disabled]="saving()">Save</button>
-          <button type="button" (click)="cancel()">Cancel</button>
+          <button
+            type="submit"
+            class="icon inline-icon"
+            aria-label="Save"
+            title="Save"
+            [disabled]="saving()"
+          >
+            <nz-icon nzType="check" />
+          </button>
+          <button
+            type="button"
+            class="icon inline-icon"
+            aria-label="Cancel"
+            title="Cancel"
+            (click)="cancel()"
+          >
+            <nz-icon nzType="close" />
+          </button>
         </form>
       } @else {
         {{ shipment.customerName ?? '–' }}
         @if (editable) {
           <button
             type="button"
-            class="icon"
+            class="icon inline-icon"
             aria-label="Edit"
             title="Edit"
             (click)="open({ kind: 'customer' })"
@@ -62,67 +67,112 @@
     <dd>{{ shipment.createdAt | date: 'dd/MM/yyyy HH:mm' }}</dd>
   </dl>
 
-  <h2>Path</h2>
-  <ul class="rows">
-    @for (point of points(shipment); track point.sequence) {
-      @let place = location(point.locationId);
-      @let end = storeEnd(point);
-      @let editing = isEditingAppointment(end);
-      <li class="row">
-        <div class="row-main">
-          <span class="key">{{ point.sequence }} · {{ point.type }}</span>
-          <span class="status" [attr.data-status]="point.status">{{ point.status }}</span>
-          <div>
-            <a [routerLink]="['/locations', point.locationId]">{{
-              locationName(point.locationId)
-            }}</a>
-            <span class="sub"
-              >{{ place?.type ?? '–' }} · {{ place?.address?.province ?? '–' }}</span
-            >
-          </div>
-          @if (!editing && (point.appointment.from || point.appointment.to)) {
-            <span class="sub">{{ windowLabel(point.appointment) }}</span>
-          }
-        </div>
-        @if (end && editable && !editing) {
-          <button
-            type="button"
-            class="icon"
-            aria-label="Edit"
-            title="Edit"
-            (click)="open({ kind: 'appointment', end })"
-          >
-            <nz-icon nzType="edit" />
-          </button>
-        }
-        @if (editing && end) {
-          @if (editError(); as message) {
-            <p class="error wide">{{ message }}</p>
-          }
-          <form class="editor" (submit)="saveAppointment($event, shipment, end)">
-            <input
-              type="datetime-local"
-              name="from"
-              required
-              aria-label="From"
-              [value]="toLocalInput(point.appointment.from)"
-            />
-            <input
-              type="datetime-local"
-              name="to"
-              required
-              aria-label="To"
-              [value]="toLocalInput(point.appointment.to)"
-            />
-            <div class="actions wide">
-              <button type="submit" class="primary" [disabled]="saving()">Save</button>
-              <button type="button" (click)="cancel()">Cancel</button>
-            </div>
-          </form>
-        }
-      </li>
+  <h2 class="path-head">
+    Path
+    @if (mayEdit() && shipment.status !== 'COMPLETED' && shipment.status !== 'CANCELLED') {
+      @if (!pathEditing()) {
+        <button
+          type="button"
+          class="icon inline-icon"
+          aria-label="Edit path"
+          title="Edit cross-docks"
+          (click)="pathEditing.set(true)"
+        >
+          <nz-icon nzType="edit" />
+        </button>
+      }
     }
-  </ul>
+  </h2>
+  <app-path-sequence [shipment]="shipment" [legs]="view.children" [locations]="view.locations" />
+  @if (pathEditing()) {
+    <app-path-editor
+      [shipment]="shipment"
+      [lockedPoints]="view.lockedPoints"
+      [locations]="view.locations"
+      (saved)="reload()"
+      (closed)="pathEditing.set(false)"
+    />
+  }
+  @if (!pathEditing()) {
+    <ul class="rows">
+      @for (point of points(shipment); track point.sequence) {
+        @let place = location(point.locationId);
+        @let end = storeEnd(point);
+        @let editing = isEditingAppointment(end);
+        @if (end) {
+          <li class="row">
+            <div class="row-main">
+              <span class="key">{{ point.sequence }} · {{ point.type }}</span>
+              <span class="status" [attr.data-status]="point.status">{{ point.status }}</span>
+              <div>
+                <a [routerLink]="['/locations', point.locationId]">{{
+                  locationName(point.locationId)
+                }}</a>
+                <span class="sub"
+                  >{{ place?.type ?? '–' }} · {{ place?.address?.province ?? '–' }}</span
+                >
+              </div>
+              @if (!editing && (point.appointment.from || point.appointment.to)) {
+                <span class="sub">{{ windowLabel(point.appointment) }}</span>
+              }
+            </div>
+            @if (end && editable && !editing) {
+              <button
+                type="button"
+                class="icon inline-icon"
+                aria-label="Edit"
+                title="Edit"
+                (click)="open({ kind: 'appointment', end })"
+              >
+                <nz-icon nzType="edit" />
+              </button>
+            }
+            @if (editing && end) {
+              @if (editError(); as message) {
+                <p class="error wide">{{ message }}</p>
+              }
+              <form class="editor" (submit)="saveAppointment($event, shipment, end)">
+                <input
+                  type="datetime-local"
+                  name="from"
+                  required
+                  aria-label="From"
+                  [value]="toLocalInput(point.appointment.from)"
+                />
+                <input
+                  type="datetime-local"
+                  name="to"
+                  required
+                  aria-label="To"
+                  [value]="toLocalInput(point.appointment.to)"
+                />
+                <div class="actions wide">
+                  <button
+                    type="submit"
+                    class="icon inline-icon"
+                    aria-label="Save"
+                    title="Save"
+                    [disabled]="saving()"
+                  >
+                    <nz-icon nzType="check" />
+                  </button>
+                  <button
+                    type="button"
+                    class="icon inline-icon"
+                    aria-label="Cancel"
+                    title="Cancel"
+                    (click)="cancel()"
+                  >
+                    <nz-icon nzType="close" />
+                  </button>
+                </div>
+              </form>
+            }
+          </li>
+        }
+      }
+    </ul>
+  }
 
   <h2>Items ({{ view.items.length }})</h2>
   @if (view.items.length === 0) {
@@ -154,7 +204,7 @@
           @if (editable && !editing) {
             <button
               type="button"
-              class="icon"
+              class="icon inline-icon"
               aria-label="Edit"
               title="Edit"
               (click)="open({ kind: 'item', itemId: item.id })"
@@ -221,8 +271,24 @@
                 }
               </select>
               <div class="actions wide">
-                <button type="submit" class="primary" [disabled]="saving()">Save</button>
-                <button type="button" (click)="cancel()">Cancel</button>
+                <button
+                  type="submit"
+                  class="icon inline-icon"
+                  aria-label="Save"
+                  title="Save"
+                  [disabled]="saving()"
+                >
+                  <nz-icon nzType="check" />
+                </button>
+                <button
+                  type="button"
+                  class="icon inline-icon"
+                  aria-label="Cancel"
+                  title="Cancel"
+                  (click)="cancel()"
+                >
+                  <nz-icon nzType="close" />
+                </button>
               </div>
             </form>
           }

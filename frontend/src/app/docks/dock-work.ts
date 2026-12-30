@@ -312,6 +312,8 @@ export class DockWork {
   protected readonly miss = signal(false);
   protected readonly error = signal<string | null>(null);
   protected readonly previewUrl = signal<string | null>(null);
+  /** The stored photo shown to look at again, as an object URL. */
+  protected readonly viewUrl = signal<string | null>(null);
   /** The item whose note is open. One note at a time. */
   protected readonly noteFor = signal<string | null>(null);
 
@@ -349,6 +351,7 @@ export class DockWork {
     this.destroyRef.onDestroy(() => {
       this.camera.stop();
       this.clearPreview();
+      this.closeView();
     });
   }
 
@@ -416,6 +419,41 @@ export class DockWork {
   /** The photo tile is live while the PHOTO task is PENDING, whether or not the scan is done. */
   protected photoEnabled(row: ItemRow): boolean {
     return this.canScan() && !this.busy() && row.kind === 'work' && row.photo?.status === 'PENDING';
+  }
+
+  /** The photo tile is live to take the photo, or, once it is taken, to look at it (any role). */
+  protected photoTileEnabled(row: ItemRow): boolean {
+    return this.photoDone(row) || this.photoEnabled(row);
+  }
+
+  /** Takes the photo while it is due, and shows the stored photo once it is taken. */
+  protected photoTile(row: ItemRow): void {
+    if (this.photoDone(row)) {
+      this.viewPhoto(row);
+    } else {
+      this.openPhoto(row);
+    }
+  }
+
+  /** Loads the stored photo of the item and shows it until it is closed. */
+  protected viewPhoto(row: ItemRow): void {
+    if (!row.photo) {
+      return;
+    }
+    this.closeView();
+    this.error.set(null);
+    this.api.photo(row.photo.id).subscribe({
+      next: (blob) => this.viewUrl.set(URL.createObjectURL(blob)),
+      error: (error: unknown) => this.error.set(errorMessage(error)),
+    });
+  }
+
+  protected closeView(): void {
+    const url = this.viewUrl();
+    if (url) {
+      URL.revokeObjectURL(url);
+    }
+    this.viewUrl.set(null);
   }
 
   /** The first tile: assigns and prints when the item has no barcode, otherwise opens the scanner. */

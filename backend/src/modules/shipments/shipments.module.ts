@@ -18,6 +18,7 @@ import { Shipment, ShipmentSchema } from './schemas/shipment.schema';
 import { ShipmentStatusService } from './shipment-status.service';
 import { ShipmentCostService } from './shipment-cost.service';
 import { ShipmentEditsService } from './shipment-edits.service';
+import { ShipmentPathService } from './shipment-path.service';
 import { ShipmentsController } from './shipments.controller';
 import { ShipmentsService } from './shipments.service';
 
@@ -40,6 +41,7 @@ import { ShipmentsService } from './shipments.service';
   providers: [
     ShipmentsService,
     ShipmentEditsService,
+    ShipmentPathService,
     ShipmentCostService,
     BookingImportService,
     BookingConsumer,

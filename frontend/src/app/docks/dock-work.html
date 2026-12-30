@@ -31,6 +31,12 @@
   } @else if (taskState.status === 'error') {
     <p class="error">{{ taskState.message }}</p>
   } @else {
+    @if (viewUrl(); as url) {
+      <section class="scanner">
+        <img [src]="url" alt="Stored photo of the item" />
+        <button type="button" (click)="closeView()">Close</button>
+      </section>
+    }
     @if (canScan() && stage() !== 'closed') {
       <section class="scanner">
         <video
@@ -183,8 +189,8 @@
                     class="tile"
                     [class.done]="photoDone(item)"
                     [attr.aria-label]="'Photo ' + text(item.itemCode)"
-                    [disabled]="!photoEnabled(item)"
-                    (click)="openPhoto(item)"
+                    [disabled]="!photoTileEnabled(item)"
+                    (click)="photoTile(item)"
                   >
                     <svg viewBox="0 0 24 24" aria-hidden="true">
                       <path d="M4 8h3l2-3h6l2 3h3v11H4z" />

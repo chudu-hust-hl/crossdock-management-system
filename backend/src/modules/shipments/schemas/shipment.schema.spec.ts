@@ -125,7 +125,7 @@ describe('ShipmentSchema', () => {
           'CREATED',
           'IN_TRANSIT',
           'AT_DOCK',
-          'DELIVERED',
+          'COMPLETED',
           'CANCELLED',
           'EXCEPTION',
         ],

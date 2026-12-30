@@ -48,7 +48,7 @@ export const SHIPMENT_STATUSES = [
   'CREATED',
   'IN_TRANSIT',
   'AT_DOCK',
-  'DELIVERED',
+  'COMPLETED',
   'CANCELLED',
   'EXCEPTION',
 ] as const;
@@ -388,6 +388,8 @@ export interface ShipmentView {
   /** In `childrenIds` order. */
   children: Shipment[];
   routes: Route[];
+  /** How many points at the start of the path have started and cannot change; at least 1. */
+  lockedPoints: number;
 }
 
 /**

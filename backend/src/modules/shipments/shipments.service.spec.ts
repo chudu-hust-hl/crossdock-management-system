@@ -583,6 +583,7 @@ describe('ShipmentsService plan', () => {
       shipments as never,
       {} as never,
       {} as never,
+      {} as never,
     );
 
     const booked = await controller.create({

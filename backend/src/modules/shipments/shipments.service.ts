@@ -27,6 +27,7 @@ import { ListShipmentsQueryDto } from './dto/list-shipments-query.dto';
 import { ShipmentEndpointDto } from './dto/shipment-endpoint.dto';
 import { ShipmentSummaryPage } from './dto/shipment-summary-response.dto';
 import { ShipmentView } from './dto/shipment-view-response.dto';
+import { fixedHopCount, pathLocationIds } from './shipment-path';
 import { ShipmentStatus } from './enums/shipment-status.enum';
 import { DeliveryInfo } from './schemas/delivery-info.schema';
 import { Shipment } from './schemas/shipment.schema';
@@ -160,6 +161,40 @@ export class ShipmentsService {
     const booked = await this.createMissingChildren(routed.shipment);
     await this.routesService.assignForBooking(booked.shipment, booked.children);
     return { shipment: booked.shipment };
+  }
+
+  /**
+   * After the path of a booking was changed by hand: the legs that no longer match a hop
+   * leave their routes and are soft-deleted (the caller has checked that none has started),
+   * the missing legs are created, and each new leg gets a route of its own. A booking
+   * without docks (`withLegs: false`) has no legs. Safe to run twice.
+   */
+  async syncLegsToPath(rootId: string, withLegs: boolean): Promise<void> {
+    const root = await this.findRootById(rootId);
+    const hops = withLegs ? hopsInPathOrder(root.deliveryInfos) : [];
+    const existing = await this.shipmentModel
+      .find({ parentId: root.id, deletedAt: null })
+      .lean<Shipment[]>()
+      .exec();
+    const stale = existing
+      .filter((child) => !hops.some((hop) => coversHop(child, hop)))
+      .map((child) => child.id);
+    await this.routesService.dropLegs(stale);
+    if (stale.length > 0) {
+      await this.shipmentModel
+        .updateMany({ id: { $in: stale } }, { $set: { deletedAt: new Date() } })
+        .exec();
+    }
+    if (!withLegs) {
+      await this.shipmentModel
+        .updateOne({ id: root.id }, { $set: { childrenIds: [] } })
+        .exec();
+      return;
+    }
+    const booked = await this.createMissingChildren(
+      await this.findRootById(rootId),
+    );
+    await this.routesService.assignForBooking(booked.shipment, booked.children);
   }
 
   /**
@@ -328,6 +363,9 @@ export class ShipmentsService {
       this.itemsService.findByShipmentId(shipment.id),
       this.routesService.findForShipments(shipment.childrenIds),
     ]);
+    const started = await this.routesService.startedLegIds(children);
+    const lockedPoints =
+      fixedHopCount(pathLocationIds(shipment), children, started) + 1;
     const locationIds = [shipment, ...children].flatMap((s) =>
       s.deliveryInfos.map((info) => info.locationId),
     );
@@ -340,6 +378,7 @@ export class ShipmentsService {
       items,
       children,
       routes,
+      lockedPoints,
     };
   }
 

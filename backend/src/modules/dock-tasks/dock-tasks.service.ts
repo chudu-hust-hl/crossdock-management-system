@@ -9,9 +9,9 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
-import { mkdir, rm, writeFile } from 'fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'fs/promises';
 import { Model } from 'mongoose';
-import { join } from 'path';
+import { join, resolve, sep } from 'path';
 import { BusinessCodeType } from '../../common/enums/business-code-type.enum';
 import { DeliveryPointType } from '../../common/enums/delivery-point-type.enum';
 import { AppConfig } from '../../config/configuration';
@@ -304,12 +304,18 @@ export class DockTasksService implements OnApplicationBootstrap {
     if (task.status !== DockTaskStatus.PENDING) {
       return this.finish(task);
     }
-    const podPath = await this.savePhoto(task.id, extension, photo!.buffer);
+    const completedAt = new Date();
+    const podPath = await this.savePhoto(
+      task,
+      extension,
+      photo!.buffer,
+      completedAt,
+    );
     let completed: DockTask | null;
     try {
       completed = await this.completePending(task.id, {
         performedBy: user.id,
-        completedAt: new Date(),
+        completedAt,
         'metadata.podPath': podPath,
       });
     } catch (error) {
@@ -1087,15 +1093,59 @@ export class DockTasksService implements OnApplicationBootstrap {
     return task;
   }
 
+  /**
+   * The file goes to `<POD_DIR>/<locationId>/<yyyy-MM>/<dd>/<taskId>.<ext>`, the day being
+   * the UTC day of `completedAt`.
+   */
   private async savePhoto(
-    taskId: string,
+    task: DockTask,
     extension: string,
     content: Buffer,
+    completedAt: Date,
   ): Promise<string> {
-    await mkdir(this.podDir, { recursive: true });
-    const path = join(this.podDir, `${taskId}.${extension}`);
+    const day = completedAt.toISOString().slice(0, 10);
+    const folder = join(
+      this.podDir,
+      task.locationId,
+      day.slice(0, 7),
+      day.slice(8, 10),
+    );
+    await mkdir(folder, { recursive: true });
+    const path = join(folder, `${task.id}.${extension}`);
     await writeFile(path, content);
     return path;
+  }
+
+  /**
+   * §4.6: the picture of a COMPLETED PHOTO task. The user must be allowed at the task's
+   * dock. The stored path must lie inside `POD_DIR`, so a changed `podPath` cannot read
+   * another file.
+   */
+  async readPhoto(
+    taskId: string,
+    user: AuthenticatedUser,
+  ): Promise<{ content: Buffer; contentType: string }> {
+    const task = await this.findTask(taskId, [DockTaskType.PHOTO]);
+    assertDock(user, task.locationId);
+    const podPath = (task.metadata as { podPath?: string } | undefined)
+      ?.podPath;
+    const root = resolve(this.podDir) + sep;
+    if (
+      task.status !== DockTaskStatus.COMPLETED ||
+      !podPath ||
+      !resolve(podPath).startsWith(root)
+    ) {
+      throw new NotFoundException(`Task ${taskId} has no stored photo`);
+    }
+    try {
+      const content = await readFile(resolve(podPath));
+      const isPng = podPath.toLowerCase().endsWith('.png');
+      return { content, contentType: isPng ? 'image/png' : 'image/jpeg' };
+    } catch {
+      throw new NotFoundException(
+        `The photo file of task ${taskId} is missing`,
+      );
+    }
   }
 }
 
