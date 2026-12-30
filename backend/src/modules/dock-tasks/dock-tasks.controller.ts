@@ -47,6 +47,8 @@ import {
   toDockActionResponse,
   toDockTaskRowResponse,
 } from './dto/dock-task-response.dto';
+import { DockStatsQueryDto } from './dto/dock-stats-query.dto';
+import { DockStatsResponse } from './dto/dock-stats-response.dto';
 import { ItemHistoryQueryDto } from './dto/item-history-query.dto';
 import { ItemHistoryResponse } from './dto/item-history-response.dto';
 import { ListDockTasksQueryDto } from './dto/list-dock-tasks-query.dto';
@@ -411,6 +413,35 @@ export class DockTasksController {
   ): Promise<DockTaskRowResponse[]> {
     const rows = await this.dockTasksService.findTasks(query, user);
     return rows.map((row) => toDockTaskRowResponse(row));
+  }
+
+  @Get('stats')
+  @Roles(UserRole.SYS_ADMIN, UserRole.ADMIN, UserRole.DOCK_MANAGER)
+  @ApiOperation({
+    summary: 'The numbers of one dock',
+    description:
+      'Over the last `days` UTC days (default 14, at most 90, today included): the items ' +
+      "scanned in and out per day (zeros included), the minutes the dock's stops were " +
+      'worked on (PROCESSING to COMPLETED, average and longest), and the items lost there ' +
+      '(missing, found again, still missing now). A DOCK_MANAGER sees only their own docks.',
+  })
+  @ApiOkResponse({ type: DockStatsResponse })
+  @ApiBadRequestResponse({
+    type: ErrorResponseDto,
+    description:
+      '`locationId` is missing or not a ULID, or `days` is not 1 to 90.',
+  })
+  @ApiUnauthorizedResponse(UNAUTHORIZED)
+  @ApiForbiddenResponse({
+    type: ErrorResponseDto,
+    description:
+      'The caller is not a SYS_ADMIN, an ADMIN or a DOCK_MANAGER, or `locationId` is not one of their docks.',
+  })
+  stats(
+    @Query() query: DockStatsQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<DockStatsResponse> {
+    return this.dockTasksService.stats(query, user);
   }
 
   @Get('history')

@@ -1,0 +1,82 @@
+@let dock = location();
+@if (dock.status === 'error') {
+  <p class="error">{{ dock.message }}</p>
+} @else {
+  <h1>
+    {{ dock.status === 'loaded' ? dock.data.name : '…' }}
+    <span class="muted">statistics</span>
+  </h1>
+  <p>
+    <a [routerLink]="['/docks', dock.status === 'loaded' ? dock.data.id : '']"
+      >← Routes of this dock</a
+    >
+  </p>
+
+  <label class="period">
+    Period
+    <select (change)="pick($event)" aria-label="Period">
+      @for (period of periods; track period) {
+        <option [value]="period" [selected]="days() === period">Last {{ period }} days</option>
+      }
+    </select>
+  </label>
+
+  @let current = stats();
+  @if (current.status === 'loading') {
+    <p class="muted">Loading…</p>
+  } @else if (current.status === 'error') {
+    <p class="error">{{ current.message }}</p>
+  } @else {
+    <section class="card">
+      <h2>Items scanned per day</h2>
+      <p class="muted">
+        In: {{ totals().scannedIn }} · Out: {{ totals().scannedOut }} in
+        {{ current.data.days }} days (UTC days)
+      </p>
+      <div class="bars" role="img" aria-label="Items scanned in and out per day">
+        @for (bar of bars(); track bar.date) {
+          <div
+            class="bar-day"
+            [title]="bar.date + ': in ' + bar.scannedIn + ', out ' + bar.scannedOut"
+          >
+            <div class="bar-pair">
+              <span class="bar in" [style.height]="bar.inHeight"></span>
+              <span class="bar out" [style.height]="bar.outHeight"></span>
+            </div>
+            <span class="bar-label">{{ bar.label }}</span>
+          </div>
+        }
+      </div>
+      <p class="legend"><span class="swatch in"></span> In <span class="swatch out"></span> Out</p>
+    </section>
+
+    <section class="card">
+      <h2>Time a stop is worked on</h2>
+      <dl>
+        <dt>Average</dt>
+        <dd>{{ minutes(current.data.handling.averageMinutes) }}</dd>
+        <dt>Longest</dt>
+        <dd>{{ minutes(current.data.handling.longestMinutes) }}</dd>
+        <dt>Stops measured</dt>
+        <dd>{{ current.data.handling.stops }}</dd>
+      </dl>
+      <p class="muted">
+        From the first item handled to the last one at a stop. A stop with a single item is not
+        measured.
+      </p>
+    </section>
+
+    <section class="card">
+      <h2>Lost items</h2>
+      <dl>
+        <dt>Marked missing</dt>
+        <dd>{{ current.data.losses.missing }}</dd>
+        <dt>Found again</dt>
+        <dd>{{ current.data.losses.found }}</dd>
+        <dt>Missing now</dt>
+        <dd>{{ current.data.losses.stillMissing }}</dd>
+      </dl>
+      <p class="muted">Missing now counts every item still lost at this dock, however long ago.</p>
+    </section>
+  }
+}

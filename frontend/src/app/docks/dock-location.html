@@ -5,6 +5,9 @@
   <p class="error">{{ dock.message }}</p>
 } @else {
   <h1>{{ dock.data.name }}</h1>
+  @if (canSeeStats) {
+    <p><a [routerLink]="['/docks', dock.data.id, 'stats']">Statistics</a></p>
+  }
 
   @let outboundTab = showsOutbound();
   <nav class="tabs" aria-label="Routes of this dock">

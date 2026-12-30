@@ -5,6 +5,7 @@ import { provideRouter, Router } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import { environment } from '../../environments/environment';
 import { RouteSummary } from '../api/api.models';
+import { signInAs, signOut } from '../auth/test-session';
 import { DockLocation } from './dock-location';
 
 const DOCK = '01DOCK0000000000000000000000';
@@ -52,7 +53,10 @@ describe('DockLocation', () => {
     http = TestBed.inject(HttpTestingController);
   });
 
-  afterEach(() => http.verify());
+  afterEach(() => {
+    http.verify();
+    signOut();
+  });
 
   function requests(harness: RouterTestingHarness) {
     const location = http.expectOne(`${environment.apiBaseUrl}/locations/${DOCK}`);
@@ -172,5 +176,24 @@ describe('DockLocation', () => {
       expect(req.request.params.get('status')).toBeNull();
       req.flush({ items: [], page: 1, limit: 20, total: 0 });
     }
+  });
+  it.each([
+    [['DOCK_MANAGER'] as const, true],
+    [['ADMIN'] as const, true],
+    [['DOCK_OPERATOR'] as const, false],
+  ])('shows the statistics link for %j: %s', async (roles, shown) => {
+    signInAs([...roles], [DOCK]);
+    const harness = await RouterTestingHarness.create();
+    await harness.navigateByUrl(`/docks/${DOCK}`);
+    const { location, lists } = requests(harness);
+    location.flush({ id: DOCK, name: 'Hanoi Dock' });
+    lists.forEach((req) => req.flush({ items: [], page: 1, limit: 20, total: 0 }));
+    await harness.fixture.whenStable();
+    harness.detectChanges();
+
+    const link = (harness.routeNativeElement as HTMLElement).querySelector(
+      `a[href="/docks/${DOCK}/stats"]`,
+    );
+    expect(link !== null).toBe(shown);
   });
 });

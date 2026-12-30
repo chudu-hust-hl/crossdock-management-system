@@ -4,6 +4,7 @@ import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { combineLatest, distinctUntilChanged, map, switchMap } from 'rxjs';
 import { ROUTE_STATUSES, StopType } from '../api/api.models';
 import { ApiService } from '../api/api.service';
+import { Session } from '../auth/session';
 import { load, LOADING, LoadState } from '../api/load-state';
 import { filtersFromForm, queryFromUrl } from '../shared/list-query';
 import { Pager } from '../shared/pager';
@@ -24,7 +25,10 @@ export class DockLocation {
   private readonly api = inject(ApiService);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
+  private readonly session = inject(Session);
 
+  /** The numbers of a dock are for admins and the dock manager, not for an operator. */
+  protected readonly canSeeStats = this.session.hasRole('SYS_ADMIN', 'ADMIN', 'DOCK_MANAGER');
   protected readonly statuses = ROUTE_STATUSES;
   protected readonly placeLabel = placeLabel;
   protected readonly windowLabel = windowLabel;

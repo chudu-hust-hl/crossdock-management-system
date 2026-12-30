@@ -9,6 +9,7 @@ import {
   ConfirmStopRequest,
   DockActionResult,
   MarkMissingRequest,
+  DockStats,
   DockTaskRow,
   FoundItemRequest,
   ItemHistory,
@@ -127,6 +128,13 @@ export class ApiService {
   /** Every task (scan, PHOTO and EXCEPTION, PENDING and COMPLETED) of one route at one dock. */
   getDockTasks(query: { locationId: string; routeId: string }): Observable<DockTaskRow[]> {
     return this.http.get<DockTaskRow[]>(`${this.baseUrl}/dock-tasks`, {
+      params: toHttpParams(query),
+    });
+  }
+
+  /** The numbers of one dock over the last `days` days (managers and admins only). */
+  getDockStats(query: { locationId: string; days: number }): Observable<DockStats> {
+    return this.http.get<DockStats>(`${this.baseUrl}/dock-tasks/stats`, {
       params: toHttpParams(query),
     });
   }

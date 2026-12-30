@@ -74,6 +74,7 @@ describe('Swagger document', () => {
       '/dock-tasks/missing',
       '/dock-tasks/photo',
       '/dock-tasks/scan',
+      '/dock-tasks/stats',
       '/dock-tasks/{id}/photo',
       '/health',
       '/locations',
@@ -221,6 +222,7 @@ describe('Swagger document', () => {
       'GET /auth/me',
       'GET /dock-tasks',
       'GET /dock-tasks/history',
+      'GET /dock-tasks/stats',
       'GET /dock-tasks/{id}/photo',
       'GET /locations',
       'GET /locations/{id}',
@@ -419,6 +421,12 @@ describe('Swagger document', () => {
       '401',
       '403',
       '404',
+    ]);
+    expect(responses('/dock-tasks/stats', 'get')).toEqual([
+      '200',
+      '400',
+      '401',
+      '403',
     ]);
     const history = document.paths['/dock-tasks/history'].get!;
     expect(

@@ -25,6 +25,7 @@ import {
   DockActionResponse,
   DockTaskRowResponse,
 } from '../src/modules/dock-tasks/dto/dock-task-response.dto';
+import { DockStatsResponse } from '../src/modules/dock-tasks/dto/dock-stats-response.dto';
 import { ItemHistoryResponse } from '../src/modules/dock-tasks/dto/item-history-response.dto';
 import { DockTaskType } from '../src/modules/dock-tasks/enums/dock-task-type.enum';
 import { DockTask } from '../src/modules/dock-tasks/schemas/dock-task.schema';
@@ -2093,6 +2094,126 @@ describe('Dock actions and the item-handled consumer (integration)', () => {
         .set('Authorization', bearer(none.manager))
         .expect(403);
       await assign(inbound.scan.id, sysAdminToken).expect(200);
+    });
+  });
+
+  describe('dock stats', () => {
+    const stats = (locationId: string, token: string, days?: number) =>
+      http()
+        .get(
+          `/dock-tasks/stats?locationId=${locationId}${days === undefined ? '' : `&days=${days}`}`,
+        )
+        .set('Authorization', bearer(token));
+    const today = () => new Date().toISOString().slice(0, 10);
+
+    /** Both boxes through dock A' (in and out); at dock B' box 1 is missing, box 2 is scanned in. */
+    async function busyDay() {
+      const b = await book();
+      await pickedUp(b);
+      for (const box of [b.box1, b.box2]) {
+        const barcode = await labeled(box, b.pickupRoute.id, hanoiDockId);
+        await handle(box, b.pickupRoute.id, hanoiDockId, barcode);
+        await handle(box, b.trunkRoute.id, hanoiDockId, barcode);
+      }
+      await markMissing(b, b.trunkRoute.id, hcmcDockId, b.box1);
+      await drain();
+      const barcode2 = (await itemNow(b.box2)).barcode!;
+      await handle(b.box2, b.trunkRoute.id, hcmcDockId, barcode2);
+      return b;
+    }
+
+    it('counts the scans of each day, zeros included, and not a scan closed by "mark missing"', async () => {
+      await busyDay();
+
+      const hanoi = (await stats(hanoiDockId, managerToken).expect(200))
+        .body as DockStatsResponse;
+      expect(hanoi.days).toBe(14);
+      expect(hanoi.daily).toHaveLength(14);
+      expect(hanoi.daily[13]).toEqual({
+        date: today(),
+        scannedIn: 2,
+        scannedOut: 2,
+      });
+      expect(hanoi.daily[0]).toEqual({
+        date: hanoi.daily[0].date,
+        scannedIn: 0,
+        scannedOut: 0,
+      });
+
+      // At dock B' only box 2 was scanned in; the scan-in of the missing box 1 is not a scan.
+      const hcmc = (await stats(hcmcDockId, adminToken, 3).expect(200))
+        .body as DockStatsResponse;
+      expect(hcmc.daily).toHaveLength(3);
+      expect(hcmc.daily[2]).toEqual({
+        date: today(),
+        scannedIn: 1,
+        scannedOut: 0,
+      });
+    });
+
+    it('measures the stops of the dock that were worked on and completed', async () => {
+      await busyDay();
+
+      const hanoi = (await stats(hanoiDockId, managerToken).expect(200))
+        .body as DockStatsResponse;
+      // Dock A' has two stops with two items each: PENDING, PROCESSING, COMPLETED.
+      expect(hanoi.handling.stops).toBe(2);
+      expect(hanoi.handling.averageMinutes).toBeGreaterThanOrEqual(0);
+      expect(hanoi.handling.longestMinutes).toBeGreaterThanOrEqual(
+        hanoi.handling.averageMinutes!,
+      );
+
+      // Dock B' unloaded box 2 after box 1 was marked missing: one stop, worked on and done.
+      const hcmc = (await stats(hcmcDockId, managerToken).expect(200))
+        .body as DockStatsResponse;
+      expect(hcmc.handling.stops).toBe(1);
+      expect(hcmc.handling.averageMinutes).toBeGreaterThanOrEqual(0);
+    });
+
+    it('counts the items lost at the dock, then found again', async () => {
+      const b = await busyDay();
+
+      const lost = (await stats(hcmcDockId, managerToken).expect(200))
+        .body as DockStatsResponse;
+      expect(lost.losses).toEqual({ missing: 1, found: 0, stillMissing: 1 });
+      expect(
+        (
+          (await stats(hanoiDockId, managerToken).expect(200))
+            .body as DockStatsResponse
+        ).losses,
+      ).toEqual({ missing: 0, found: 0, stillMissing: 0 });
+
+      await foundAgain(b.trunkRoute.id, hcmcDockId, b.box1).expect(201);
+      await drain();
+      const found = (await stats(hcmcDockId, managerToken).expect(200))
+        .body as DockStatsResponse;
+      expect(found.losses).toEqual({ missing: 1, found: 1, stillMissing: 0 });
+    }, 60_000);
+
+    it('is for a SYS_ADMIN, an ADMIN and the DOCK_MANAGER of that dock only', async () => {
+      const elsewhere = await locationModel.create({
+        name: 'Danang Cross-Dock',
+        type: LocationType.CROSS_DOCK,
+        address: {
+          addressLine1: '1 Dock Road',
+          postalCode: '000000',
+          province: 'Da Nang',
+        },
+      });
+      await stats(hanoiDockId, sysAdminToken).expect(200);
+      await stats(hanoiDockId, adminToken).expect(200);
+      await stats(hanoiDockId, operatorToken).expect(403);
+      await stats(elsewhere.toObject().id, managerToken).expect(403);
+      await http()
+        .get(`/dock-tasks/stats?locationId=${hanoiDockId}`)
+        .expect(401);
+    });
+
+    it('refuses a bad location id or a period that is not 1 to 90 days', async () => {
+      await stats('not-a-ulid', managerToken).expect(400);
+      await stats(hanoiDockId, managerToken, 0).expect(400);
+      await stats(hanoiDockId, managerToken, 91).expect(400);
+      await stats(hanoiDockId, managerToken, 90).expect(200);
     });
   });
 });

@@ -35,6 +35,8 @@ import { assertDock } from '../users/dock-scope';
 import { AuthenticatedUser } from '../users/users.service';
 import { AssignBarcodeDto } from './dto/assign-barcode.dto';
 import { ConfirmStopDto } from './dto/confirm-stop.dto';
+import { DockStatsQueryDto } from './dto/dock-stats-query.dto';
+import { DockStatsResponse } from './dto/dock-stats-response.dto';
 import { ListDockTasksQueryDto } from './dto/list-dock-tasks-query.dto';
 import { FoundItemDto } from './dto/found-item.dto';
 import { MarkMissingDto } from './dto/mark-missing.dto';
@@ -42,6 +44,13 @@ import { PhotoDto, UploadedPhoto } from './dto/photo.dto';
 import { ScanDto } from './dto/scan.dto';
 import { DockTaskStatus } from './enums/dock-task-status.enum';
 import { DockTaskType } from './enums/dock-task-type.enum';
+import {
+  lastDays,
+  startOfWindow,
+  stopCompletedAt,
+  stopMinutes,
+  summarizeMinutes,
+} from './dock-stats';
 import { DockTask } from './schemas/dock-task.schema';
 
 /** The tasks a dock action completed. `pending` stays empty: the queue creates the next tasks. */
@@ -679,6 +688,150 @@ export class DockTasksService implements OnApplicationBootstrap {
         weightUnit: item?.weightUnit ?? null,
       };
     });
+  }
+
+  /**
+   * The numbers of one dock over the last `days` UTC days: the scans per day, how long its
+   * stops were worked on, and the items lost there. Reads only; nothing is written.
+   */
+  async stats(
+    query: DockStatsQueryDto,
+    user: AuthenticatedUser,
+  ): Promise<DockStatsResponse> {
+    assertDock(user, query.locationId);
+    const now = new Date();
+    const since = startOfWindow(query.days, now);
+    const [daily, handling, losses] = await Promise.all([
+      this.scansPerDay(query.locationId, query.days, since, now),
+      this.handlingTime(query.locationId, since),
+      this.losses(query.locationId, since),
+    ]);
+    return {
+      locationId: query.locationId,
+      days: query.days,
+      daily,
+      handling,
+      losses,
+    };
+  }
+
+  /** Completed scans per UTC day. The scan of a pair closed by "mark missing" is not a scan. */
+  private async scansPerDay(
+    locationId: string,
+    days: number,
+    since: Date,
+    now: Date,
+  ): Promise<DockStatsResponse['daily']> {
+    const rows = await this.dockTaskModel.aggregate<{
+      _id: { day: string; type: DockTaskType };
+      count: number;
+    }>([
+      {
+        $match: {
+          locationId,
+          deletedAt: null,
+          status: DockTaskStatus.COMPLETED,
+          type: {
+            $in: [DockTaskType.SCAN_INBOUND, DockTaskType.SCAN_OUTBOUND],
+          },
+          completedAt: { $gte: since },
+          'metadata.reason': { $ne: DockEventType.MISSING },
+        },
+      },
+      {
+        $group: {
+          _id: {
+            day: {
+              $dateToString: {
+                format: '%Y-%m-%d',
+                date: '$completedAt',
+                timezone: 'UTC',
+              },
+            },
+            type: '$type',
+          },
+          count: { $sum: 1 },
+        },
+      },
+    ]);
+    const countOf = (day: string, type: DockTaskType) =>
+      rows.find((row) => row._id.day === day && row._id.type === type)?.count ??
+      0;
+    return lastDays(days, now).map((date) => ({
+      date,
+      scannedIn: countOf(date, DockTaskType.SCAN_INBOUND),
+      scannedOut: countOf(date, DockTaskType.SCAN_OUTBOUND),
+    }));
+  }
+
+  /** Minutes from PROCESSING to COMPLETED of the stops of this dock completed since `since`. */
+  private async handlingTime(
+    locationId: string,
+    since: Date,
+  ): Promise<DockStatsResponse['handling']> {
+    const stops = await this.routesService.completedStopsAt(locationId, since);
+    const minutes = stops
+      .filter((stop) => {
+        const completedAt = stopCompletedAt(stop.statusChangeLog);
+        return completedAt !== null && completedAt >= since;
+      })
+      .map((stop) => stopMinutes(stop.statusChangeLog))
+      .filter((value): value is number => value !== null);
+    const summary = summarizeMinutes(minutes);
+    return {
+      stops: summary.count,
+      averageMinutes: summary.averageMinutes,
+      longestMinutes: summary.longestMinutes,
+    };
+  }
+
+  /**
+   * Items marked missing at this dock since `since`, how many of them were found again, and
+   * how many items are missing here now. An item is missing now when it is EXCEPTION and
+   * this dock holds its latest loss, which a later loss elsewhere would replace.
+   */
+  private async losses(
+    locationId: string,
+    since: Date,
+  ): Promise<DockStatsResponse['losses']> {
+    const missingHere = {
+      locationId,
+      type: DockTaskType.EXCEPTION,
+      errorCode: MISSING_ERROR_CODE,
+      deletedAt: null,
+    };
+    const [missing, found, unresolved] = await Promise.all([
+      this.dockTaskModel.countDocuments({
+        ...missingHere,
+        createdAt: { $gte: since },
+      }),
+      this.dockTaskModel.countDocuments({
+        ...missingHere,
+        createdAt: { $gte: since },
+        'metadata.foundAt': { $exists: true },
+      }),
+      this.dockTaskModel
+        .find({ ...missingHere, 'metadata.foundAt': { $exists: false } })
+        .lean<DockTask[]>(),
+    ]);
+    const items = await this.itemsService.findByIds(
+      unresolved.map((task) => task.itemId),
+    );
+    const lost = new Set(
+      items
+        .filter((item) => item.status === ItemStatus.EXCEPTION)
+        .map((item) => item.id),
+    );
+    let stillMissing = 0;
+    for (const task of unresolved) {
+      if (
+        lost.has(task.itemId) &&
+        (await this.latestLoss(task.itemId))?.id === task.id
+      ) {
+        stillMissing += 1;
+      }
+    }
+    return { missing, found, stillMissing };
   }
 
   /**
